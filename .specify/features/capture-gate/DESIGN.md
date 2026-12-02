@@ -1,8 +1,8 @@
 # Design: SeeSaw capture + gate (v1)
 
-**Version:** 1.4 (Developer ID)
+**Version:** 1.5 (related_id resolution)
 **Date:** 2026-12-02
-**Changes:** v1.4: signing identity is Developer ID via `SEESAW_SIGN_IDENTITY` (R4); S1 verifies deep-signing under one Team ID plus notarisation, with `disable-library-validation` only as a fallback. v1.3 (+re-review): `visual` crop events exempt from low-info drop/dedupe/aggregation and linked via `related_id`; counter names unified (`secure_input`, `scrub_error`). Stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
+**Changes:** v1.5: aggregation is a fixed 5 s window from the bucket's first event; gate resolves `related_id` to a published memo id or null (issue #6) via a bounded disposition map with a pending state (V parked until its bucket flushes, max 6 s); `related_id` added to memo and payload `lineage`; memo built from the stored payload on redelivery. v1.4: signing identity is Developer ID via `SEESAW_SIGN_IDENTITY` (R4); S1 verifies deep-signing under one Team ID plus notarisation, with `disable-library-validation` only as a fallback. v1.3 (+re-review): `visual` crop events exempt from low-info drop/dedupe/aggregation and linked via `related_id`; counter names unified (`secure_input`, `scrub_error`). Stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
 
 Implements `SPEC.md` under decisions D1-D8 (`DECISION.md`). Research was done on 2026-12-02 on the owner's machine
 (Apple M5 Max, macOS 27.2.1 with the 26.x SDK headers, Python 3.13, nats-server 2.15.3). Empirical results below were
@@ -223,7 +223,7 @@ Value is UTF-8 JSON <= 64 KiB (well under the 1 MiB KV limit; gate truncates exc
                       "scores": { "error_output": 0.94, "code": 0.03, "prose": 0.02, "other": 0.01 } },
   "gate": { "decision": "publish", "aggregate_count": 1, "decision_ms": 3 },
   "privacy": { "redactions": [ { "rule": "github-pat", "count": 1 } ], "scrubber": "gitleaks-8.30.1+seesaw-1" },
-  "lineage": { "raw_stream": "SEESAW_RAW", "raw_seq": 1821, "raw_id": "01JEXAMPLE0000000000000000" },
+  "lineage": { "raw_stream": "SEESAW_RAW", "raw_seq": 1821, "raw_id": "01JEXAMPLE0000000000000000", "related_id": null },
   "expires_at_ms": 1764754800123 }
 ```
 
@@ -238,13 +238,13 @@ Subject `seesaw.memo.v1.<event_type>.<app_slug>` (`app_slug` = last bundle-id to
   "event_type": "content", "app": "Ghostty", "bundle_id": "com.mitchellh.ghostty",
   "classification": "error_output", "confidence": 0.94,
   "preview": "FAIL src/auth.test.ts Expected 200 received 500",
-  "aggregate_count": 1, "has_crop": false,
+  "aggregate_count": 1, "has_crop": false, "related_id": null,
   "payload_ref": "ax_contexts/01JEXAMPLE0000000000000000", "payload_bytes": 2310,
   "expires_at_ms": 1764754800123,
   "gate": { "method": "heuristic-v1", "decision": "publish" } }
 ```
 
-Field rules: `preview` <= 160 chars, already scrubbed, may be null; `confidence` in [0,1]; `payload_ref` = `<bucket>/<key>` (consumers use KV get on bucket `ax_contexts`); `classification` enum below; `event_type` enum above.
+Field rules: `preview` <= 160 chars, already scrubbed, may be null; `related_id` (optional, nullable ULID string) mirrors the payload's `lineage.related_id` and is non-null only on `visual` memos (additive within `/1`, see 7.4); `confidence` in [0,1]; `payload_ref` = `<bucket>/<key>` (consumers use KV get on bucket `ax_contexts`); `classification` enum below; `event_type` enum above.
 
 Classification labels v1 (known values; extensible within `/1`, see 7.4): `error_output`, `code`, `terminal_output`, `web_page`, `prose`, `form_or_chat`, `visual_only`, `other`.
 
@@ -254,6 +254,7 @@ Classification labels v1 (known values; extensible within `/1`, see 7.4): `error
 - Additive optional fields: allowed within the major. Removing/renaming/retyping, or changing semantics of a field: new major, published on `...v2...` subjects in parallel for >= 30 days.
 - Schemas are the source of truth; the models are tested against them, and `contracts/fixtures` are published as the contract-test pack for ypka.
 - Expired payload: a KV get returns not-found; this is a normal outcome (D8).
+- `related_id` (memo top-level and payload `lineage.related_id`, always equal), when non-null, always names a **published** memo/payload id (never a dropped raw event), so a not-found on it means expiry, not a broken link.
 
 ## 8. Gate and the Julia-shaped decision interface
 
@@ -269,9 +270,15 @@ class DecisionModel(Protocol):
 
 The gate asks three questions per event: `disposition` (choice: `publish|aggregate|drop`), `label` (choice over the classification set), `actionable` (noul). `HeuristicDecisionModel` answers them with rules and returns the same shape (probabilities from rule weights). A `JuliaDecisionModel` (HTTP to a `llama-server` `/v1/systemone` sidecar) is a later, separate increment and must beat the heuristic on the owner-labelled evaluation set (PLAN J1) before replacing it.
 
-**`visual` events (crops):** never dropped as low-information, never deduped against text events, and never aggregated into (or replacing) a text event. Each publishes its own memo labelled `visual_only` with `has_crop: true`, and its payload carries `lineage.related_id` = the text event's ULID. Volume is bounded upstream by the capture crop rate limit (1 per 5 s per app), not by gate dedupe. The raw event field `related_id` (optional, nullable) is an additive change within `seesaw.raw/1` (§7.4).
+**`visual` events (crops):** never dropped as low-information, never deduped against text events, and never aggregated into (or replacing) a text event. Each publishes its own memo labelled `visual_only` with `has_crop: true`, and its payload carries `lineage.related_id`. The gate **resolves** the raw `related_id` before publishing, through an in-memory **disposition map** keyed by raw event id:
+- Entry states: `pending(bucket)` while the text event sits in an open aggregation bucket; then exactly one **terminal** state: `published(memo_id)` (published itself, deduped into an earlier memo, or flushed as part of an aggregate, whose memo id is the id of the bucket's latest event), or `dropped`. Only a terminal state resolves `related_id`.
+- If V refers to a `pending` entry, V is **parked** (left unacked; the gate keeps consuming, within `max_ack_pending` 64) until that bucket flushes, then resolved to the flushed memo id. Because buckets are fixed windows (see Heuristic v1), a bucket closes at most 5 s after its first event, so the wait is capped at 6 s (window + 1 s); on timeout `related_id` is `null`.
+- `dropped`, unknown (e.g. after a gate restart) or evicted ids resolve to `null`.
+- Bounds: entry TTL 60 s (dedupe 30 s + crop-latency margin) and at most 4096 entries, evicting the oldest first.
 
-**Heuristic v1 (non-`visual` events):** drop if no text and no URL/document/title delta, or text < 12 chars after trimming, or the window title is empty and text unchanged; dedupe on SHA-256 of (bundle, title, url, text) for 30 s; aggregate: events for the same (bundle, window) within 5 s collapse to the latest with `aggregate_count`; labels by rules: terminal + error regexes (`error|Traceback|FAIL|panic|exception|exit code [1-9]`) -> `error_output`; terminal otherwise `terminal_output`; document/title extension or code-like punctuation density -> `code`; browser -> `web_page` (or `form_or_chat` for known chat hosts via config); crop only -> `visual_only`; else `prose`/`other`. Confidence = rule strength (0.5-0.95). Flow per message: validate schema -> re-scrub -> decide -> (publish) KV put with key=id (create-or-ignore -> idempotent) -> memo publish with `Nats-Msg-Id=id` -> ack raw. Failure before memo publish -> nak with delay; max_deliver 5 then drop with counter.
+`related_id` appears in both the payload (`lineage.related_id`) and the memo (top-level `related_id`), always with the same value (see the idempotence rule in the flow below). Volume is bounded upstream by the capture crop rate limit (1 per 5 s per app), not by gate dedupe. The raw event field `related_id` (optional, nullable) is an additive change within `seesaw.raw/1` (§7.4).
+
+**Heuristic v1 (non-`visual` events):** drop if no text and no URL/document/title delta, or text < 12 chars after trimming, or the window title is empty and text unchanged; dedupe on SHA-256 of (bundle, title, url, text) for 30 s; aggregate: events for the same (bundle, window) collapse to the latest with `aggregate_count` in a **fixed** window: the bucket opens on its first event and closes 5 s later, whatever arrives meanwhile (not sliding, so memo latency is bounded at 5 s and a steady burst yields at most one memo per 5 s); the next event opens a new bucket; labels by rules: terminal + error regexes (`error|Traceback|FAIL|panic|exception|exit code [1-9]`) -> `error_output`; terminal otherwise `terminal_output`; document/title extension or code-like punctuation density -> `code`; browser -> `web_page` (or `form_or_chat` for known chat hosts via config); crop only -> `visual_only`; else `prose`/`other`. Confidence = rule strength (0.5-0.95). Flow per message: validate schema -> re-scrub -> decide -> (publish) KV put with key=id (create-or-ignore -> idempotent) -> memo publish with `Nats-Msg-Id=id` -> ack raw. **Resolution is idempotent per id:** if the KV create reports that the key already exists (a redelivery after a failed memo publish), the memo is built from the **stored** payload (including `lineage.related_id`), never from a fresh decision, so a redelivery after a restart or map expiry cannot make memo and payload disagree. Failure before memo publish -> nak with delay; max_deliver 5 then drop with counter.
 
 ## 9. NATS design
 

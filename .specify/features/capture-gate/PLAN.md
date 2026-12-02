@@ -1,8 +1,8 @@
 # Plan: SeeSaw capture + gate (v1)
 
-**Version:** 1.3 (PR #4 review fixes)
+**Version:** 1.4 (Developer ID)
 **Date:** 2026-12-02
-**Changes:** v1.3: review-driven tests added to C1, G3, G4, N1, K1, K6, K8 (see section below). v1.2: owner's NATS migration done (N2 is now docs only). v1.1: Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
+**Changes:** v1.4: signing = Developer ID (R4). v1.3: review-driven tests added to C1, G3, G4, N1, K1, K6, K8 (see section below). v1.2: owner's NATS migration done (N2 is now docs only). v1.1: Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
 
 Estimates are Fibonacci complexity points (1,2,3,5,8,13); nothing is >= 21. Approach: TDD (red/green/refactor per
 increment), outside-in (the consuming layer defines the interface the next layer implements), contract first.
@@ -58,8 +58,8 @@ Each is required in the named increment; written first (TDD).
 - **C1:** a memo with an extra top-level field and `classification: "future_label"` validates against the published consumer schema and fails the producer schema. The documented consumer behaviour for an unknown `event_type` is covered.
 
 ## Owner-action checklist
-1. **Signing identity** (before S1): **decided (R4)**, `fnox-signing-cert`. Bundle id `com.standsure.seesaw.capture` confirmed.
-2. **TCC grants**: Accessibility (S1, K5, K6) and Screen Recording (K8) for the signed bundle (and for the terminal during development). Re-grant required once when switching to Developer ID.
+1. **Signing identity** (before S1): **decided (R4)**, Developer ID Application, by hash from `SEESAW_SIGN_IDENTITY` (fnox); notarisation credentials in fnox. Bundle id `com.standsure.seesaw.capture` confirmed.
+2. **TCC grants**: Accessibility (S1, K5, K6) and Screen Recording (K8) for the signed bundle (and for the terminal during development). Granted once to the Developer ID-signed bundle; any later identity change needs a re-grant.
 3. ~~**NATS** (N2)~~ **done 2026-12-02**: approve edit of `/opt/homebrew/etc/nats.conf`, a restart window, and the one-time `$G` -> `LEGACY` directory move; supply bcrypt hashes and store plaintexts with `fnox set`; optionally bind `host: 127.0.0.1`.
 4. ~~Installs for acceptance~~: done (iTerm2 installed; Arc dropped).
 5. ~~Review F1-F3~~: resolved (DECISION R1-R3). Open: the default for `crops.enabled`.

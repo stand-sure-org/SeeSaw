@@ -1,8 +1,8 @@
 # Spec: SeeSaw capture + gate (v1)
 
-**Version:** 1.1 (PR #4 review fixes)
+**Version:** 1.2 (Developer ID)
 **Date:** 2026-12-02
-**Changes:** v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
+**Changes:** v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
 
 This spec says WHAT and WHY. Technology, threading, and NATS configuration live in `DESIGN.md`; sequencing in `PLAN.md`.
 Items marked **[target]** are budgets to be validated by a benchmark increment, not measurements.
@@ -163,7 +163,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 
 ## 6. Assumptions and open items for owner review
 1. Bundle identifier `com.standsure.seesaw.capture` (confirmed, DECISION R4). Changing it after the first TCC grant resets the grant.
-2. Signing identity: **decided (R4)**, use the existing local `fnox-signing-cert` until Developer ID is available.
+2. Signing identity: **decided (R4)**, Developer ID Application (account approved 2026-12-02), selected by `SEESAW_SIGN_IDENTITY`.
 3. iTerm2 is installed (bundle id verified); Arc is out of scope (vendor shutting down).
 4. Ghostty's AX text exposure is unverified (Metal renderer); US4 exists for that case. Verified first in PLAN S1/E1.
 5. The raw stream retention (1 h) and 24 h KV TTL (D8) are configuration, not contract.

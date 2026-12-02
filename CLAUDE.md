@@ -8,8 +8,11 @@ The primary consumer is **ypka** (sibling repo `../ypka`), a personal digital
 assistant that triages events GTD-style (Do / Defer / Delegate / Drop) and does
 prep work. Early planning notes call it "OnIt" — that name is retired; use **ypka**.
 
-Status: greenfield. No code yet. Language/runtime decisions are still open
-(planning notes lean Python + PyObjC, with native Swift as the alternative).
+Status: spec settled (`.specify/features/capture-gate/`: DECISION, SPEC, DESIGN, PLAN);
+implementation follows PLAN increments (S0 scaffold first). Runtime: **Python 3.13 + PyObjC**
+(DECISION D1), managed with **uv** (`uv sync`, `uv run pytest`, `uv run ruff check .`).
+Structured logging: declare events once in `seesaw.log.EVENTS` (id, name, level, template),
+never ad-hoc `logger.info(f"...")`.
 
 ## Planned Pipeline
 
@@ -68,9 +71,10 @@ Memo envelope (draft):
   chain after review with `./.githooks/ledger-seal.sh`.
 - Claude commits use `--no-gpg-sign`.
 - Merge agent PRs with a merge commit (not squash/rebase) so ledger commit SHAs stay valid.
-- CI: `.github/workflows/merge-checks.yaml` → Oui-DELIVER `merge-checks-generic`
-  (semgrep, gitleaks, shellcheck on `.githooks/`). Switch to the language-specific
-  Oui-DELIVER workflow once the runtime is chosen.
+- CI: `.github/workflows/merge-checks.yaml` → Oui-DELIVER `merge-checks-python-uv`
+  (semgrep, gitleaks, pip-audit, outdated, licenses) plus a local `checks` job (ruff,
+  pytest, shellcheck on `.githooks/`), since the reusable workflow does none of those.
+- Pre-commit also runs ruff through `uv run`, so the version comes from `uv.lock`.
 - PR flow: pushing a branch auto-opens a **draft** PR (`auto-pr.yaml` → Oui-DELIVER
   `auto-pr.yml`, opened by `stand-sure-auto-pr[bot]`). Fill in the description, then
   `gh pr ready` — `claude-code-review.yml` skips drafts and reviews on ready_for_review.

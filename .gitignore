@@ -5,3 +5,15 @@
 # fnox secrets are local only (age-encrypted, but this repo is public)
 fnox.toml
 .fnox.toml
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+
+# Briefcase build output
+build/
+dist/

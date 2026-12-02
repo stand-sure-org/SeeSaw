@@ -1,7 +1,8 @@
 name: merge-checks
 
-# Language-agnostic checks (SAST, secrets, shellcheck) until SeeSaw's runtime is
-# chosen. Swap to the language-specific Oui-DELIVER workflow when code lands.
+# Oui-DELIVER merge-checks-python-uv: SAST (semgrep), secrets (gitleaks), pip-audit,
+# outdated packages, licenses. It does not lint, test or shellcheck, so the `checks`
+# job below covers those (shellcheck replaces what merge-checks-generic ran on .githooks/).
 
 on:
   workflow_dispatch:
@@ -13,6 +14,30 @@ permissions:
 
 jobs:
   merge-checks:
-    uses: stand-sure-org/Oui-DELIVER/.github/workflows/merge-checks-generic.yml@main
+    uses: stand-sure-org/Oui-DELIVER/.github/workflows/merge-checks-python-uv.yml@main
     with:
-      shellcheck_scandir: "./.githooks"
+      python_version: "3.13"
+    permissions:
+      contents: read
+      security-events: write
+
+  checks:
+    name: lint + test + shellcheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+        with:
+          enable-cache: true
+      - name: Sync (Python from .python-version)
+        run: uv sync --locked --group dev
+      - name: Ruff
+        run: |
+          uv run ruff check --output-format=github .
+          uv run ruff format --check .
+      - name: Pytest
+        run: uv run pytest
+      - name: Shellcheck .githooks
+        run: shellcheck .githooks/*.sh

@@ -67,3 +67,7 @@ Memo envelope (draft):
 - Agent commits are recorded in `.git/agent-ledger/chains.json`; a human seals a
   chain after review with `./.githooks/ledger-seal.sh`.
 - Claude commits use `--no-gpg-sign`.
+- Merge agent PRs with a merge commit (not squash/rebase) so ledger commit SHAs stay valid.
+- CI: `.github/workflows/merge-checks.yaml` → Oui-DELIVER `merge-checks-generic`
+  (semgrep, gitleaks, shellcheck on `.githooks/`). Switch to the language-specific
+  Oui-DELIVER workflow once the runtime is chosen.

@@ -1,8 +1,8 @@
 # Spec: SeeSaw capture + gate (v1)
 
-**Version:** 1.0
+**Version:** 1.1 (PR #4 review fixes)
 **Date:** 2026-12-02
-**Changes:** Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
+**Changes:** v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
 
 This spec says WHAT and WHY. Technology, threading, and NATS configuration live in `DESIGN.md`; sequencing in `PLAN.md`.
 Items marked **[target]** are budgets to be validated by a benchmark increment, not measurements.
@@ -63,7 +63,7 @@ In Chrome or Safari the owner browses.
 ### US4 - Degraded-AX crop fallback (P2)
 When AX yields no usable text for an allowed app, a single window crop is captured so the gate/consumers have a visual fallback.
 
-- **AC4.1** A crop is captured only if (a) AX health is `degraded` or `empty`, (b) app is not denylisted, (c) secure input is off, (d) focused element is not secure, (e) Screen Recording is granted, and (f) the per-app crop rate limit (default 1 per 5 s) allows it.
+- **AC4.1** A crop is captured only if (a) AX health is `degraded` or `empty`, (b) app is not denylisted, (c) secure input is off, (d) focused element is not secure, (e) Screen Recording is granted, (f) the per-app crop rate limit (default 1 per 5 s) allows it, (g) `crops.enabled` is true (user opt-in/out, R1; **default `false`, fail closed** until the owner sets it), and (h) the window is not private (FR-024). The crop is captured asynchronously and published as a follow-up `visual` raw event; it never delays the text event.
 - **AC4.2** The crop is of the focused window only (never full screen), long edge <= 1600 px, JPEG, <= 1 MiB, stored in an Object Store with the 24 h TTL, and referenced from the raw event, payload and memo (`has_crop`).
 - **AC4.3** Without Screen Recording permission, crops are disabled, a `permission_missing` health event is published once, and text capture continues.
 
@@ -110,7 +110,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-020** Suppress everything while `IsSecureEventInputEnabled()` is true (policy `strict`).
 - **FR-021** Never read or forward values of `AXSecureTextField` elements.
 - **FR-022** Denylist by bundle id, config file, hot-reloadable, with a safe built-in default.
-- **FR-023** Scrub text, title, URL with the vendored gitleaks rule set (pinned version), plus entropy rule, before publishing.
+- **FR-023** Scrub text, title, URL with the vendored gitleaks rule set (pinned version), plus entropy rule, before publishing. **Fail closed:** any scrubber exception or budget overrun drops the frame (text, title, document and URL) and counts `scrub_error`; if the rule set fails to load or compile, capture does not start publishing.
 - **FR-024** Best-effort private-window detection for Chrome/Safari (window attributes/title markers); on uncertainty prefer suppress. Detection is flagged **unverified** until E1.
 - **FR-025** The password-manager clipboard types (`org.nspasteboard.ConcealedType`, `TransientType`) are recorded as a requirement for the future clipboard feature only; nothing implemented in v1.
 
@@ -119,11 +119,11 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-031** Decide Drop / Aggregate / Publish via a `DecisionModel` interface whose shape mirrors Julia 1's (state + typed questions -> answers with probabilities). v1 ships `HeuristicDecisionModel`.
 - **FR-032** Heuristic v1 rules: drop empty/low-information events; drop duplicates (app+window+text hash) inside the dedupe window (default 30 s); aggregate bursts for the same window (default 5 s) into the latest event with `aggregate_count`; classify with the label set in DESIGN section 7.
 - **FR-033** On Publish: write the payload to KV (24 h TTL, key = event ULID), then publish the memo; the memo is never published before its payload exists.
-- **FR-034** Re-scrub payload text (defence in depth); a payload that still matches a rule is dropped and counted as `scrub_failure`.
+- **FR-034** Re-scrub payload text (defence in depth); a payload that still matches a rule, or whose re-scrub raises, is dropped and counted as `scrub_failure`; never published.
 - **FR-035** Expose decision counters and latency histograms in heartbeats.
 
 ### Contract and NATS
-- **FR-040** Subjects, stream, KV, Object Store, account and permissions as specified in DESIGN section 9. Capture credentials can publish raw events and crops only, and cannot read memos, payloads, or KV.
+- **FR-040** Subjects, stream, KV, Object Store, account and permissions as specified in DESIGN section 9. Capture credentials can publish raw events and crops only, and cannot read memos, payloads, or KV. Consumer credentials can read memos, payloads and crops only: they cannot read `SEESAW_RAW` (no consumer create, message get or direct get on it) and cannot delete or modify consumers or streams.
 - **FR-041** SeeSaw uses its own NATS account; existing users (anonymous clients on the shared server) keep working after the one-time migration runbook in DESIGN section 9.5.
 - **FR-042** All secrets (NATS passwords) are provisioned through fnox; none in the repo or in plist files.
 
@@ -162,7 +162,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - NFR-M2 Contract fixtures and schema tests are the first deliverable (PLAN C1).
 
 ## 6. Assumptions and open items for owner review
-1. Bundle identifier proposed: `com.standsure.seesaw.capture`. Changing it after the first TCC grant resets the grant.
+1. Bundle identifier `com.standsure.seesaw.capture` (confirmed, DECISION R4). Changing it after the first TCC grant resets the grant.
 2. Signing identity: **decided (R4)**, use the existing local `fnox-signing-cert` until Developer ID is available.
 3. iTerm2 is installed (bundle id verified); Arc is out of scope (vendor shutting down).
 4. Ghostty's AX text exposure is unverified (Metal renderer); US4 exists for that case. Verified first in PLAN S1/E1.

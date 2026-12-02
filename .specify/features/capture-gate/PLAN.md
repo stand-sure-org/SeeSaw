@@ -1,8 +1,8 @@
 # Plan: SeeSaw capture + gate (v1)
 
-**Version:** 1.2 (post NATS migration)
+**Version:** 1.3 (PR #4 review fixes)
 **Date:** 2026-12-02
-**Changes:** v1.2: owner's NATS migration done (N2 is now docs only). v1.1: Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
+**Changes:** v1.3: review-driven tests added to C1, G3, G4, N1, K1, K6, K8 (see section below). v1.2: owner's NATS migration done (N2 is now docs only). v1.1: Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
 
 Estimates are Fibonacci complexity points (1,2,3,5,8,13); nothing is >= 21. Approach: TDD (red/green/refactor per
 increment), outside-in (the consuming layer defines the interface the next layer implements), contract first.
@@ -45,6 +45,16 @@ branch off the feature branch; agent commits use `--no-gpg-sign`; merge commits 
 - With optional J1: **121 points**.
 - Owner-dependent increments: S1 (8), N2 (3), K5/K6/K7/K8/K9 grant steps, E1 (8), J1 labelling.
 - Fastest useful slice for ypka (no macOS access needed): S0, C1, G1, G2, G3, N1, G4, H1 = 44 points (gate, contract and NATS fully working against synthetic raw events).
+
+## Review-driven tests (PR #4 Claude review)
+Each is required in the named increment; written first (TDD).
+- **N1:** as `seesaw-consumer`, expect a permissions violation on consumer create on `SEESAW_RAW`, `STREAM.MSG.GET.SEESAW_RAW`, `DIRECT.GET.SEESAW_RAW`, and `CONSUMER.DELETE.SEESAW_RAW.seesaw-gate`. Still succeed on memo consume, KV get, and **Object Store get** (ordered consumer + flow control). Then apply the proven permission set to the live server (`nats-server -t`, then `--signal reload`).
+- **K1:** fake `AxReader` records calls: a denylisted pid gets zero reader calls and no observer. A secure-input predicate that flips to true during `extract()` produces no raw event and counts `suppressed_secure_input`. The signal deque at N+100 pushes keeps N, drops the oldest, and counts `queue_overflow == 100`.
+- **K6:** a fake `AxApi.add_notification` sleeping 2 s keeps the run-loop callback <= 5 ms, and the attach happens on the worker; timeout leads to backoff and quarantine. Manual E1: launch Xcode and record the run-loop stall histogram.
+- **K8:** a fake crop capture taking 1.5 s, interleaved degraded-Ghostty and Chrome-focus frames: the Chrome raw event still publishes within debounce + 400 ms, and the crop arrives as a follow-up `visual` event. With default config (`crops.enabled=false`) there is no crop. Each AC4.1 negative condition (a)-(h) has its own test.
+- **G3/K1:** a scrubber fake that raises yields zero raw events and `scrub_error`+1. Text containing a lone surrogate is scrubbed or dropped, never published. Startup with a corrupt `gitleaks.toml` exits non-zero. The gate re-scrub raising leads to drop + `scrub_failure`.
+- **G4:** with a small raw `max_age` and memo `duplicate_window >= max_age`: kill the gate after memo publish and before ack, wait past the old 2 min default (scaled), restart, and get exactly one memo per id.
+- **C1:** a memo with an extra top-level field and `classification: "future_label"` validates against the published consumer schema and fails the producer schema. The documented consumer behaviour for an unknown `event_type` is covered.
 
 ## Owner-action checklist
 1. **Signing identity** (before S1): **decided (R4)**, `fnox-signing-cert`. Bundle id `com.standsure.seesaw.capture` confirmed.

@@ -65,10 +65,11 @@ tested on a throw-away server) and `DECISION.md` (D4, R2).
                                    "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS.>" ] }
              subscribe: { allow: [ "_INBOX.>" ] } } }
          { user: seesaw-gate,     password: "<bcrypt>" }
-         { user: seesaw-consumer, password: "<bcrypt>", permissions: {
-             publish:   { allow: [ "$JS.API.CONSUMER.>", "$JS.API.STREAM.INFO.>", "$JS.API.DIRECT.GET.>",
-                                   "$JS.API.STREAM.MSG.GET.>", "$JS.ACK.>", "$JS.API.CONSUMER.MSG.NEXT.>" ] }
-             subscribe: { allow: [ "_INBOX.>", "seesaw.memo.>" ] } } }
+         { user: seesaw-consumer, password: "<bcrypt>", permissions: { ... } }
+         # The consumer permission block above was applied 2026-12-02 with a coarse starter set
+         # ($JS.API.CONSUMER.>, ...). PR #4 review: that lets the consumer read SEESAW_RAW and delete
+         # the gate's durable. The stream-scoped replacement is in DESIGN.md §9.2; apply it to the
+         # live server only after PLAN N1 proves it (no SeeSaw streams exist yet, so nothing is exposed).
        ]
      }
    }

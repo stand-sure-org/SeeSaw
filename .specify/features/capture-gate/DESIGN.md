@@ -1,8 +1,8 @@
 # Design: SeeSaw capture + gate (v1)
 
-**Version:** 1.2 (post NATS migration)
+**Version:** 1.3 (PR #4 review fixes)
 **Date:** 2026-12-02
-**Changes:** Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
+**Changes:** v1.3: stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
 
 Implements `SPEC.md` under decisions D1-D8 (`DECISION.md`). Research was done on 2026-12-02 on the owner's machine
 (Apple M5 Max, macOS 27.2.1 with the 26.x SDK headers, Python 3.13, nats-server 2.15.3). Empirical results below were
@@ -77,21 +77,30 @@ launch/terminate notifications and AXObserver run-loop sources are serviced by a
 ```
 Thread A  "runloop" (process primary thread)   NSApplication (activation policy: accessory) + CFRunLoop
           - NSWorkspace did-launch/terminate/activate notifications
-          - one AXObserver per pid: CFRunLoopAddSource(runloop, AXObserverGetRunLoopSource)
-          - callback body: push AxSignal(pid, notification, ts) to a bounded SimpleQueue; return. <= 5 ms.
+          - one AXObserver per pid: AXObserverCreate + CFRunLoopAddSource(runloop, AXObserverGetRunLoopSource)
+            only (no IPC). AXObserverAddNotification/RemoveNotification are Mach IPC to the target app
+            and run on Thread B (see Rules).
+          - callback body: push AxSignal(pid, notification, ts) to a bounded `collections.deque(maxlen=N)` (drop-oldest is native;
+            a `threading.Condition` wakes the worker; overflow counted as `queue_overflow`); return. <= 5 ms.
 Thread B  "ax-worker" (1, optionally 2)          never touches the run loop
           - coalesces signals per pid (trailing debounce 200 ms, max-wait 1 s)
           - runs adapter.extract() through AxReader (per-element timeout 0.1 s via
             AXUIElementSetMessagingTimeout, node budget, 400 ms deadline)
-          - applies privacy pipeline, builds RawEvent, optionally requests a crop
+          - privacy BEFORE extract: denylist + secure input (no AX reads for denylisted pids or under secure input)
+          - privacy AFTER extract: re-check secure input, element guard, private window, scrub (fail closed)
+          - builds RawEvent; if a crop is due, enqueues a crop request to Thread E and does NOT wait
           - hands off with loop.call_soon_threadsafe(publish_queue.put_nowait, ...) (bounded; drop-oldest)
 Thread C  "asyncio"                              nats-py client; publishes, awaits acks, heartbeats
-Thread D  ScreenCaptureKit completion queue      callback sets a concurrent.futures.Future; worker waits <= 1.5 s
+Thread D  ScreenCaptureKit completion queue      callback hands the CGImage to Thread E
+Thread E  "crop" (1)                            bounded request queue (drop-oldest); re-checks crop preconditions,
+          captures via SCK (<= 1.5 s), encodes JPEG, Object Store put, then publishes a follow-up
+          `visual` raw event (own ULID, same window, `crop_ref`). Crop latency is excluded from the
+          extraction deadline and NFR-P1; the text event is never delayed by a crop.
 ```
 
 Rules:
 - A hung app can only stall Thread B's current item; the deadline abandons the frame. If the AX call itself exceeds the deadline the worker marks that pid `quarantined` for 30 s (counts a `ax_timeout`). A second worker thread (config) removes head-of-line blocking if measurement shows the need.
-- AXObserver must be created and added on the run-loop thread; callbacks never call AX attributes.
+- Only `AXObserverCreate` and adding its run-loop source happen on the run-loop thread. `AXObserverAddNotification`/`RemoveNotification` are worker work items preceded by `AXUIElementSetMessagingTimeout(app_el, 0.1)`; on timeout retry with backoff and quarantine the pid (launching apps are often unresponsive). No observer is attached to denylisted bundle ids (detach on denylist hot-reload). Callbacks never call AX attributes.
 - Bounded queues everywhere; overflow = drop oldest + counter. No unbounded buffering of captured content.
 
 **Alternative evaluated:** a single thread running a CFRunLoop-backed asyncio loop (`rubicon-objc` 0.6.0, 2026-11-16, maintained) with nats-py on it, and AX work on a thread pool. Rejected for v1: couples nats-py to a less common event-loop implementation, makes shutdown/ordering subtler, and gains nothing since AX work must leave that loop anyway. Revisit if the 3-thread bridge shows latency or complexity problems.
@@ -143,7 +152,7 @@ Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers
 
 ## 5. Privacy pipeline (capture; deterministic; D7)
 
-Order, short-circuiting; each stage is independently unit-tested with a "nothing leaks" property test (hypothesis):
+Order, short-circuiting; each stage is independently unit-tested with a "nothing leaks" property test (hypothesis). Stages 1-2 run **before** extraction (no AX reads for denylisted apps or under secure input); stage 1 runs **again after** extraction, immediately before publish and before any crop, because secure input can turn on during the up-to-400 ms extraction:
 
 1. **Secure input**: `IsSecureEventInputEnabled()` (Carbon HIToolbox, called via `ctypes`; verified callable, returns `False` now). Policy `strict` (default): if true -> drop frame, count `suppressed_secure_input`. When secure input is active the session dictionary also contains `kCGSSessionSecureInputPID` (key observed only while active; undocumented) - recorded for diagnostics only. A `frontmost_only` policy is a possible future relaxation, not v1 (see F3).
 2. **Denylist** by bundle id (default: `com.apple.keychainaccess`, `com.apple.Passwords`, `com.1password.1password`, `com.agilebits.onepassword7`, `com.bitwarden.desktop`, `com.apple.loginwindow`, `com.apple.ScreenSaver.Engine`; owner file adds more). Match -> no event at all.
@@ -154,6 +163,7 @@ Order, short-circuiting; each stage is independently unit-tested with a "nothing
 
 ### 5.1 Scrubber
 
+- **Fail closed:** any scrubber exception (e.g. invalid UTF-8 / lone surrogates from AX strings), budget overrun, or a rule set that fails to load/compile drops the frame (text, title, document and URL) and counts `scrub_error`. Capture refuses to start publishing if the rules do not compile. The gate's re-scrub behaves the same (error -> drop + `scrub_failure`, never publish).
 - Vendor `gitleaks.toml` pinned at **v8.30.1** (MIT; 222 rules, 221 with a regex), keep LICENSE/attribution; an update script re-vendors and re-runs tests. Compile with **google-re2** (all 221 compiled in a local test; Python `re` fails on 25 because Go/RE2 syntax differs). Honour each rule's `keywords` as a cheap prefilter, apply Shannon-entropy thresholds where the rule defines them, apply `allowlists` where defined. Replacement `[REDACTED:<rule_id>]`.
 - Additional deterministic rules: PEM/OpenSSH private-key blocks, JWT shape, `Authorization:`/`Bearer` headers, `KEY=value` pairs where the key name matches `(?i)(secret|token|passwd|password|apikey|api_key)`, URL userinfo, long high-entropy tokens (entropy >= 4.0 and length >= 24).
 - Prototype: 221 compiled patterns over 4.8 KB text scanned in 6.5 ms (no prefilter); with keyword prefilter expected well under the 25 ms budget.
@@ -166,7 +176,8 @@ Order, short-circuiting; each stage is independently unit-tested with a "nothing
 - Window matching: AX focused window -> `CGWindowID` via `_AXUIElementGetWindow` -> `SCShareableContent` window with the same `windowID`. Fallback: match pid + title + frame from `CGWindowListCopyWindowInfo` (not obsoleted). `SCShareableContent` enumeration is expensive; cache 2 s.
 - Encode with ImageIO (`CGImageDestination`, `public.jpeg`, quality 0.7) - no Pillow dependency. Expected 100-400 KiB; hard cap 1 MiB (re-encode at lower quality, else drop).
 - **Storage:** JetStream **Object Store** `SEESAW_CROPS`. Measured: KV rejects a 2 MiB value (`MaxPayloadError`, server `max_payload` 1 MiB); Object Store stored 3 MiB in 24 chunks. Crops are written by capture directly (capture then needs no KV rights); raw event/payload/memo carry `crop_ref = "obj://SEESAW_CROPS/<ulid>.jpg"`. Bucket TTL 24 h = D8; `max_bytes` 512 MiB.
-- Rate limit 1 crop / 5 s / app; never when secure input is on, secure element focused, denylisted, private window, or permission absent.
+- `crops.enabled` (R1, user opt-in/out) **defaults to `false`** (fail closed) until the owner sets the default; `seesaw doctor` shows it.
+- Rate limit 1 crop / 5 s / app; never when crops are disabled, secure input is on, secure element focused, denylisted, private window, or permission absent. Thread E re-checks these immediately before capture.
 - Permission UX **[unverified]**: ScreenCaptureKit users on recent macOS get periodic re-consent prompts for Screen Recording; the exact cadence on macOS 27 was not measured. Design response: detect failure (`SCShareableContent` error / empty content), disable crops, publish `permission_missing` once, keep text capture. Measure in PLAN E1.
 - **Privacy gap (F1):** scrubbing cannot cover pixels. See "Findings that challenge decisions".
 
@@ -235,10 +246,11 @@ Subject `seesaw.memo.v1.<event_type>.<app_slug>` (`app_slug` = last bundle-id to
 
 Field rules: `preview` <= 160 chars, already scrubbed, may be null; `confidence` in [0,1]; `payload_ref` = `<bucket>/<key>` (consumers use KV get on bucket `ax_contexts`); `classification` enum below; `event_type` enum above.
 
-Classification labels v1 (closed set, additive-only within `/1`): `error_output`, `code`, `terminal_output`, `web_page`, `prose`, `form_or_chat`, `visual_only`, `other`.
+Classification labels v1 (known values; extensible within `/1`, see 7.4): `error_output`, `code`, `terminal_output`, `web_page`, `prose`, `form_or_chat`, `visual_only`, `other`.
 
 ### 7.4 Versioning policy
-- Major in the `schema` string and in the subject token (`v1`). Consumers must ignore unknown fields and unknown enum values (map to `other`).
+- Major in the `schema` string and in the subject token (`v1`). Consumers must ignore unknown fields and treat unknown `classification`/`text_source`/`health` values as `other`. An unknown `event_type` (also a subject token) is logged and skipped by consumers, never treated as an error.
+- **Two schema flavours.** The consumer-facing schemas published in `contracts/` are **open**: `additionalProperties: true` on every object, and extensible enums expressed as `{"anyOf":[{"enum":[...known]},{"type":"string"}]}`. A separate strict *producer* schema (closed objects and enums) is used only by SeeSaw's own tests; producer strictness also lives in the Pydantic models. This is what makes additive changes non-breaking for ypka.
 - Additive optional fields: allowed within the major. Removing/renaming/retyping, or changing semantics of a field: new major, published on `...v2...` subjects in parallel for >= 30 days.
 - Schemas are the source of truth; the models are tested against them, and `contracts/fixtures` are published as the contract-test pack for ypka.
 - Expired payload: a KV get returns not-found; this is a normal outcome (D8).
@@ -269,7 +281,7 @@ The gate asks three questions per event: `disposition` (choice: `publish|aggrega
 | Gate consumer | durable `seesaw-gate` on `SEESAW_RAW` | pull, explicit ack, `ack_wait` 30 s, `max_deliver` 5, `max_ack_pending` 64 |
 | Payload KV | bucket `ax_contexts` | file, `history` 1, `ttl` 24 h, `max_bytes` 512 MiB (value limit 1 MiB server-wide; payloads <= 64 KiB) |
 | Crops | Object Store `SEESAW_CROPS` | file, `ttl` 24 h, `max_bytes` 512 MiB |
-| Memo stream | `SEESAW_MEMOS` subjects `seesaw.memo.v1.>` | file, limits, `max_age` 24 h, `max_bytes` 64 MiB, 1 replica |
+| Memo stream | `SEESAW_MEMOS` subjects `seesaw.memo.v1.>` | file, limits, `max_age` 24 h, `max_bytes` 64 MiB, **`duplicate_window` 1 h**, 1 replica. Invariant: memo `duplicate_window` >= raw `max_age`, so a raw event redelivered after any gate outage within raw retention cannot produce a second memo. |
 | Heartbeats | `seesaw.ops.v1.health.capture`, `...gate` | core NATS (no JetStream), every 30 s |
 
 Account JetStream quota must cover the sum of the `max_bytes` (256 + 512 + 512 + 64 = 1344 MiB) plus overhead: **`max_file: 2GB`**. A throw-away server proved the quota is enforced: asking for 500 MiB of KV in a 200 MiB account fails with `insufficient storage resources available (10047)`. The server-wide `max_file_store` is 10 GB; the live server currently uses ~0.77 MB across 13 unbounded streams, so 2 GB leaves ample headroom and caps SeeSaw. `max_mem: 0` (no memory storage), `max_streams: 8`, `max_consumers: 32`.
@@ -300,9 +312,22 @@ accounts {
                                 "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS.>" ] }
           subscribe: { allow: [ "_INBOX.>" ] } } }
       { user: seesaw-gate,     password: "<bcrypt>" }        # account-wide inside SEESAW; owns provisioning
-      { user: seesaw-consumer, password: "<bcrypt>", permissions: {   # ypka (starter set; finalised by test N1)
-          publish:   { allow: [ "$JS.API.CONSUMER.>", "$JS.API.STREAM.INFO.>", "$JS.API.DIRECT.GET.>",
-                                "$JS.API.STREAM.MSG.GET.>", "$JS.ACK.>", "$JS.API.CONSUMER.MSG.NEXT.>" ] }
+      { user: seesaw-consumer, password: "<bcrypt>", permissions: {   # ypka; stream-scoped, NO access to SEESAW_RAW
+          publish:   { allow: [
+            # memos: create/inspect/pull its own consumer on SEESAW_MEMOS only (bare + suffixed forms:
+            # ">" needs at least one token, so "...CREATE.SEESAW_MEMOS" is not matched by "...CREATE.SEESAW_MEMOS.>")
+            "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS", "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS.>",
+            "$JS.API.CONSUMER.DURABLE.CREATE.SEESAW_MEMOS.>", "$JS.API.CONSUMER.INFO.SEESAW_MEMOS.>",
+            "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.>", "$JS.ACK.SEESAW_MEMOS.>",
+            # payloads: KV get only
+            "$JS.API.STREAM.INFO.KV_ax_contexts", "$JS.API.DIRECT.GET.KV_ax_contexts.>",
+            "$JS.API.STREAM.MSG.GET.KV_ax_contexts",
+            # crops: Object Store get reads chunks through an ordered consumer with flow control
+            "$JS.API.STREAM.INFO.OBJ_SEESAW_CROPS", "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS.>",
+            "$JS.API.STREAM.MSG.GET.OBJ_SEESAW_CROPS",
+            "$JS.API.CONSUMER.CREATE.OBJ_SEESAW_CROPS", "$JS.API.CONSUMER.CREATE.OBJ_SEESAW_CROPS.>",
+            "$JS.FC.OBJ_SEESAW_CROPS.>",
+            "$JS.API.STREAM.INFO.SEESAW_MEMOS" ] }
           subscribe: { allow: [ "_INBOX.>", "seesaw.memo.>" ] } } }
     ]
   }
@@ -365,7 +390,7 @@ TCC grants (Accessibility, Screen Recording) attach to the *code identity* of th
 
 Design points to verify in spike **S1** (cannot be verified without building and cannot be asserted from docs): that Briefcase's dev/`run` path signs with the chosen identity rather than ad-hoc (otherwise only `package` output is used and dev iterates with `python -m seesaw.capture` under the terminal's own grants); whether hardened runtime + library validation requires `com.apple.security.cs.disable-library-validation` for a self-signed (no Team ID) cert, or whether deep-signing every nested `.so/.dylib` with the same identity suffices; that the grant survives an incremental rebuild; that launching via LaunchAgent (Aqua session) keeps the bundle as the responsible process; Info.plist `LSUIElement=true`, `NSScreenCaptureUsageDescription` text. `seesaw-gate` is not bundled: it runs from a `uv`-managed venv under its own LaunchAgent.
 
-Identity: `security find-identity -p codesigning -v` shows only `fnox-signing-cert`. **Decision R4: use `fnox-signing-cert` for now.** (Originally recommended: a dedicated self-signed or Apple Development cert named `SeeSaw Dev`.) On the later Developer ID switch the designated requirement changes, so macOS will require re-granting Accessibility and Screen Recording once (expected; documented in `seesaw doctor`). Proposed bundle id `com.standsure.seesaw.capture` (fixed before the first grant).
+Identity: `security find-identity -p codesigning -v` shows only `fnox-signing-cert`. **Decision R4: use `fnox-signing-cert` for now.** (Originally recommended: a dedicated self-signed or Apple Development cert named `SeeSaw Dev`.) On the later Developer ID switch the designated requirement changes, so macOS will require re-granting Accessibility and Screen Recording once (expected; documented in `seesaw doctor`). Bundle id `com.standsure.seesaw.capture` (confirmed, DECISION R4).
 
 ## 11. Observability and operations
 Structured logging with metadata only (no captured text; NFR-S4). Heartbeat counters: events observed/published, drops by reason (`debounced`, `secure_input`, `denylist`, `secure_field`, `private_window`, `ax_timeout`, `scrub_failure`, `queue_overflow`), AX p50/p95 latency, crop count, NATS reconnects. `seesaw doctor` (AC7.1). Prometheus is an *async consumer* of heartbeats later (constraint: no TSDB before the bus).

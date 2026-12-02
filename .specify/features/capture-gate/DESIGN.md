@@ -2,7 +2,7 @@
 
 **Version:** 1.3 (PR #4 review fixes)
 **Date:** 2026-12-02
-**Changes:** v1.3: stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
+**Changes:** v1.3 (+re-review): `visual` crop events exempt from low-info drop/dedupe/aggregation and linked via `related_id`; counter names unified (`secure_input`, `scrub_error`). Stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
 
 Implements `SPEC.md` under decisions D1-D8 (`DECISION.md`). Research was done on 2026-12-02 on the owner's machine
 (Apple M5 Max, macOS 27.2.1 with the 26.x SDK headers, Python 3.13, nats-server 2.15.3). Empirical results below were
@@ -94,7 +94,7 @@ Thread C  "asyncio"                              nats-py client; publishes, awai
 Thread D  ScreenCaptureKit completion queue      callback hands the CGImage to Thread E
 Thread E  "crop" (1)                            bounded request queue (drop-oldest); re-checks crop preconditions,
           captures via SCK (<= 1.5 s), encodes JPEG, Object Store put, then publishes a follow-up
-          `visual` raw event (own ULID, same window, `crop_ref`). Crop latency is excluded from the
+          `visual` raw event (own ULID, same window, `crop_ref`, `related_id` = the text event's ULID). Crop latency is excluded from the
           extraction deadline and NFR-P1; the text event is never delayed by a crop.
 ```
 
@@ -154,7 +154,7 @@ Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers
 
 Order, short-circuiting; each stage is independently unit-tested with a "nothing leaks" property test (hypothesis). Stages 1-2 run **before** extraction (no AX reads for denylisted apps or under secure input); stage 1 runs **again after** extraction, immediately before publish and before any crop, because secure input can turn on during the up-to-400 ms extraction:
 
-1. **Secure input**: `IsSecureEventInputEnabled()` (Carbon HIToolbox, called via `ctypes`; verified callable, returns `False` now). Policy `strict` (default): if true -> drop frame, count `suppressed_secure_input`. When secure input is active the session dictionary also contains `kCGSSessionSecureInputPID` (key observed only while active; undocumented) - recorded for diagnostics only. A `frontmost_only` policy is a possible future relaxation, not v1 (see F3).
+1. **Secure input**: `IsSecureEventInputEnabled()` (Carbon HIToolbox, called via `ctypes`; verified callable, returns `False` now). Policy `strict` (default): if true -> drop frame, count drop reason `secure_input`. When secure input is active the session dictionary also contains `kCGSSessionSecureInputPID` (key observed only while active; undocumented) - recorded for diagnostics only. A `frontmost_only` policy is a possible future relaxation, not v1 (see F3).
 2. **Denylist** by bundle id (default: `com.apple.keychainaccess`, `com.apple.Passwords`, `com.1password.1password`, `com.agilebits.onepassword7`, `com.bitwarden.desktop`, `com.apple.loginwindow`, `com.apple.ScreenSaver.Engine`; owner file adds more). Match -> no event at all.
 3. **Element guard**: focused element `AXSecureTextField` (subrole) -> drop frame; never read its value; no crop. Adapters cannot read `.attr("AXValue")` from `is_secure` nodes (enforced in `AxNode`).
 4. **Private window guard** (browsers; FR-024), best-effort.
@@ -269,7 +269,9 @@ class DecisionModel(Protocol):
 
 The gate asks three questions per event: `disposition` (choice: `publish|aggregate|drop`), `label` (choice over the classification set), `actionable` (noul). `HeuristicDecisionModel` answers them with rules and returns the same shape (probabilities from rule weights). A `JuliaDecisionModel` (HTTP to a `llama-server` `/v1/systemone` sidecar) is a later, separate increment and must beat the heuristic on the owner-labelled evaluation set (PLAN J1) before replacing it.
 
-**Heuristic v1:** drop if no text and no URL/document/title delta, or text < 12 chars after trimming, or the window title is empty and text unchanged; dedupe on SHA-256 of (bundle, title, url, text) for 30 s; aggregate: events for the same (bundle, window) within 5 s collapse to the latest with `aggregate_count`; labels by rules: terminal + error regexes (`error|Traceback|FAIL|panic|exception|exit code [1-9]`) -> `error_output`; terminal otherwise `terminal_output`; document/title extension or code-like punctuation density -> `code`; browser -> `web_page` (or `form_or_chat` for known chat hosts via config); crop only -> `visual_only`; else `prose`/`other`. Confidence = rule strength (0.5-0.95). Flow per message: validate schema -> re-scrub -> decide -> (publish) KV put with key=id (create-or-ignore -> idempotent) -> memo publish with `Nats-Msg-Id=id` -> ack raw. Failure before memo publish -> nak with delay; max_deliver 5 then drop with counter.
+**`visual` events (crops):** never dropped as low-information, never deduped against text events, and never aggregated into (or replacing) a text event. Each publishes its own memo labelled `visual_only` with `has_crop: true`, and its payload carries `lineage.related_id` = the text event's ULID. Volume is bounded upstream by the capture crop rate limit (1 per 5 s per app), not by gate dedupe. The raw event field `related_id` (optional, nullable) is an additive change within `seesaw.raw/1` (§7.4).
+
+**Heuristic v1 (non-`visual` events):** drop if no text and no URL/document/title delta, or text < 12 chars after trimming, or the window title is empty and text unchanged; dedupe on SHA-256 of (bundle, title, url, text) for 30 s; aggregate: events for the same (bundle, window) within 5 s collapse to the latest with `aggregate_count`; labels by rules: terminal + error regexes (`error|Traceback|FAIL|panic|exception|exit code [1-9]`) -> `error_output`; terminal otherwise `terminal_output`; document/title extension or code-like punctuation density -> `code`; browser -> `web_page` (or `form_or_chat` for known chat hosts via config); crop only -> `visual_only`; else `prose`/`other`. Confidence = rule strength (0.5-0.95). Flow per message: validate schema -> re-scrub -> decide -> (publish) KV put with key=id (create-or-ignore -> idempotent) -> memo publish with `Nats-Msg-Id=id` -> ack raw. Failure before memo publish -> nak with delay; max_deliver 5 then drop with counter.
 
 ## 9. NATS design
 
@@ -393,7 +395,7 @@ Design points to verify in spike **S1** (cannot be verified without building and
 Identity: `security find-identity -p codesigning -v` shows only `fnox-signing-cert`. **Decision R4: use `fnox-signing-cert` for now.** (Originally recommended: a dedicated self-signed or Apple Development cert named `SeeSaw Dev`.) On the later Developer ID switch the designated requirement changes, so macOS will require re-granting Accessibility and Screen Recording once (expected; documented in `seesaw doctor`). Bundle id `com.standsure.seesaw.capture` (confirmed, DECISION R4).
 
 ## 11. Observability and operations
-Structured logging with metadata only (no captured text; NFR-S4). Heartbeat counters: events observed/published, drops by reason (`debounced`, `secure_input`, `denylist`, `secure_field`, `private_window`, `ax_timeout`, `scrub_failure`, `queue_overflow`), AX p50/p95 latency, crop count, NATS reconnects. `seesaw doctor` (AC7.1). Prometheus is an *async consumer* of heartbeats later (constraint: no TSDB before the bus).
+Structured logging with metadata only (no captured text; NFR-S4). Heartbeat counters: events observed/published, drops by reason (`debounced`, `secure_input`, `denylist`, `secure_field`, `private_window`, `ax_timeout`, `scrub_error` (capture), `scrub_failure` (gate), `queue_overflow`), AX p50/p95 latency, crop count, NATS reconnects. `seesaw doctor` (AC7.1). Prometheus is an *async consumer* of heartbeats later (constraint: no TSDB before the bus).
 
 ## 12. Test strategy (TDD, outside-in)
 1. Contract tests first (schemas + fixtures); gate and capture are built against them.

@@ -10,7 +10,8 @@ prep work. Early planning notes call it "OnIt" — that name is retired; use **y
 
 Status: spec settled (`.specify/features/capture-gate/`: DECISION, SPEC, DESIGN, PLAN);
 implementation follows PLAN increments (S0 scaffold first). Runtime: **Python 3.13 + PyObjC**
-(DECISION D1), managed with **uv** (`uv sync`, `uv run pytest`, `uv run ruff check .`).
+(DECISION D1), managed with **uv**: `uv sync --group dev` (dev tools are not a default group, so the CI license
+check sees only shipped dependencies), then `uv run pytest`, `uv run ruff check .`.
 Structured logging: declare events once in `seesaw.log.EVENTS` (id, name, level, template),
 never ad-hoc `logger.info(f"...")`.
 

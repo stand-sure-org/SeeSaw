@@ -67,3 +67,11 @@ Memo envelope (draft):
 - Agent commits are recorded in `.git/agent-ledger/chains.json`; a human seals a
   chain after review with `./.githooks/ledger-seal.sh`.
 - Claude commits use `--no-gpg-sign`.
+- Merge agent PRs with a merge commit (not squash/rebase) so ledger commit SHAs stay valid.
+- CI: `.github/workflows/merge-checks.yaml` → Oui-DELIVER `merge-checks-generic`
+  (semgrep, gitleaks, shellcheck on `.githooks/`). Switch to the language-specific
+  Oui-DELIVER workflow once the runtime is chosen.
+- PR flow: pushing a branch auto-opens a **draft** PR (`auto-pr.yaml` → Oui-DELIVER
+  `auto-pr.yml`, opened by `stand-sure-auto-pr[bot]`). Fill in the description, then
+  `gh pr ready` — `claude-code-review.yml` skips drafts and reviews on ready_for_review.
+  Merging stays with the human.

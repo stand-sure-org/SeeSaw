@@ -1,8 +1,8 @@
 # Decision: SeeSaw capture + gate (v1)
 
-**Version:** 1.1 (post-spec review)
+**Version:** 1.2 (Developer ID)
 **Date:** 2026-12-02
-**Changes:** Owner resolutions R1-R5 for DESIGN §15 findings F1-F3, signing, and adapters; Arc dropped from D6.
+**Changes:** v1.2: R4 signing is Developer ID (account approved). v1.1: Owner resolutions R1-R5 for DESIGN §15 findings F1-F3, signing, and adapters; Arc dropped from D6.
 
 ## Use Case
 
@@ -42,7 +42,7 @@ availability) are **unverified** and must be researched before being relied on.
 | R1 | F1 (crops vs D7) | Residual risk **accepted** in the absence of data. Crops become a **user opt-in/opt-out setting** (`crops.enabled`). The default is still open. |
 | R2 | F2 (NATS account migration) | SeeSaw **presumes a local NATS** that the user installs and configures. Ship setup guidance plus a sample config with the SeeSaw account; migrating an existing server is the user's own ops step (the owner is migrating their own server now). Other buses (Redpanda for Kafka users, Valkey streams) may come later. Keep the bus behind the gate/capture ports; no work on alternatives now. |
 | R3 | F3 (system-wide secure input) | **Deferred.** v1 keeps the strict rule and makes the state visible; a user toggle is likely later. |
-| R4 | Signing | Use the **existing local code-signing identity** (`fnox-signing-cert`) for now; Developer ID once the Apple Developer account is approved (re-grant TCC then). Bundle id **`com.standsure.seesaw.capture` confirmed** (2026-12-02). |
+| R4 | Signing | **Developer ID Application** (Apple Developer account approved 2026-12-02; supersedes the interim `fnox-signing-cert`). No TCC grants exist yet (S1 not started), so there is nothing to re-grant. The identity is passed by SHA-1 hash from `SEESAW_SIGN_IDENTITY` (fnox), never by name: one identity can appear in several keychains, and codesign rejects an ambiguous name. Notarisation credentials also live in fnox. Bundle id **`com.standsure.seesaw.capture` confirmed** (2026-12-02). |
 | R5 | F6 (acceptance installs) | iTerm2 installed (bundle id `com.googlecode.iterm2` verified). Arc removed from scope (see D6). Its successor **Dia** (diabrowser.com, Chromium-based) is a candidate via the Chromium-by-config path; it isn't installed yet and its bundle id is unverified. |
 
 ## Constraints Carried From Planning

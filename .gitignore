@@ -1,3 +1,7 @@
 # Serena local state
 .serena/cache/
 .serena/project.local.yml
+
+# fnox secrets are local only (age-encrypted, but this repo is public)
+fnox.toml
+.fnox.toml

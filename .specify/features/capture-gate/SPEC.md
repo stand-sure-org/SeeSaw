@@ -1,8 +1,8 @@
 # Spec: SeeSaw capture + gate (v1)
 
-**Version:** 1.2 (Developer ID)
+**Version:** 1.3 (fixed aggregation window)
 **Date:** 2026-12-02
-**Changes:** v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
+**Changes:** v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
 
 This spec says WHAT and WHY. Technology, threading, and NATS configuration live in `DESIGN.md`; sequencing in `PLAN.md`.
 Items marked **[target]** are budgets to be validated by a benchmark increment, not measurements.
@@ -117,7 +117,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 ### Gate
 - **FR-030** Durable pull consumer on the raw stream; explicit ack; idempotent by event id.
 - **FR-031** Decide Drop / Aggregate / Publish via a `DecisionModel` interface whose shape mirrors Julia 1's (state + typed questions -> answers with probabilities). v1 ships `HeuristicDecisionModel`.
-- **FR-032** Heuristic v1 rules: drop empty/low-information events; drop duplicates (app+window+text hash) inside the dedupe window (default 30 s); aggregate bursts for the same window (default 5 s) into the latest event with `aggregate_count`; classify with the label set in DESIGN section 7.
+- **FR-032** Heuristic v1 rules: drop empty/low-information events; drop duplicates (app+window+text hash) inside the dedupe window (default 30 s); aggregate bursts for the same window into the latest event with `aggregate_count`, using a fixed window (default 5 s) that starts at the bucket's first event and does not extend on later events; classify with the label set in DESIGN section 7.
 - **FR-033** On Publish: write the payload to KV (24 h TTL, key = event ULID), then publish the memo; the memo is never published before its payload exists.
 - **FR-034** Re-scrub payload text (defence in depth); a payload that still matches a rule, or whose re-scrub raises, is dropped and counted as `scrub_failure`; never published.
 - **FR-035** Expose decision counters and latency histograms in heartbeats.

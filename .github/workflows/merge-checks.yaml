@@ -1,0 +1,18 @@
+name: merge-checks
+
+# Language-agnostic checks (SAST, secrets, shellcheck) until SeeSaw's runtime is
+# chosen. Swap to the language-specific Oui-DELIVER workflow when code lands.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  merge-checks:
+    uses: stand-sure-org/Oui-DELIVER/.github/workflows/merge-checks-generic.yml@main
+    with:
+      shellcheck_scandir: "./.githooks"

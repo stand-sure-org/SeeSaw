@@ -47,7 +47,7 @@ branch off the feature branch; agent commits use `--no-gpg-sign`; merge commits 
 - Fastest useful slice for ypka (no macOS access needed): S0, C1, G1, G2, G3, N1, G4, H1 = 44 points (gate, contract and NATS fully working against synthetic raw events).
 
 ## Owner-action checklist
-1. **Signing identity** (before S1): **decided (R4)**, `fnox-signing-cert`. Still to do: confirm the bundle identifier `com.standsure.seesaw.capture` before the first grant.
+1. **Signing identity** (before S1): **decided (R4)**, `fnox-signing-cert`. Bundle id `com.standsure.seesaw.capture` confirmed.
 2. **TCC grants**: Accessibility (S1, K5, K6) and Screen Recording (K8) for the signed bundle (and for the terminal during development). Re-grant required once when switching to Developer ID.
 3. **NATS** (N2): approve edit of `/opt/homebrew/etc/nats.conf`, a restart window, and the one-time `$G` -> `LEGACY` directory move; supply bcrypt hashes and store plaintexts with `fnox set`; optionally bind `host: 127.0.0.1`.
 4. ~~Installs for acceptance~~: done (iTerm2 installed; Arc dropped).

@@ -139,7 +139,7 @@ Registry: `dict[bundle_id, AppAdapter]` built from adapter `bundle_ids` plus con
 | Terminal | `com.mitchellh.ghostty` (installed: 1.4.0), `com.googlecode.iterm2` (installed; verified), `com.apple.Terminal` | `AXSelectedText`; else focused text area `AXValue` -> last 60 lines / 8 KiB; empty -> `ax_health=degraded` -> crop |
 | Browser | `com.google.Chrome` (installed: 158), `com.apple.Safari` (installed: 27.2) | `prepare`: set `AXManualAccessibility=true` on the app element for Chromium (avoids `AXEnhancedUserInterface`, which disturbs window management); focused window title; `AXURL` from the `AXWebArea`; selected text; bounded excerpt; URL sanitised; private-window skip |
 
-Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers can be added by bundle id in config.
+Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers can be added by bundle id in config; Dia (Arc's successor, Chromium-based) is the first candidate once installed (bundle id unverified).
 
 ## 5. Privacy pipeline (capture; deterministic; D7)
 
@@ -347,6 +347,8 @@ Recommendation: **A** (as decided), with **B** as the documented fallback if the
 6. Run `seesaw provision` with `seesaw-gate`; run `seesaw doctor`.
 7. Rollback: stop server, restore `nats.conf`, move `LEGACY` back to `$G` (or restore the directory backup), start.
 Rehearse steps 3-5 first on a copy of the store directory with a server on another port (the same technique used in this research).
+
+Owner notes (2026-12-02): validate edits with `nats-server -t -c <file>`; `nats-server --signal reload` applies config in place, but the `$G` -> `LEGACY` rename needs a stop/start. Consumers generally do not survive stream moves (though they may not fail during a restart): inventory them first and report losses rather than recreating them, since owning clients usually recreate durables on reconnect. The agent brief for this change is `docs/ops/nats-seesaw-account-brief.md`.
 
 ## 10. Packaging, signing, TCC identity (D1)
 

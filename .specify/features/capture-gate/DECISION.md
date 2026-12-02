@@ -42,8 +42,8 @@ availability) are **unverified** and must be researched before being relied on.
 | R1 | F1 (crops vs D7) | Residual risk **accepted** in the absence of data. Crops become a **user opt-in/opt-out setting** (`crops.enabled`). The default is still open. |
 | R2 | F2 (NATS account migration) | SeeSaw **presumes a local NATS** that the user installs and configures. Ship setup guidance plus a sample config with the SeeSaw account; migrating an existing server is the user's own ops step (the owner is migrating their own server now). Other buses (Redpanda for Kafka users, Valkey streams) may come later. Keep the bus behind the gate/capture ports; no work on alternatives now. |
 | R3 | F3 (system-wide secure input) | **Deferred.** v1 keeps the strict rule and makes the state visible; a user toggle is likely later. |
-| R4 | Signing | Use the **existing local code-signing identity** (`fnox-signing-cert`) for now; Developer ID once the Apple Developer account is approved (re-grant TCC then). Bundle id still to be confirmed before the first grant. |
-| R5 | F6 (acceptance installs) | iTerm2 installed (bundle id `com.googlecode.iterm2` verified). Arc removed from scope (see D6). |
+| R4 | Signing | Use the **existing local code-signing identity** (`fnox-signing-cert`) for now; Developer ID once the Apple Developer account is approved (re-grant TCC then). Bundle id **`com.standsure.seesaw.capture` confirmed** (2026-12-02). |
+| R5 | F6 (acceptance installs) | iTerm2 installed (bundle id `com.googlecode.iterm2` verified). Arc removed from scope (see D6). Its successor **Dia** (diabrowser.com, Chromium-based) is a candidate via the Chromium-by-config path; it isn't installed yet and its bundle id is unverified. |
 
 ## Constraints Carried From Planning
 

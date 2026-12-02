@@ -71,3 +71,7 @@ Memo envelope (draft):
 - CI: `.github/workflows/merge-checks.yaml` → Oui-DELIVER `merge-checks-generic`
   (semgrep, gitleaks, shellcheck on `.githooks/`). Switch to the language-specific
   Oui-DELIVER workflow once the runtime is chosen.
+- PR flow: pushing a branch auto-opens a **draft** PR (`auto-pr.yaml` → Oui-DELIVER
+  `auto-pr.yml`, opened by `stand-sure-auto-pr[bot]`). Fill in the description, then
+  `gh pr ready` — `claude-code-review.yml` skips drafts and reviews on ready_for_review.
+  Merging stays with the human.

@@ -3,6 +3,8 @@ name = "seesaw"
 version = "0.1.0"
 description = "Local-first macOS context capture: AX events -> privacy filter -> gate -> NATS JetStream"
 requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = []
 
 [dependency-groups]
@@ -15,7 +17,7 @@ dev = [
 ]
 
 [build-system]
-requires = ["uv_build>=0.12.6,<0.13.0"]
+requires = ["uv_build>=0.12.6,<0.14"]
 build-backend = "uv_build"
 
 [tool.pytest.ini_options]

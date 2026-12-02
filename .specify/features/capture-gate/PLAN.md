@@ -1,8 +1,8 @@
 # Plan: SeeSaw capture + gate (v1)
 
-**Version:** 1.1 (post-spec owner review)
+**Version:** 1.2 (post NATS migration)
 **Date:** 2026-12-02
-**Changes:** Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
+**Changes:** v1.2: owner's NATS migration done (N2 is now docs only). v1.1: Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
 
 Estimates are Fibonacci complexity points (1,2,3,5,8,13); nothing is >= 21. Approach: TDD (red/green/refactor per
 increment), outside-in (the consuming layer defines the interface the next layer implements), contract first.
@@ -25,7 +25,7 @@ branch off the feature branch; agent commits use `--no-gpg-sign`; merge commits 
 | G2 | **Heuristic `DecisionModel` v1**: disposition + label + actionable answers in the Julia-shaped API; dedupe, aggregate, classification rules; labelled fixture set of >= 60 synthetic/redacted events across app families | 8 | - | G1 | Rule tests; fixture accuracy report committed; deterministic; p95 decide <= 5 ms |
 | G3 | **Scrubber**: vendor gitleaks v8.30.1 + LICENSE, update script, RE2 compile of all rules, keyword prefilter, entropy + allowlist handling, extra rules (PEM, JWT, Bearer, `KEY=value`, URL userinfo), URL query/fragment stripping, planted-secret corpus + hypothesis "no leak" tests, perf test (<= 25 ms / 8 KiB) | 8 | - | S0 | All vendored rule examples redacted; corpus has zero survivors; perf budget met; gitleaks binary CI cross-check script |
 | N1 | **NATS harness + provisioning**: ephemeral `nats-server` fixture on a random port with the section 9.2 account config; `seesaw provision` (stream, KV, Object Store, consumer; idempotent); permission tests: capture can publish raw + put crops, **cannot** read KV, subscribe/publish memo; finalise the minimal `seesaw-consumer` permission set; quota test | 8 | - | C1 | Integration tests green; exact permission blocks written back into DESIGN 9.2 |
-| N2 | **Local NATS setup guide + sample SeeSaw account config** for users (R2), then the owner's own migration per DESIGN 9.5: rehearsal on a copy of the store dir, consumer-count comparison, backup, config edit, directory move, restart, verify 13 streams / 169 consumers / 3 clients, `seesaw provision` live, fnox secrets. Fallback decision point: second server (option B) if consumer state is lost | 3 | **[OWNER]** edits `/opt/homebrew/etc/nats.conf`, restarts the launchd service, approves downtime window; generates bcrypt hashes; stores secrets in fnox | N1 | Existing users (PRESENCE*, cygnus-*, SESSION_REGISTRY) verified working before and after |
+| N2 | **Local NATS setup guide + sample SeeSaw account config** for users (R2), (owner's own migration **done 2026-12-02**, summary in DESIGN §9.5, full report kept private; remaining: user-facing guide/sample config, `seesaw provision` live) per DESIGN 9.5: rehearsal on a copy of the store dir, consumer-count comparison, backup, config edit, directory move, restart, verify 13 streams / 169 consumers / 3 clients, `seesaw provision` live, fnox secrets. Fallback decision point: second server (option B) if consumer state is lost | 3 | **[OWNER]** edits `/opt/homebrew/etc/nats.conf`, restarts the launchd service, approves downtime window; generates bcrypt hashes; stores secrets in fnox | N1 | Existing users (PRESENCE*, cygnus-*, SESSION_REGISTRY) verified working before and after |
 | G4 | **Gate service**: real nats-py adapters for the ports, config, durable consumer loop, graceful shutdown, heartbeats, LaunchAgent plist template, ephemeral-server end-to-end test (raw in -> KV + memo out; restart; redelivery) | 5 | - | G1, G2, G3, N1 | E2E test green: 100 raw events in, expected memos/payloads, no duplicates after forced restart |
 | K1 | **Capture core + privacy pipeline (outside-in)**: `CaptureService` against `AxReader`/`AppAdapter`/`RawPublisher` ports; debouncer (trailing 200 ms, max-wait 1 s, per-pid) with fake clock; denylist; secure-input and secure-field guards as injected predicates; event builder; bounded queues with drop-oldest counters | 8 | - | C1, G3 | Debounce, churn, overflow, denylist, "nothing leaks" property tests green with fakes |
 | K2 | **Generic adapter** + adapter registry (bundle id -> adapter, fallback) over fake trees | 3 | - | K1 | Unit tests incl. hostile trees (deep, huge, timeouts -> `ax_health`) |
@@ -49,7 +49,7 @@ branch off the feature branch; agent commits use `--no-gpg-sign`; merge commits 
 ## Owner-action checklist
 1. **Signing identity** (before S1): **decided (R4)**, `fnox-signing-cert`. Bundle id `com.standsure.seesaw.capture` confirmed.
 2. **TCC grants**: Accessibility (S1, K5, K6) and Screen Recording (K8) for the signed bundle (and for the terminal during development). Re-grant required once when switching to Developer ID.
-3. **NATS** (N2): approve edit of `/opt/homebrew/etc/nats.conf`, a restart window, and the one-time `$G` -> `LEGACY` directory move; supply bcrypt hashes and store plaintexts with `fnox set`; optionally bind `host: 127.0.0.1`.
+3. ~~**NATS** (N2)~~ **done 2026-12-02**: approve edit of `/opt/homebrew/etc/nats.conf`, a restart window, and the one-time `$G` -> `LEGACY` directory move; supply bcrypt hashes and store plaintexts with `fnox set`; optionally bind `host: 127.0.0.1`.
 4. ~~Installs for acceptance~~: done (iTerm2 installed; Arc dropped).
 5. ~~Review F1-F3~~: resolved (DECISION R1-R3). Open: the default for `crops.enabled`.
 6. **Secure input/password tests** (K7): perform the manual suppression checks.

@@ -137,7 +137,8 @@ other machines. Ask the owner, and check `connz` for non-local client IPs first.
 
 ## Report
 
-Write `.specify/features/capture-gate/reviews/nats-migration-2026-12-02.md` with:
+Write the report **outside this repo**: it is public, and the report maps the owner's machine
+(paths, processes, key locations). Ask the owner where it should go. Include:
 - before/after inventory (streams, message counts, consumers, clients);
 - consumers lost or reset, by name and owning stream;
 - the final `nats.conf` with password hashes replaced by `<bcrypt>`;

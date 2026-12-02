@@ -1,8 +1,8 @@
 # Plan: SeeSaw capture + gate (v1)
 
-**Version:** 1.4 (Developer ID)
+**Version:** 1.5 (related_id resolution)
 **Date:** 2026-12-02
-**Changes:** v1.4: signing = Developer ID (R4); S1 (c) deep-sign under one Team ID, (e) notarisation + stapling. v1.3: review-driven tests added to C1, G3, G4, N1, K1, K6, K8 (see section below). v1.2: owner's NATS migration done (N2 is now docs only). v1.1: Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
+**Changes:** v1.5: G2 cases (d)/(e) for `related_id` (issue #6). v1.4: signing = Developer ID (R4); S1 (c) deep-sign under one Team ID, (e) notarisation + stapling. v1.3: review-driven tests added to C1, G3, G4, N1, K1, K6, K8 (see section below). v1.2: owner's NATS migration done (N2 is now docs only). v1.1: Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
 
 Estimates are Fibonacci complexity points (1,2,3,5,8,13); nothing is >= 21. Approach: TDD (red/green/refactor per
 increment), outside-in (the consuming layer defines the interface the next layer implements), contract first.
@@ -54,7 +54,7 @@ Each is required in the named increment; written first (TDD).
 - **K8:** a fake crop capture taking 1.5 s, interleaved degraded-Ghostty and Chrome-focus frames: the Chrome raw event still publishes within debounce + 400 ms, and the crop arrives as a follow-up `visual` event. With default config (`crops.enabled=false`) there is no crop. Each AC4.1 negative condition (a)-(h) has its own test.
 - **G3/K1:** a scrubber fake that raises yields zero raw events and `scrub_error`+1. Text containing a lone surrogate is scrubbed or dropped, never published. Startup with a corrupt `gitleaks.toml` exits non-zero. The gate re-scrub raising leads to drop + `scrub_failure`.
 - **G4:** with a small raw `max_age` and memo `duplicate_window >= max_age`: kill the gate after memo publish and before ack, wait past the old 2 min default (scaled), restart, and get exactly one memo per id.
-- **G2:** (a) text event T then `visual` V for the same window 1 s apart: both published; V's memo has `has_crop: true`, label `visual_only`, `related_id == T.id`. (b) V alone (no prior T) is published. (c) Two V events for the same window within 5 s are governed by the capture crop rate limit, not text dedupe. **G4:** the same flow end to end with a fake crop.
+- **G2:** (a) text event T then `visual` V for the same window 1 s apart: both published; V's memo has `has_crop: true`, label `visual_only`, `related_id == T.id`. (b) V alone (no prior T) is published. (c) Two V events for the same window within 5 s are governed by the capture crop rate limit, not text dedupe. (d) T dropped as low-info, then V: V's memo has `related_id: null`. (e) T1 and T2 aggregated within 5 s, then V related to T1: V's `related_id` equals the published aggregate's id. **G4:** the same flow end to end with a fake crop.
 - **C1:** a memo with an extra top-level field and `classification: "future_label"` validates against the published consumer schema and fails the producer schema. The documented consumer behaviour for an unknown `event_type` is covered.
 
 ## Owner-action checklist

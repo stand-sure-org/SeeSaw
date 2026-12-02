@@ -19,7 +19,7 @@ Two processes (D2):
 - `seesaw-gate` - unprivileged. Consumes raw events, decides Drop / Aggregate / Publish, classifies, writes the payload to KV (24 h TTL) and publishes the memo.
 
 **In scope (v1):** focus and window/document context (app, title, `AXDocument`, `AXURL`); selected/focused text via
-adapters; generic fallback + terminal (Ghostty, iTerm2) + browser (Chrome, Arc, Safari) adapters; window crops only
+adapters; generic fallback + terminal (Ghostty, iTerm2) + browser (Chrome, Safari) adapters; window crops only
 when AX is degraded; deterministic privacy rules; heuristic gate behind a swappable interface; the versioned
 memo/payload contract.
 
@@ -53,7 +53,7 @@ In Ghostty or iTerm2 the owner selects text or runs a command.
 - **AC2.3** Given the app exposes no usable AX text (e.g. Metal-rendered Ghostty), then AX health is `degraded` and the crop fallback (US4) applies.
 
 ### US3 - Browser context (P1)
-In Chrome, Arc or Safari the owner browses.
+In Chrome or Safari the owner browses.
 
 - **AC3.1** The payload carries window title and page URL. URL query values and fragments are removed by default (parameter names kept); a per-host allowlist may re-enable queries.
 - **AC3.2** Selected text is captured when present; otherwise a bounded excerpt of the focused web-area text (<= 8 KiB) is captured.
@@ -100,7 +100,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-005** Adapters return a normalized `Extraction` (title, document, url, text, text_source, ax_health); raw AX objects never leave the adapter layer.
 - **FR-006** Generic adapter: title, `AXDocument`, focused-element text via `AXSelectedText` then `AXValue`, bounded.
 - **FR-007** Terminal adapter (bundle ids: `com.mitchellh.ghostty`, `com.googlecode.iterm2`, optionally `com.apple.Terminal`): selected text first, else last-N-lines (AC2.2).
-- **FR-008** Browser adapter (`com.google.Chrome`, `company.thebrowser.Browser`, `com.apple.Safari`; other Chromium bundle ids by config): title, URL from the web area, selected text, bounded excerpt, Chromium accessibility wake, URL sanitisation (AC3.1).
+- **FR-008** Browser adapter (`com.google.Chrome`, `com.apple.Safari`; other Chromium bundle ids by config): title, URL from the web area, selected text, bounded excerpt, Chromium accessibility wake, URL sanitisation (AC3.1).
 - **FR-009** Text limits: excerpt <= 8 KiB (config), title <= 512 chars, URL <= 2048 chars.
 - **FR-010** Compute `ax_health` in {`ok`, `partial`, `degraded`, `empty`, `timeout`} with reasons.
 - **FR-011** Capture a window crop under AC4.1/AC4.2 only.
@@ -111,7 +111,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-021** Never read or forward values of `AXSecureTextField` elements.
 - **FR-022** Denylist by bundle id, config file, hot-reloadable, with a safe built-in default.
 - **FR-023** Scrub text, title, URL with the vendored gitleaks rule set (pinned version), plus entropy rule, before publishing.
-- **FR-024** Best-effort private-window detection for Chrome/Arc/Safari (window attributes/title markers); on uncertainty prefer suppress. Detection is flagged **unverified** until E1.
+- **FR-024** Best-effort private-window detection for Chrome/Safari (window attributes/title markers); on uncertainty prefer suppress. Detection is flagged **unverified** until E1.
 - **FR-025** The password-manager clipboard types (`org.nspasteboard.ConcealedType`, `TransientType`) are recorded as a requirement for the future clipboard feature only; nothing implemented in v1.
 
 ### Gate
@@ -163,7 +163,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 
 ## 6. Assumptions and open items for owner review
 1. Bundle identifier proposed: `com.standsure.seesaw.capture`. Changing it after the first TCC grant resets the grant.
-2. Signing identity: only `fnox-signing-cert` exists locally today; a dedicated SeeSaw dev cert is recommended (owner choice).
-3. iTerm2 and Arc are not installed on this machine; their adapters are built against fixtures and need an owner install for acceptance (PLAN E1).
+2. Signing identity: **decided (R4)**, use the existing local `fnox-signing-cert` until Developer ID is available.
+3. iTerm2 is installed (bundle id verified); Arc is out of scope (vendor shutting down).
 4. Ghostty's AX text exposure is unverified (Metal renderer); US4 exists for that case. Verified first in PLAN S1/E1.
 5. The raw stream retention (1 h) and 24 h KV TTL (D8) are configuration, not contract.

@@ -1,8 +1,8 @@
 # Design: SeeSaw capture + gate (v1)
 
-**Version:** 1.0
+**Version:** 1.1 (post-spec owner review)
 **Date:** 2026-12-02
-**Changes:** Initial design
+**Changes:** §15 findings resolved (R1-R5 in DECISION.md); Arc dropped; iTerm2 bundle id verified; signing set to local `fnox-signing-cert`.
 
 Implements `SPEC.md` under decisions D1-D8 (`DECISION.md`). Research was done on 2026-12-02 on the owner's machine
 (Apple M5 Max, macOS 27.2.1 with the 26.x SDK headers, Python 3.13, nats-server 2.15.3). Empirical results below were
@@ -136,10 +136,10 @@ Registry: `dict[bundle_id, AppAdapter]` built from adapter `bundle_ids` plus con
 | Adapter | Bundle ids | Strategy |
 |---------|-----------|----------|
 | Generic | (fallback) | title (`AXTitle`), `AXDocument`, focused element `AXSelectedText` -> `AXValue`, bounded |
-| Terminal | `com.mitchellh.ghostty` (installed: 1.4.0), `com.googlecode.iterm2` (not installed), `com.apple.Terminal` | `AXSelectedText`; else focused text area `AXValue` -> last 60 lines / 8 KiB; empty -> `ax_health=degraded` -> crop |
-| Browser | `com.google.Chrome` (installed: 158), `com.apple.Safari` (installed: 27.2), `company.thebrowser.Browser` (Arc; not installed) | `prepare`: set `AXManualAccessibility=true` on the app element for Chromium (avoids `AXEnhancedUserInterface`, which disturbs window management); focused window title; `AXURL` from the `AXWebArea`; selected text; bounded excerpt; URL sanitised; private-window skip |
+| Terminal | `com.mitchellh.ghostty` (installed: 1.4.0), `com.googlecode.iterm2` (installed; verified), `com.apple.Terminal` | `AXSelectedText`; else focused text area `AXValue` -> last 60 lines / 8 KiB; empty -> `ax_health=degraded` -> crop |
+| Browser | `com.google.Chrome` (installed: 158), `com.apple.Safari` (installed: 27.2) | `prepare`: set `AXManualAccessibility=true` on the app element for Chromium (avoids `AXEnhancedUserInterface`, which disturbs window management); focused window title; `AXURL` from the `AXWebArea`; selected text; bounded excerpt; URL sanitised; private-window skip |
 
-Bundle identifiers for iTerm2 and Arc come from vendor conventions and are unverified on this machine.
+Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers can be added by bundle id in config.
 
 ## 5. Privacy pipeline (capture; deterministic; D7)
 
@@ -361,7 +361,7 @@ TCC grants (Accessibility, Screen Recording) attach to the *code identity* of th
 
 Design points to verify in spike **S1** (cannot be verified without building and cannot be asserted from docs): that Briefcase's dev/`run` path signs with the chosen identity rather than ad-hoc (otherwise only `package` output is used and dev iterates with `python -m seesaw.capture` under the terminal's own grants); whether hardened runtime + library validation requires `com.apple.security.cs.disable-library-validation` for a self-signed (no Team ID) cert, or whether deep-signing every nested `.so/.dylib` with the same identity suffices; that the grant survives an incremental rebuild; that launching via LaunchAgent (Aqua session) keeps the bundle as the responsible process; Info.plist `LSUIElement=true`, `NSScreenCaptureUsageDescription` text. `seesaw-gate` is not bundled: it runs from a `uv`-managed venv under its own LaunchAgent.
 
-Identity: `security find-identity -p codesigning -v` shows only `fnox-signing-cert`. Recommend a dedicated self-signed or Apple Development cert named `SeeSaw Dev` (owner creates it; PLAN S1 owner step). On the later Developer ID switch the designated requirement changes, so macOS will require re-granting Accessibility and Screen Recording once (expected; documented in `seesaw doctor`). Proposed bundle id `com.standsure.seesaw.capture` (fixed before the first grant).
+Identity: `security find-identity -p codesigning -v` shows only `fnox-signing-cert`. **Decision R4: use `fnox-signing-cert` for now.** (Originally recommended: a dedicated self-signed or Apple Development cert named `SeeSaw Dev`.) On the later Developer ID switch the designated requirement changes, so macOS will require re-granting Accessibility and Screen Recording once (expected; documented in `seesaw doctor`). Proposed bundle id `com.standsure.seesaw.capture` (fixed before the first grant).
 
 ## 11. Observability and operations
 Structured logging with metadata only (no captured text; NFR-S4). Heartbeat counters: events observed/published, drops by reason (`debounced`, `secure_input`, `denylist`, `secure_field`, `private_window`, `ax_timeout`, `scrub_failure`, `queue_overflow`), AX p50/p95 latency, crop count, NATS reconnects. `seesaw doctor` (AC7.1). Prometheus is an *async consumer* of heartbeats later (constraint: no TSDB before the bus).
@@ -412,11 +412,11 @@ Section 9, all behaviours from a local throw-away server (2.15.3) and nats-py 2.
 
 ## 15. Findings that challenge decisions
 
-None of these changes a decision; they are listed for the owner.
+None of these changes a decision. Owner resolutions (DECISION.md R1-R5) are noted inline.
 
-- **F1 - D5 (crops) vs D7 ("nothing sensitive may reach the bus").** The scrubber cannot inspect pixels, so a window crop can contain secrets visible on screen (tokens in a terminal, a revealed password, private messages). D7 as written cannot be guaranteed for crops. Enforceable mitigations: no crop under secure input, with a secure field focused, in denylisted apps, in private browser windows; crops only when AX is degraded; 24 h TTL; per-app rate limit; separate Object Store that the owner can purge (`nats object rm`) and a config switch `crops.enabled=false`. Possible later hardening (not v1): local OCR + scrub and drop crops with matches. Owner should confirm that residual risk is acceptable.
-- **F2 - D4 ("separate account ... without breaking existing users").** Achievable, but not by a config reload: any `accounts{}` block makes anonymous clients fail, and existing JetStream data lives under the `$G` directory, so keeping existing users working needs `no_auth_user` -> a new `LEGACY` account plus a one-time store-directory move and restart (section 9.5). Consumer-state preservation (169 durable/ephemeral consumers) was not verified. Fallback: a second dedicated server (option B). The server also currently listens on all interfaces without auth.
-- **F3 - D7 secure keyboard input.** `IsSecureEventInputEnabled()` is system-wide and cannot say *which* app holds it. Terminals offer a "Secure Keyboard Entry" option, and a stuck secure-input state is a known failure mode; with the literal D7 rule SeeSaw goes silent in those cases. v1 follows D7 strictly and makes the state visible; a `frontmost_only` relaxation needs an owner decision.
+- **F1 - D5 (crops) vs D7 ("nothing sensitive may reach the bus").** The scrubber cannot inspect pixels, so a window crop can contain secrets visible on screen (tokens in a terminal, a revealed password, private messages). D7 as written cannot be guaranteed for crops. Enforceable mitigations: no crop under secure input, with a secure field focused, in denylisted apps, in private browser windows; crops only when AX is degraded; 24 h TTL; per-app rate limit; separate Object Store that the owner can purge (`nats object rm`) and a config switch `crops.enabled=false`. Possible later hardening (not v1): local OCR + scrub and drop crops with matches. **Resolved (R1):** residual risk accepted absent data; `crops.enabled` becomes a user opt-in/out setting (default open).
+- **F2 - D4 ("separate account ... without breaking existing users").** Achievable, but not by a config reload: any `accounts{}` block makes anonymous clients fail, and existing JetStream data lives under the `$G` directory, so keeping existing users working needs `no_auth_user` -> a new `LEGACY` account plus a one-time store-directory move and restart (section 9.5). Consumer-state preservation (169 durable/ephemeral consumers) was not verified. Fallback: a second dedicated server (option B). The server also currently listens on all interfaces without auth. **Resolved (R2):** SeeSaw presumes a user-installed local NATS; ship setup docs plus a sample account config; migrating an existing server is the user's ops step. Alternative buses (Redpanda, Valkey streams) are future work behind the existing ports.
+- **F3 - D7 secure keyboard input.** `IsSecureEventInputEnabled()` is system-wide and cannot say *which* app holds it. Terminals offer a "Secure Keyboard Entry" option, and a stuck secure-input state is a known failure mode; with the literal D7 rule SeeSaw goes silent in those cases. v1 follows D7 strictly and makes the state visible; a `frontmost_only` relaxation needs an owner decision. **Deferred (R3):** keep strict in v1; a user toggle is likely later.
 - **F4 - D1/D2 (TCC).** Switching from the local dev certificate to Developer ID changes the designated requirement and resets Accessibility/Screen Recording grants. Not a contradiction; an owner re-grant step. Ad-hoc dev builds would reset grants on every build; all builds must be signed with a stable identity.
 - **F5 - Planning-chat claims.** "Julia 1 on CoreML/ONNX in <40 ms" is only partly supported: model exists and is permissively licensed; no CoreML build; ONNX is browser-only; sub-40 ms was observed here only through the GGUF/llama.cpp path (8-25 ms), unvalidated for accuracy on this task. D2's heuristic-first approach already accounts for this.
-- **F6 - D6 acceptance.** iTerm2 and Arc are not installed here; their adapters can only be verified with fixtures until the owner installs them. Ghostty's AX behaviour is unverified.
+- **F6 - D6 acceptance.** **Resolved (R5):** iTerm2 is now installed (bundle id verified); Arc is dropped from scope. Ghostty's AX behaviour is still unverified (E1).

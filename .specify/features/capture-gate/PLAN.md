@@ -1,8 +1,8 @@
 # Plan: SeeSaw capture + gate (v1)
 
-**Version:** 1.0
+**Version:** 1.1 (post-spec owner review)
 **Date:** 2026-12-02
-**Changes:** Initial implementation plan
+**Changes:** Arc dropped; iTerm2 installed; signing = `fnox-signing-cert`; N2 reframed as user setup docs + owner's own migration (R2).
 
 Estimates are Fibonacci complexity points (1,2,3,5,8,13); nothing is >= 21. Approach: TDD (red/green/refactor per
 increment), outside-in (the consuming layer defines the interface the next layer implements), contract first.
@@ -25,18 +25,18 @@ branch off the feature branch; agent commits use `--no-gpg-sign`; merge commits 
 | G2 | **Heuristic `DecisionModel` v1**: disposition + label + actionable answers in the Julia-shaped API; dedupe, aggregate, classification rules; labelled fixture set of >= 60 synthetic/redacted events across app families | 8 | - | G1 | Rule tests; fixture accuracy report committed; deterministic; p95 decide <= 5 ms |
 | G3 | **Scrubber**: vendor gitleaks v8.30.1 + LICENSE, update script, RE2 compile of all rules, keyword prefilter, entropy + allowlist handling, extra rules (PEM, JWT, Bearer, `KEY=value`, URL userinfo), URL query/fragment stripping, planted-secret corpus + hypothesis "no leak" tests, perf test (<= 25 ms / 8 KiB) | 8 | - | S0 | All vendored rule examples redacted; corpus has zero survivors; perf budget met; gitleaks binary CI cross-check script |
 | N1 | **NATS harness + provisioning**: ephemeral `nats-server` fixture on a random port with the section 9.2 account config; `seesaw provision` (stream, KV, Object Store, consumer; idempotent); permission tests: capture can publish raw + put crops, **cannot** read KV, subscribe/publish memo; finalise the minimal `seesaw-consumer` permission set; quota test | 8 | - | C1 | Integration tests green; exact permission blocks written back into DESIGN 9.2 |
-| N2 | **Live NATS change + migration** per DESIGN 9.5: rehearsal on a copy of the store dir, consumer-count comparison, backup, config edit, directory move, restart, verify 13 streams / 169 consumers / 3 clients, `seesaw provision` live, fnox secrets. Fallback decision point: second server (option B) if consumer state is lost | 3 | **[OWNER]** edits `/opt/homebrew/etc/nats.conf`, restarts the launchd service, approves downtime window; generates bcrypt hashes; stores secrets in fnox | N1 | Existing users (PRESENCE*, cygnus-*, SESSION_REGISTRY) verified working before and after |
+| N2 | **Local NATS setup guide + sample SeeSaw account config** for users (R2), then the owner's own migration per DESIGN 9.5: rehearsal on a copy of the store dir, consumer-count comparison, backup, config edit, directory move, restart, verify 13 streams / 169 consumers / 3 clients, `seesaw provision` live, fnox secrets. Fallback decision point: second server (option B) if consumer state is lost | 3 | **[OWNER]** edits `/opt/homebrew/etc/nats.conf`, restarts the launchd service, approves downtime window; generates bcrypt hashes; stores secrets in fnox | N1 | Existing users (PRESENCE*, cygnus-*, SESSION_REGISTRY) verified working before and after |
 | G4 | **Gate service**: real nats-py adapters for the ports, config, durable consumer loop, graceful shutdown, heartbeats, LaunchAgent plist template, ephemeral-server end-to-end test (raw in -> KV + memo out; restart; redelivery) | 5 | - | G1, G2, G3, N1 | E2E test green: 100 raw events in, expected memos/payloads, no duplicates after forced restart |
 | K1 | **Capture core + privacy pipeline (outside-in)**: `CaptureService` against `AxReader`/`AppAdapter`/`RawPublisher` ports; debouncer (trailing 200 ms, max-wait 1 s, per-pid) with fake clock; denylist; secure-input and secure-field guards as injected predicates; event builder; bounded queues with drop-oldest counters | 8 | - | C1, G3 | Debounce, churn, overflow, denylist, "nothing leaks" property tests green with fakes |
 | K2 | **Generic adapter** + adapter registry (bundle id -> adapter, fallback) over fake trees | 3 | - | K1 | Unit tests incl. hostile trees (deep, huge, timeouts -> `ax_health`) |
-| K3 | **Terminal adapter** (Ghostty, iTerm2, Terminal): selected text first, tail <= 60 lines / 8 KiB, empty -> degraded | 5 | iTerm2 install for acceptance | K2 | Fake-tree tests; golden extractions |
-| K4 | **Browser adapter** (Chrome, Safari, Arc): Chromium wake (`AXManualAccessibility`), URL from web area, selected text, excerpt, private-window skip, URL sanitisation | 8 | Arc install for acceptance | K2, G3 | Fake-tree tests; private-window and URL-token cases |
+| K3 | **Terminal adapter** (Ghostty, iTerm2, Terminal): selected text first, tail <= 60 lines / 8 KiB, empty -> degraded | 5 | - (iTerm2 installed) | K2 | Fake-tree tests; golden extractions |
+| K4 | **Browser adapter** (Chrome, Safari; other Chromium by config): Chromium wake (`AXManualAccessibility`), URL from web area, selected text, excerpt, private-window skip, URL sanitisation | 8 | - | K2, G3 | Fake-tree tests; private-window and URL-token cases |
 | K5 | **Real `AxReader` (PyObjC)**: bounded walks, `AXUIElementSetMessagingTimeout` 0.1 s, node budget, deadline, never raises, secure-node protection; contract tests run against the same suite as the fake | 5 | **[OWNER]** Accessibility grant to the dev terminal/bundle | K2, S1 | Manual-marked tests against TextEdit; hung-app simulation |
 | K6 | **Observer + threading**: NSApplication accessory run loop, `NSWorkspace` notifications, per-pid `AXObserver`, signal queue, worker thread, asyncio thread bridge (`call_soon_threadsafe`), quarantine, runtime trust revoke/restore handling | 8 | **[OWNER]** grants as above | K5 | Run-loop callback <= 5 ms measured; focus-to-raw p95 reported; revoke/restore test |
 | K7 | **Secure input + secure field** real implementations (`IsSecureEventInputEnabled` via ctypes, `AXSecureTextField` subrole; diagnostic `kCGSSessionSecureInputPID`) | 3 | **[OWNER]** manual check using a password field / Terminal Secure Keyboard Entry | K5 | Manual script proves suppression; counters visible |
 | K8 | **Crops**: ScreenCaptureKit single-window capture, window matching (`_AXUIElementGetWindow` + fallback), ImageIO JPEG, size cap, Object Store put, rate limit, permission-missing path, degrade trigger from `ax_health` | 8 | **[OWNER]** Screen Recording grant | K6, N1 | Manual crop of a TextEdit window <= 1 MiB; crop suppressed under every AC4.1 negative condition (fakes) |
 | K9 | **Capture service wiring**: real publisher (JetStream + Object Store), config, heartbeats, `seesaw doctor`, LaunchAgent plists (capture + gate), install/uninstall script | 5 | **[OWNER]** loads LaunchAgents | K6, K8, G4, S1 | `seesaw doctor` green on the owner machine |
-| E1 | **Acceptance on real apps** (AC1-AC7): Ghostty, Chrome, Safari; iTerm2 and Arc after install; measure NFR-P1..P7; verify Ghostty AX exposure, private-window detection, Screen Recording re-consent behaviour on macOS 27; write `reviews/acceptance-<date>.md` | 8 | **[OWNER]** run through the scenarios, install iTerm2/Arc | K9 | Checklist with measured values vs targets |
+| E1 | **Acceptance on real apps** (AC1-AC7): Ghostty, Chrome, Safari; iTerm2; measure NFR-P1..P7; verify Ghostty AX exposure, private-window detection, Screen Recording re-consent behaviour on macOS 27; write `reviews/acceptance-<date>.md` | 8 | **[OWNER]** run through the scenarios, run the scenarios | K9 | Checklist with measured values vs targets |
 | H1 | **ypka hand-off**: contract pack (schemas + fixtures + sample consumer snippet + subjects/permissions) delivered for `../ypka`; one real consumer round-trip | 3 | - | C1, G4 | Sample consumer receives a memo and hydrates payload and expiry |
 | J1 | *(optional, post-v1)* **Julia 1 evaluation**: label >= 200 real captures, compare heuristic vs `ggml-org/Julia-1-GGUF` via `llama-server -b 2048 -ub 2048` `/v1/systemone`; only if it wins, implement `JuliaDecisionModel` + sidecar LaunchAgent | 5 | **[OWNER]** labels | G2, E1 | Accuracy and latency table; go/no-go note |
 
@@ -47,11 +47,11 @@ branch off the feature branch; agent commits use `--no-gpg-sign`; merge commits 
 - Fastest useful slice for ypka (no macOS access needed): S0, C1, G1, G2, G3, N1, G4, H1 = 44 points (gate, contract and NATS fully working against synthetic raw events).
 
 ## Owner-action checklist
-1. **Signing identity** (before S1): create a stable code-signing cert (recommended name `SeeSaw Dev`) or approve reusing `fnox-signing-cert` (the only identity found by `security find-identity -p codesigning -v`). Confirm the bundle identifier `com.standsure.seesaw.capture` before the first grant.
+1. **Signing identity** (before S1): **decided (R4)**, `fnox-signing-cert`. Still to do: confirm the bundle identifier `com.standsure.seesaw.capture` before the first grant.
 2. **TCC grants**: Accessibility (S1, K5, K6) and Screen Recording (K8) for the signed bundle (and for the terminal during development). Re-grant required once when switching to Developer ID.
 3. **NATS** (N2): approve edit of `/opt/homebrew/etc/nats.conf`, a restart window, and the one-time `$G` -> `LEGACY` directory move; supply bcrypt hashes and store plaintexts with `fnox set`; optionally bind `host: 127.0.0.1`.
-4. **Installs for acceptance** (E1): iTerm2 and Arc (not currently installed).
-5. **Review/confirm** findings F1-F3 in DESIGN section 15 (crop privacy gap, migration cost of D4, strict secure-input behaviour).
+4. ~~Installs for acceptance~~: done (iTerm2 installed; Arc dropped).
+5. ~~Review F1-F3~~: resolved (DECISION R1-R3). Open: the default for `crops.enabled`.
 6. **Secure input/password tests** (K7): perform the manual suppression checks.
 7. **Labelling** (J1, optional).
 

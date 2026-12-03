@@ -22,7 +22,7 @@ import nats
 import pytest
 from nats.aio.client import Client
 
-from seesaw.nats.accounts import USERS, User, render_account
+from seesaw.nats.accounts import USERS, User, render_accounts
 from seesaw.nats.objstore import read_crop
 
 NATS_SERVER = shutil.which("nats-server")
@@ -70,7 +70,7 @@ def start_server(tmp: Path, users: tuple[User, ...] = USERS) -> Server:
     conf.write_text(
         f'host: 127.0.0.1\nport: {port}\nhttp: "127.0.0.1:{http}"\n'
         f"jetstream {{ store_dir: {str(store)!r}, max_file_store: 4GB, max_memory_store: 64MB }}\n"
-        f"accounts {{\n{render_account(passwords, users=users)}\n}}\n"
+        f"accounts {{\n{render_accounts(passwords, users=users)}\n}}\n"
     )
     proc = subprocess.Popen(  # noqa: S603 - fixed binary, config we wrote
         [NATS_SERVER, "-c", str(conf), "-l", str(log)],
@@ -151,7 +151,7 @@ async def consumer_flow(server: Server, user: User) -> None:
     """ypka: bind to its durable on the memo stream, fetch + ack, KV get, crop read."""
     conn = await connect(server, user)
     try:
-        js = conn.nc.jetstream(timeout=1.5)
+        js = conn.nc.jetstream(prefix=user.api_prefix, timeout=1.5)
         sub = await js.pull_subscribe_bind(durable="ypka", stream="SEESAW_MEMOS")
         msgs = await sub.fetch(1, timeout=1.5)
         assert MEMO_ID.encode() in msgs[0].data
@@ -174,7 +174,7 @@ async def capture_flow(server: Server, user: User) -> None:
     """capture: JetStream publish of a raw event (acked), crop put, own heartbeat."""
     conn = await connect(server, user)
     try:
-        js = conn.nc.jetstream(timeout=1.5)
+        js = conn.nc.jetstream(prefix=user.api_prefix, timeout=1.5)
         ack = await js.publish(
             "seesaw.raw.v1.focus", b"{}", stream="SEESAW_RAW", headers={"Nats-Msg-Id": MEMO_ID}
         )

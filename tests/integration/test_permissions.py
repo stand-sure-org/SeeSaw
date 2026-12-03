@@ -26,7 +26,16 @@ from harness import (
 from nats.errors import NoRespondersError
 from nats.js import api
 
-from seesaw.nats.accounts import CAPTURE, CONSUMER, GATE, USERS, Permissions, User
+from seesaw.nats.accounts import (
+    ACCOUNT,
+    CAPTURE,
+    CONSUMER,
+    GATE,
+    USERS,
+    Permissions,
+    User,
+    local_subject,
+)
 
 FLOWS = {CAPTURE.name: capture_flow, CONSUMER.name: consumer_flow}
 
@@ -155,8 +164,10 @@ async def test_request_denied(server: Server, user: User, subject: str, payload:
     await gate.nc.close()
 
     conn = await connect(server, user)
-    assert not await _request_reaches_server(conn, subject, payload)
-    assert await _violated(conn, subject), conn.errors
+    # both the SEESAW form and the importing account's local API prefix are refused
+    for attempt in dict.fromkeys((subject, local_subject(subject))):
+        assert not await _request_reaches_server(conn, attempt, payload)
+        assert await _violated(conn, attempt), conn.errors
     await conn.nc.close()
 
 
@@ -252,8 +263,9 @@ async def test_consumer_cannot_inject_through_a_push_consumer(server: Server):
     ]
     for stream, name, deliver in attempts:
         subject = f"$JS.API.CONSUMER.CREATE.{stream}" + (f".{name}" if name else "")
-        assert not await _request_reaches_server(spy, subject, _create(stream, name, deliver))
-        assert await _violated(spy, subject)
+        for attempt in (subject, local_subject(subject)):
+            assert not await _request_reaches_server(spy, attempt, _create(stream, name, deliver))
+            assert await _violated(spy, attempt)
     await spy.nc.close()
     await asyncio.sleep(0.5)
     assert await counts() == before
@@ -266,3 +278,108 @@ async def test_consumer_cannot_inject_through_a_push_consumer(server: Server):
     await asyncio.sleep(0.5)
     assert (await counts())[0] > before[0]
     await gate.nc.close()
+
+
+# --- reply-subject injection: why capture and the consumer live in their own accounts --------
+
+_REQUEST_BODY = {
+    "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.ypka": json.dumps(
+        {"batch": 5, "expires": 300_000_000}
+    ).encode(),
+    "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS": SEQ1,
+    "$JS.API.STREAM.MSG.GET.OBJ_SEESAW_CROPS": SEQ1,
+}
+
+
+def _concrete(subject: str) -> str:
+    """A matching literal subject for an allow entry ending in ``>``."""
+    if not subject.endswith(".>"):
+        return subject
+    stem = subject[:-2]
+    return f"{stem}.$KV.ax_contexts.{MEMO_ID}" if "KV_ax_contexts" in stem else f"{stem}.x"
+
+
+STREAM_SUBJECTS = ("seesaw.raw.v1.inject", "seesaw.memo.v1.inject.x")
+
+
+async def _reply_inject(server: Server, user: User, sender: User) -> tuple[int, int]:
+    """As ``sender``, send each of ``user``'s allowed API requests with hostile replies.
+
+    Returns how many messages that added to SEESAW_RAW and SEESAW_MEMOS. The publish subject
+    is always allowed; only the reply is chosen to land in a stream: the stream subjects, and
+    every subject the user's own account imports.
+    """
+    assert user.permissions is not None
+    gate = await connect(server, GATE)
+    for subject in STREAM_SUBJECTS:
+        await gate.nc.subscribe(subject)  # interest, as for the push-consumer case
+    gjs = gate.nc.jetstream()
+
+    async def counts() -> tuple[int, int]:
+        raw = (await gjs.stream_info("SEESAW_RAW")).state.messages
+        return raw, (await gjs.stream_info("SEESAW_MEMOS")).state.messages
+
+    before = await counts()
+    replies = [*STREAM_SUBJECTS, *(_concrete(s) for s in user.permissions.publish)]
+    conn = await connect(server, sender)
+    for subject in user.permissions.publish:
+        if not subject.startswith("$JS.API."):
+            continue
+        send = subject if sender.account == ACCOUNT else local_subject(subject)
+        for reply in replies:
+            body = _REQUEST_BODY.get(subject, b"")
+            await conn.nc.publish(_concrete(send), body, reply=reply)
+    await conn.nc.flush(timeout=1)
+    await asyncio.sleep(1)
+    after = await counts()
+    for c in (conn, gate):
+        await c.nc.close()
+    return after[0] - before[0], after[1] - before[1]
+
+
+@pytest.mark.parametrize("user", [CAPTURE, CONSUMER], ids=lambda u: u.name)
+async def test_reply_subject_cannot_inject(server: Server, user: User):
+    await seed(server)
+    assert await _reply_inject(server, user, user) == (0, 0)
+
+
+async def test_reply_subject_injects_within_one_account_control(server: Server):
+    """The same requests sent from inside SEESAW do land: the test can see the hole."""
+    await seed(server)
+    raw, memos = await _reply_inject(server, CONSUMER, GATE)
+    assert raw > 0
+    assert memos > 0
+
+
+@pytest.mark.parametrize("user", [CAPTURE, CONSUMER], ids=lambda u: u.name)
+async def test_importing_accounts_have_no_jetstream(server: Server, user: User):
+    conn = await connect(server, user)
+    for prefix in ("$JS.API", user.api_prefix):
+        with pytest.raises(Exception):  # noqa: B017, PT011 - refused or not exported
+            await conn.nc.jetstream(prefix=prefix, timeout=1).account_info()
+    await conn.nc.close()
+
+
+async def test_long_fetch_through_the_import_gets_late_messages(server: Server):
+    """The pull export streams responses: a memo published mid-wait still arrives."""
+    await seed(server)
+    conn = await connect(server, CONSUMER)
+    js = conn.nc.jetstream(prefix=CONSUMER.api_prefix, timeout=2)
+    sub = await js.pull_subscribe_bind(durable="ypka", stream="SEESAW_MEMOS")
+    first = await sub.fetch(1, timeout=2)
+    await first[0].ack_sync(timeout=2)
+
+    gate = await connect(server, GATE)
+
+    async def publish_later() -> None:
+        await asyncio.sleep(2)
+        await gate.nc.jetstream().publish("seesaw.memo.v1.focus.late", b'{"late":1}')
+
+    task = asyncio.create_task(publish_later())
+    late = await sub.fetch(1, timeout=6)
+    await task
+    assert late[0].data == b'{"late":1}'
+    await late[0].ack_sync(timeout=2)
+    assert conn.violations() == []
+    for c in (conn, gate):
+        await c.nc.close()

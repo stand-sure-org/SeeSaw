@@ -10,6 +10,7 @@ meta via last-by-subject, then each chunk via next-by-subject, checking size and
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import re
 from hashlib import sha256
@@ -49,7 +50,11 @@ async def read_object(js: JetStreamContext, bucket: str, name: str) -> bytes | N
         out += data
         seq = (msg.seq or seq) + 1
     expected = (info.digest or "").removeprefix("SHA-256=").removeprefix("sha-256=")
-    if len(out) != info.size or base64.urlsafe_b64decode(expected) != digest.digest():
+    try:
+        want = base64.urlsafe_b64decode(expected)
+    except (binascii.Error, ValueError):
+        raise ObjectReadError(f"{bucket}/{name}: malformed digest") from None
+    if len(out) != info.size or want != digest.digest():
         raise ObjectReadError(f"{bucket}/{name}: size or digest mismatch")
     return bytes(out)
 

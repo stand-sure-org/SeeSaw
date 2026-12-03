@@ -17,9 +17,10 @@ payload, the crop, the memo and the `Nats-Msg-Id`.
 ## Connecting
 
 Connect to `nats://127.0.0.1:4222` as user `seesaw-consumer` (password from fnox,
-`SEESAW_NATS_CONSUMER_PASSWORD`) **with `inbox_prefix="_INBOX_seesaw_consumer"`**: the
-account allows that user to subscribe only below its own inbox, so the default `_INBOX`
-fails with a permissions violation. What the user may do (DESIGN 9.2, proven by
+`SEESAW_NATS_CONSUMER_PASSWORD`) **with `inbox_prefix="_INBOX_seesaw_consumer"`**, and use
+**`nc.jetstream(prefix="JS.SEESAW.API")`**. The user lives in its own account,
+`SEESAW_CONSUMER`, which reaches SeeSaw's streams only through service imports (DESIGN 9.2), so
+the default `$JS.API` prefix and the default `_INBOX` both fail. What the user may do (proven by
 `tests/integration/test_permissions.py`):
 
 - **bind** to the durable pull consumer `ypka` on stream `SEESAW_MEMOS`, then fetch and ack

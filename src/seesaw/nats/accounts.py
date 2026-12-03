@@ -1,13 +1,17 @@
-"""Users and permissions of the SEESAW account (DESIGN 9.2), declared once.
+"""Accounts, users and permissions for SeeSaw on NATS (DESIGN 9.2), declared once.
 
 The server config fragment is rendered from this data. The integration tests run against that
-rendered fragment, so the permission sets here are the ones the tests prove (PLAN N1).
+rendered fragment, so the sets here are the ones the tests prove (PLAN N1).
 
-Each restricted user has its own inbox prefix and may subscribe only below it. With the shared
-default ``_INBOX.>``, any user in the account could subscribe there and receive replies meant for
-others: raw events fetched by the gate, KV values, crop chunks.
+All JetStream data lives in account ``SEESAW``, whose only user is ``seesaw-gate``. Capture and
+the consumer (ypka) each live in their own account with no JetStream, reaching ``SEESAW`` only
+through service imports of exactly the subjects in their ``publish`` set (which is also their
+user-level publish allow list). Why separate accounts: publish permissions never check the
+reply-to, and inside one account any allowed request with a reply set to a stream subject makes
+the server write its response into that stream (measured in N1). Responses to an imported
+service always return to the importer's account, where no stream exists.
 
-Only seesaw-gate creates consumers. A create request chooses the deliver subject, and a push
+Only seesaw-gate creates consumers: a create request chooses the deliver subject, and a push
 consumer delivering onto a stream's subject injects into that stream (see ``seesaw.nats.objstore``).
 """
 
@@ -20,6 +24,19 @@ from dataclasses import dataclass
 from seesaw.nats.topology import HEALTH_CAPTURE, TOPOLOGY
 
 ACCOUNT = "SEESAW"
+"""Holds every stream, KV and Object Store; its only user is the gate."""
+
+API_PREFIX = "JS.SEESAW.API"
+"""JetStream API prefix inside the importing accounts: ``nc.jetstream(prefix=API_PREFIX)``.
+An account without JetStream answers ``$JS.API.*`` itself ("JetStream not enabled"), so the
+imports map ``$JS.API.<x>`` to ``JS.SEESAW.API.<x>``."""
+
+
+def local_subject(subject: str) -> str:
+    """The subject an importing client publishes for an exported ``SEESAW`` subject."""
+    if subject.startswith("$JS.API."):
+        return API_PREFIX + subject.removeprefix("$JS.API")
+    return subject
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,10 +48,17 @@ class Permissions:
 @dataclass(frozen=True, slots=True)
 class User:
     name: str
+    account: str
     inbox_prefix: str
     auth_env: str
     permissions: Permissions | None
-    """None means account-wide (the gate also provisions)."""
+    """None means account-wide (the gate also provisions). For a user outside ``ACCOUNT``,
+    ``publish`` lists the ``SEESAW`` subjects it imports; the user may publish their
+    ``local_subject`` forms."""
+
+    @property
+    def api_prefix(self) -> str:
+        return "$JS.API" if self.account == ACCOUNT else API_PREFIX
 
 
 _RAW = TOPOLOGY.raw.name
@@ -46,6 +70,7 @@ _YPKA = TOPOLOGY.ypka.durable
 
 CAPTURE = User(
     name="seesaw-capture",
+    account="SEESAW_CAPTURE",
     inbox_prefix="_INBOX_seesaw_capture",
     auth_env="SEESAW_NATS_CAPTURE_PASSWORD",
     permissions=Permissions(
@@ -62,6 +87,7 @@ CAPTURE = User(
 
 GATE = User(
     name="seesaw-gate",
+    account=ACCOUNT,
     inbox_prefix="_INBOX_seesaw_gate",
     auth_env="SEESAW_NATS_GATE_PASSWORD",
     permissions=None,
@@ -69,6 +95,7 @@ GATE = User(
 
 CONSUMER = User(
     name="seesaw-consumer",
+    account="SEESAW_CONSUMER",
     inbox_prefix="_INBOX_seesaw_consumer",
     auth_env="SEESAW_NATS_CONSUMER_PASSWORD",
     permissions=Permissions(
@@ -89,12 +116,14 @@ CONSUMER = User(
 
 USERS: tuple[User, ...] = (CAPTURE, GATE, CONSUMER)
 
+STREAMED_RESPONSES = frozenset({f"$JS.API.CONSUMER.MSG.NEXT.{_MEMOS}.{_YPKA}"})
+"""Exports whose request gets several response messages (a pull fetch)."""
+
 JETSTREAM_LIMITS = "{ max_file: 2GB, max_mem: 0, max_streams: 8, max_consumers: 32 }"
 """Covers the topology's 1344 MiB of max_bytes plus overhead, and caps SeeSaw (DESIGN 9.1)."""
 
 
-def _rule(kind: str, items: tuple[str, ...]) -> list[str]:
-    pad = " " * 8
+def _rule(kind: str, items: tuple[str, ...], pad: str) -> list[str]:
     # An empty allow list means "no restriction" to nats-server, so nothing allowed is a deny-all.
     if not items:
         return [f'{pad}{kind}: {{ deny: [ ">" ] }}']
@@ -107,22 +136,63 @@ def _rule(kind: str, items: tuple[str, ...]) -> list[str]:
     ]
 
 
-def render_account(passwords: Mapping[str, str], *, users: tuple[User, ...] = USERS) -> str:
-    """The ``SEESAW { ... }`` block for the ``accounts {}`` section of nats-server.conf.
+def _user(user: User, password: str) -> list[str]:
+    head = f"    {{ user: {json.dumps(user.name)}, password: {json.dumps(password)}"
+    if user.permissions is None:
+        return [head + " }"]
+    p = user.permissions
+    pad = " " * 8
+    publish = p.publish if user.account == ACCOUNT else tuple(map(local_subject, p.publish))
+    return [
+        head + ", permissions: {",
+        *_rule("publish", publish, pad),
+        *_rule("subscribe", p.subscribe, pad),
+        "    } }",
+    ]
+
+
+def render_accounts(passwords: Mapping[str, str], *, users: tuple[User, ...] = USERS) -> str:
+    """The SeeSaw account blocks for the ``accounts {}`` section of nats-server.conf.
 
     ``passwords`` maps user name to the value the server stores: a bcrypt hash from
     ``nats server passwd`` on a real server, a throw-away plaintext in tests.
     """
+    importers = [(u, u.permissions) for u in users if u.account != ACCOUNT]
+    exported: dict[str, list[str]] = {}
+    for u, perms in importers:
+        if perms is None:
+            raise ValueError(f"{u.name}: a user outside {ACCOUNT} needs a permission set")
+        for subject in perms.publish:
+            exported.setdefault(subject, []).append(u.account)
+
     lines = [f"{ACCOUNT} {{", f"  jetstream: {JETSTREAM_LIMITS}", "  users: ["]
-    for user in users:
-        head = f"    {{ user: {json.dumps(user.name)}, password: {json.dumps(passwords[user.name])}"
-        if user.permissions is None:
-            lines.append(head + " }")
-            continue
-        p = user.permissions
-        lines.append(head + ", permissions: {")
-        lines += _rule("publish", p.publish)
-        lines += _rule("subscribe", p.subscribe)
-        lines.append("    } }")
-    lines += ["  ]", "}"]
+    for u in users:
+        if u.account == ACCOUNT:
+            lines += _user(u, passwords[u.name])
+    lines.append("  ]")
+    if exported:
+        lines.append("  exports: [")
+        for subject, accounts in exported.items():
+            stream = ", response_type: stream" if subject in STREAMED_RESPONSES else ""
+            lines.append(
+                f"    {{ service: {json.dumps(subject)}, accounts: [ {', '.join(accounts)} ]"
+                f"{stream} }}"
+            )
+        lines.append("  ]")
+    lines.append("}")
+    for u, perms in importers:
+        assert perms is not None  # noqa: S101 - checked above; narrows the type
+        lines += [f"{u.account} {{", "  users: ["]
+        lines += _user(u, passwords[u.name])
+        lines.append("  ]")
+        if perms.publish:
+            lines.append("  imports: [")
+            for s in perms.publish:
+                to = local_subject(s)
+                mapped = f", to: {json.dumps(to)}" if to != s else ""
+                lines.append(
+                    f"    {{ service: {{ account: {ACCOUNT}, subject: {json.dumps(s)} }}{mapped} }}"
+                )
+            lines.append("  ]")
+        lines.append("}")
     return "\n".join(lines)

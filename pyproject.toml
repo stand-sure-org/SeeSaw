@@ -1,0 +1,42 @@
+[project]
+name = "seesaw"
+version = "0.1.0"
+description = "Local-first macOS context capture: AX events -> privacy filter -> gate -> NATS JetStream"
+requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "hypothesis",
+    "ruff",
+    "pip-audit",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.6,<0.14"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PT"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
+
+[tool.uv]
+# The license check runs a bare `uv sync` and should see only shipped dependencies;
+# dev tools (hypothesis, certifi via pip-audit: MPL-2.0) are installed with --group dev.
+default-groups = []

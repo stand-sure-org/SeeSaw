@@ -388,7 +388,7 @@ Owner notes (2026-12-02): validate edits with `nats-server -t -c <file>`; `nats-
 
 ## 10. Packaging, signing, TCC identity (D1)
 
-TCC grants (Accessibility, Screen Recording) attach to the *code identity* of the process. A bundle signed with a real certificate has a designated requirement of the form `identifier "<bundle id>" and certificate leaf = H"<cert hash>"`, stable across rebuilds; an ad-hoc signature's identity is the code-directory hash, so **every rebuild would lose the grant**. All builds - including developer builds - must be signed with the stable identity.
+TCC grants (Accessibility, Screen Recording) attach to the *code identity* of the process. A bundle signed with a real certificate has a designated requirement of the form `identifier "<bundle id>" and certificate leaf = H"<cert hash>"`, stable across rebuilds; an ad-hoc signature's identity is the code-directory hash, so **every rebuild would lose the grant**. Every build that holds or tests a TCC grant is signed with the stable identity (`briefcase package -i`); unsigned iteration happens only under the terminal's own grant (section 10.1).
 
 | Option | Maintenance (PyPI, 2026-12-02) | Fit | Verdict |
 |--------|-------------------------------|-----|---------|
@@ -398,6 +398,8 @@ TCC grants (Accessibility, Screen Recording) attach to the *code identity* of th
 | Plain venv + a signed launcher stub | n/a | Python binary identity would own the grant - shared by every script using that interpreter | Rejected: wrong TCC subject |
 
 Design points to verify in spike **S1** (cannot be verified without building and cannot be asserted from docs): that Briefcase's dev/`run` path signs with the chosen identity rather than ad-hoc (otherwise only `package` output is used and dev iterates with `python -m seesaw.capture` under the terminal's own grants); that the Developer ID-signed, notarised bundle passes hardened runtime + library validation with every nested `.so`/`.dylib` (Python framework, PyObjC extensions) deep-signed with the `SEESAW_SIGN_IDENTITY` hash, so all share one Team ID. That is the default; `com.apple.security.cs.disable-library-validation` is only a documented fallback, because it weakens the bundle that holds the Accessibility and Screen Recording grants; that notarisation and stapling succeed (`notarytool submit --wait`, `stapler validate`, `spctl -a -vv`); that the grant survives an incremental rebuild; that launching via LaunchAgent (Aqua session) keeps the bundle as the responsible process; Info.plist `LSUIElement=true`, `NSScreenCaptureUsageDescription` text. `seesaw-gate` is not bundled: it runs from a `uv`-managed venv under its own LaunchAgent.
+
+Identity: **Decision R4: Developer ID Application**, passed to Briefcase/codesign as the SHA-1 hash in `SEESAW_SIGN_IDENTITY` (fnox), not by name (the same identity is listed once per keychain holding the cert, and a name match can be ambiguous). Notarisation via `notarytool` with credentials from fnox. Any later identity change alters the designated requirement, so Accessibility and Screen Recording must be re-granted once (expected; documented in `seesaw doctor`). Bundle id `com.standsure.seesaw.capture` (confirmed, DECISION R4).
 
 ### 10.1 Spike S1 results (2026-12-03, macOS 27, Briefcase 0.4.7, PyObjC 13.1)
 
@@ -414,13 +416,11 @@ Spike app: `packaging/capture-spike/` (bundle id `com.standsure.seesaw.capture-s
 Decisions that follow:
 
 - **Packaging: Briefcase stays.** The py2app fallback is not needed.
-- **Developer builds:** iterate on capture code with `python -m seesaw.capture` under the terminal's grant (PLAN risk note); anything that tests TCC identity uses `package -i` output, never `build`/`run`.
+- **Developer builds:** iterate on capture code with `python -m seesaw.capture` under the terminal's grant (PLAN risk note); anything that tests TCC identity uses `package -i` output, never `build`/`run`. During terminal iteration `seesaw-gate` runs from its own LaunchAgent or from a terminal without the grant, never from the granted terminal, so only capture code holds Accessibility and Screen Recording (process boundary).
 - **Entitlements:** the real bundle sets both relaxing entitlements to `false` explicitly (Briefcase turns them on by default).
 - **Signing prerequisites on a machine:** the Developer ID G2 intermediate in the keychain, and **no custom trust setting on the Developer ID leaf**. A user-domain "Always Trust" override on the leaf made `codesign` fail with `unable to build chain to self-signed root` / `errSecInternalComponent`; resetting it to system defaults fixed it. `seesaw doctor` should check both.
 - **AX (R3, K5):** asking the system-wide element for `kAXFocusedApplicationAttribute` returns `-25204` (cannot complete) from an `LSUIElement` process even when trusted, while the frontmost app's own element (`NSWorkspace.frontmostApplication()` -> `AXUIElementCreateApplication(pid)`) reads fine (`0`). The capture loop takes the focused app from `NSWorkspace`, not the system-wide element.
 - macOS 27 names the Accessibility pane "Device Control and Data Access"; user docs and `seesaw doctor` should give both names.
-
-Identity: **Decision R4: Developer ID Application**, passed to Briefcase/codesign as the SHA-1 hash in `SEESAW_SIGN_IDENTITY` (fnox), not by name (the same identity is listed once per keychain holding the cert, and a name match can be ambiguous). Notarisation via `notarytool` with credentials from fnox. Any later identity change alters the designated requirement, so Accessibility and Screen Recording must be re-granted once (expected; documented in `seesaw doctor`). Bundle id `com.standsure.seesaw.capture` (confirmed, DECISION R4).
 
 ## 11. Observability and operations
 Structured logging with metadata only (no captured text; NFR-S4). Heartbeat counters: events observed/published, drops by reason (`debounced`, `secure_input`, `denylist`, `secure_field`, `private_window`, `ax_timeout`, `scrub_error` (capture), `scrub_failure` (gate), `queue_overflow`), AX p50/p95 latency, crop count, NATS reconnects. `seesaw doctor` (AC7.1). Prometheus is an *async consumer* of heartbeats later (constraint: no TSDB before the bus).

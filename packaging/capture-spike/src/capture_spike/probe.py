@@ -5,8 +5,11 @@ Output: ~/Library/Logs/SeeSaw/capture-spike.jsonl (one object per launch).
     open -n "SeeSaw Capture Spike.app"                 # check only
     open -n "SeeSaw Capture Spike.app" --args --prompt # also trigger the TCC prompts
 
-`ax_read` makes a real AX call (focused application of the system-wide element); a
-trusted process gets 0 (kAXErrorSuccess), an untrusted one -25211 (kAXErrorAPIDisabled).
+Two real AX calls are recorded. `ax_read` asks the system-wide element for the focused
+application; from this LSUIElement process it returns -25204 (kAXErrorCannotComplete) even
+when trusted, so do not read it as a TCC result. `ax_read_app` asks the frontmost app's own
+element for its focused window: 0 when trusted, -25211 (kAXErrorAPIDisabled) when not, and
+null when no app is frontmost (for example at login).
 """
 
 from __future__ import annotations
@@ -39,10 +42,14 @@ def _probe(prompt: bool) -> dict:
 
     # Second read on the frontmost app's own element: separates a system-wide
     # element quirk from a real TCC denial (-25211 = API disabled).
+    # frontmostApplication() is None when nothing has focus (e.g. at login); keep the
+    # trust results in that case instead of losing the whole record.
     front = NSWorkspace.sharedWorkspace().frontmostApplication()
-    app_el = AS.AXUIElementCreateApplication(front.processIdentifier())
-    AS.AXUIElementSetMessagingTimeout(app_el, 0.1)
-    app_err, _win = AS.AXUIElementCopyAttributeValue(app_el, AS.kAXFocusedWindowAttribute, None)
+    app_err = None
+    if front is not None:
+        app_el = AS.AXUIElementCreateApplication(front.processIdentifier())
+        AS.AXUIElementSetMessagingTimeout(app_el, 0.1)
+        app_err, _win = AS.AXUIElementCopyAttributeValue(app_el, AS.kAXFocusedWindowAttribute, None)
 
     bundle = NSBundle.mainBundle()
     return {
@@ -51,8 +58,8 @@ def _probe(prompt: bool) -> dict:
         "executable": sys.executable,
         "ax_trusted": bool(AS.AXIsProcessTrusted()),
         "ax_read": int(err),
-        "ax_read_app": int(app_err),
-        "front_app": str(front.bundleIdentifier()),
+        "ax_read_app": None if app_err is None else int(app_err),
+        "front_app": None if front is None else str(front.bundleIdentifier()),
         "spike_build": SPIKE_BUILD,
         "screen_capture": bool(Quartz.CGPreflightScreenCaptureAccess()),
     }

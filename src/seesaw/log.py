@@ -7,6 +7,11 @@ Declare each event at module level with a stable numeric id and a template, then
 
 Every record carries ``event_id``, ``event`` and ``fields``; ``JsonFormatter`` renders them
 as one JSON object per line.
+
+Fields are metadata only (ids, counts, reasons, bundle ids), never captured text (NFR-S4).
+Each value must be ``None``, ``bool``, ``int``, ``float`` or a ``str`` of at most
+``MAX_FIELD_STR`` characters; anything else raises ``TypeError`` at the call site, whatever
+the level, so a wrong call fails in tests rather than leaking text or crashing later.
 """
 
 from __future__ import annotations
@@ -19,6 +24,18 @@ from dataclasses import dataclass
 from typing import Any
 
 _RESERVED = frozenset({"ts_ms", "level", "logger", "message", "event_id", "event"})
+
+MAX_FIELD_STR = 128
+"""Longest string a field may carry; enough for ids and bundle ids, too short for text."""
+
+_SCALARS = (bool, int, float, str, type(None))
+
+
+def _check_value(event: str, key: str, value: Any) -> None:
+    if not isinstance(value, _SCALARS):
+        raise TypeError(f"{event}: field {key} must be a scalar, got {type(value).__name__}")
+    if isinstance(value, str) and len(value) > MAX_FIELD_STR:
+        raise TypeError(f"{event}: field {key} longer than {MAX_FIELD_STR} chars")
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,9 +50,14 @@ class LogEvent:
         unexpected = fields.keys() - self.field_names
         if unexpected:
             raise TypeError(f"{self.name}: unexpected field(s) {sorted(unexpected)}")
+        missing = self.field_names - fields.keys()
+        if missing:
+            raise TypeError(f"{self.name}: missing field(s) {sorted(missing)}")
+        for key, value in fields.items():
+            _check_value(self.name, key, value)
         if not logger.isEnabledFor(self.level):
             return
-        message = self.template.format_map(fields)  # KeyError names a missing field
+        message = self.template.format_map(fields)
         logger.log(
             self.level,
             message,
@@ -56,7 +78,11 @@ class EventRegistry:
             raise ValueError(f"event id {event_id} already defined as {self._by_id[event_id].name}")
         if name in self._by_name:
             raise ValueError(f"event name {name} already defined")
-        field_names = frozenset(f for _, f, _, _ in string.Formatter().parse(template) if f)
+        parsed = [f for _, f, _, _ in string.Formatter().parse(template) if f is not None]
+        bad = [f for f in parsed if not f.isidentifier()]
+        if bad:
+            raise ValueError(f"{name}: template {template!r} needs named fields only, got {bad}")
+        field_names = frozenset(parsed)
         clash = field_names & _RESERVED
         if clash:
             raise ValueError(f"{name}: template uses reserved field(s) {sorted(clash)}")
@@ -88,4 +114,5 @@ class JsonFormatter(logging.Formatter):
         doc.update(fields)
         if record.exc_info:
             doc["exc"] = self.formatException(record.exc_info)
-        return json.dumps(doc, default=str, separators=(",", ":"))
+        # No default=str: a non-JSON value must fail loudly, not be stringified.
+        return json.dumps(doc, separators=(",", ":"))

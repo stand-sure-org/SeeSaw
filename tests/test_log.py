@@ -1,10 +1,13 @@
 """Structured logging: events are declared once (id, name, level, template), like
 .NET LoggerMessage, and every record carries event_id/event plus the fields."""
 
+import dataclasses
 import json
 import logging
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from seesaw import log
 
@@ -60,7 +63,16 @@ def test_duplicate_event_name_is_rejected(registry):
 def test_missing_template_field_raises_at_call(registry, caplog):
     ev = registry.define(3001, "needs_x", logging.INFO, "x={x}")
     logger = _capture(caplog)
-    with pytest.raises(KeyError, match="x"):
+    with pytest.raises(TypeError, match="x"):
+        ev(logger)
+
+
+def test_missing_field_rejected_even_when_level_disabled(registry, caplog):
+    # A wrong call site must fail in tests at INFO, not first in production at DEBUG.
+    ev = registry.define(3003, "debug_needs_crop", logging.DEBUG, "crop {crop_id}")
+    logger = _capture(caplog)
+    logger.setLevel(logging.INFO)
+    with pytest.raises(TypeError, match="crop_id"):
         ev(logger)
 
 
@@ -100,3 +112,81 @@ def test_json_formatter_handles_plain_records():
 def test_template_cannot_shadow_reserved_keys(registry):
     with pytest.raises(ValueError, match="message"):
         registry.define(5001, "bad", logging.INFO, "{message}")
+
+
+@pytest.mark.parametrize("template", ["{}", "{0}", "{x.attr}", "{x[0]}"])
+def test_define_rejects_templates_that_cannot_be_called(registry, template):
+    with pytest.raises(ValueError, match="template"):
+        registry.define(5002, "uncallable", logging.INFO, template)
+
+
+# NFR-S4 / AC5.5: logs carry metadata only, never captured text. The event helper is
+# the only path into logs, so it admits short scalars and nothing else.
+
+
+@dataclasses.dataclass
+class _RawEvent:
+    title: str
+    text: str
+
+
+@pytest.mark.parametrize(
+    "value",
+    [_RawEvent("Inbox", "secret body"), {"text": "x"}, ["x"], b"bytes", object()],
+    ids=["dataclass", "dict", "list", "bytes", "object"],
+)
+def test_nfr_s4_non_scalar_field_value_rejected(registry, caplog, value):
+    ev = registry.define(6001, "raw_received_s4", logging.INFO, "raw {raw_id}")
+    logger = _capture(caplog)
+    with pytest.raises(TypeError, match="raw_id"):
+        ev(logger, raw_id=value)
+    assert caplog.records == []
+
+
+def test_nfr_s4_long_string_field_rejected(registry, caplog):
+    ev = registry.define(6002, "title_s4", logging.INFO, "app {bundle_id}")
+    logger = _capture(caplog)
+    with pytest.raises(TypeError, match="bundle_id"):
+        ev(logger, bundle_id="x" * (log.MAX_FIELD_STR + 1))
+    assert caplog.records == []
+
+
+def test_nfr_s4_value_check_runs_even_when_level_disabled(registry, caplog):
+    ev = registry.define(6003, "debug_s4", logging.DEBUG, "v {v}")
+    logger = _capture(caplog)
+    logger.setLevel(logging.INFO)
+    with pytest.raises(TypeError, match="v"):
+        ev(logger, v=_RawEvent("t", "body"))
+
+
+_scalars = st.one_of(
+    st.none(),
+    st.booleans(),
+    st.integers(),
+    st.floats(allow_nan=False, allow_infinity=False),
+    st.text(max_size=log.MAX_FIELD_STR),
+)
+
+
+@given(value=_scalars)
+def test_nfr_s4_bounded_scalars_round_trip_through_json(value):
+    registry = log.EventRegistry()
+    ev = registry.define(6004, "scalar_s4", logging.INFO, "v={v}")
+    logger = logging.getLogger("seesaw.test.s4")
+    logger.setLevel(logging.DEBUG)
+    records: list[logging.LogRecord] = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record)
+
+    handler = _Keep()
+    logger.addHandler(handler)
+    try:
+        ev(logger, v=value)
+    finally:
+        logger.removeHandler(handler)
+
+    (record,) = records
+    doc = json.loads(log.JsonFormatter().format(record))
+    assert doc["v"] == value

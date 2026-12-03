@@ -1,0 +1,49 @@
+{
+  "schema": "seesaw.payload/1",
+  "id": "01M8XKNM601MN0AV0TB2MCAZ8N",
+  "ts_ms": 1796290040000,
+  "event_type": "visual",
+  "source": {
+    "app": "Preview",
+    "bundle_id": "com.apple.Preview",
+    "adapter": "generic@1.0.0"
+  },
+  "window": {
+    "title": "diagram.png",
+    "document": null,
+    "url": null
+  },
+  "content": null,
+  "crop": {
+    "ref": "obj://SEESAW_CROPS/01M8XKNM601MN0AV0TB2MCAZ8N.jpg",
+    "mime": "image/jpeg",
+    "width": 1280,
+    "height": 800,
+    "bytes": 150004
+  },
+  "classification": {
+    "label": "visual_only",
+    "confidence": 0.95,
+    "method": "heuristic-v1",
+    "scores": {
+      "visual_only": 0.95,
+      "other": 0.05
+    }
+  },
+  "gate": {
+    "decision": "publish",
+    "aggregate_count": 1,
+    "decision_ms": 2
+  },
+  "privacy": {
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "lineage": {
+    "raw_stream": "SEESAW_RAW",
+    "raw_seq": 1209,
+    "raw_id": "01M8XKNM601MN0AV0TB2MCAZ8N",
+    "related_id": null
+  },
+  "expires_at_ms": 1796376440000
+}

@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stand-sure-org/SeeSaw/schemas/producer/memo.v1.json",
+  "x-consumer-id": "https://github.com/stand-sure-org/SeeSaw/contracts/memo.v1.schema.json",
+  "title": "seesaw.memo/1",
+  "description": "Small memo the gate publishes on seesaw.memo.v1.<event_type>.<app_slug>; the full context is the KV payload named by payload_ref (DESIGN 7.3).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "id", "ts_ms", "event_type", "app", "bundle_id", "classification",
+    "confidence", "preview", "aggregate_count", "has_crop", "payload_ref",
+    "payload_bytes", "expires_at_ms", "gate"
+  ],
+  "properties": {
+    "schema": { "const": "seesaw.memo/1" },
+    "id": { "$ref": "#/$defs/ulid", "description": "Same ULID as the raw event, payload and Nats-Msg-Id." },
+    "ts_ms": { "$ref": "#/$defs/ts_ms", "description": "When the gate published the memo." },
+    "event_type": { "$ref": "#/$defs/event_type" },
+    "app": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "bundle_id": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "classification": { "$ref": "#/$defs/label" },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "preview": {
+      "description": "Already scrubbed; at most 160 characters.",
+      "type": ["string", "null"],
+      "maxLength": 160
+    },
+    "aggregate_count": { "type": "integer", "minimum": 1 },
+    "has_crop": { "type": "boolean" },
+    "related_id": {
+      "description": "Optional (additive within /1). Equals the payload's lineage.related_id; names a published memo; non-null only on visual memos.",
+      "anyOf": [{ "$ref": "#/$defs/ulid" }, { "type": "null" }]
+    },
+    "payload_ref": {
+      "description": "<bucket>/<key>: KV get on bucket ax_contexts.",
+      "type": "string",
+      "pattern": "^ax_contexts/[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "payload_bytes": { "type": "integer", "minimum": 1, "maximum": 65536 },
+    "expires_at_ms": { "$ref": "#/$defs/ts_ms" },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "decision"],
+      "properties": {
+        "method": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "decision": { "type": "string", "enum": ["publish"] }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "x-producer-only": true,
+      "description": "related_id is non-null only on visual memos (DESIGN 8).",
+      "if": { "properties": { "event_type": { "not": { "const": "visual" } } } },
+      "then": { "properties": { "related_id": { "type": "null" } } }
+    }
+  ],
+  "$defs": {
+    "ulid": {
+      "description": "ULID: 26 Crockford base32 characters; the first is 0-7 so the value fits 128 bits.",
+      "type": "string",
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "ts_ms": { "description": "Unix time in milliseconds, UTC.", "type": "integer", "minimum": 0 },
+    "event_type": { "type": "string", "enum": ["focus", "selection", "content", "visual"] },
+    "label": {
+      "type": "string",
+      "enum": [
+        "error_output", "code", "terminal_output", "web_page", "prose",
+        "form_or_chat", "visual_only", "other"
+      ]
+    }
+  }
+}

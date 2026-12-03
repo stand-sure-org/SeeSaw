@@ -1,0 +1,147 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stand-sure-org/SeeSaw/schemas/producer/raw-event.v1.json",
+  "x-consumer-id": "https://github.com/stand-sure-org/SeeSaw/contracts/raw-event.v1.schema.json",
+  "title": "seesaw.raw/1",
+  "description": "Scrubbed, adapter-normalised event that capture publishes on seesaw.raw.v1.<event_type> for the gate (DESIGN 7.1).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "id", "ts_ms", "event_type", "app", "window", "adapter", "text", "ax",
+    "crop_ref", "privacy", "capture"
+  ],
+  "properties": {
+    "schema": { "const": "seesaw.raw/1" },
+    "id": { "$ref": "#/$defs/ulid" },
+    "ts_ms": { "$ref": "#/$defs/ts_ms" },
+    "event_type": { "$ref": "#/$defs/event_type" },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bundle_id", "name", "pid"],
+      "properties": {
+        "bundle_id": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+        "pid": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "document", "url", "private"],
+      "properties": {
+        "title": { "type": ["string", "null"], "maxLength": 1024 },
+        "document": { "type": ["string", "null"], "maxLength": 1024 },
+        "url": { "type": ["string", "null"], "maxLength": 2048 },
+        "private": {
+          "description": "Private browser window; such events are never published (gate defence).",
+          "type": "boolean"
+        }
+      }
+    },
+    "adapter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9_-]+$" },
+        "version": { "type": "string", "pattern": "^[0-9A-Za-z.+-]+$" }
+      }
+    },
+    "text": {
+      "description": "Null when only title/URL are known, or for crop-only events.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "source", "truncated", "chars"],
+          "properties": {
+            "value": { "type": "string", "maxLength": 16384 },
+            "source": { "$ref": "#/$defs/text_source" },
+            "truncated": { "type": "boolean" },
+            "chars": { "description": "Length before truncation.", "type": "integer", "minimum": 0 }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
+    "ax": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["health", "reasons", "elapsed_ms", "nodes_visited"],
+      "properties": {
+        "health": { "type": "string", "enum": ["ok", "partial", "degraded", "empty", "timeout"] },
+        "reasons": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "maxItems": 16
+        },
+        "elapsed_ms": { "type": "integer", "minimum": 0 },
+        "nodes_visited": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "crop_ref": { "anyOf": [{ "$ref": "#/$defs/crop_ref" }, { "type": "null" }] },
+    "related_id": {
+      "description": "Optional (additive within /1): on visual events, the raw id of the text event the crop accompanies; the gate resolves it to a published memo id (DESIGN 8).",
+      "anyOf": [{ "$ref": "#/$defs/ulid" }, { "type": "null" }]
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["secure_input", "redactions", "scrubber"],
+      "properties": {
+        "secure_input": { "type": "boolean" },
+        "redactions": { "type": "array", "items": { "$ref": "#/$defs/redaction" } },
+        "scrubber": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "capture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "debounced_from"],
+      "properties": {
+        "version": { "type": "string", "pattern": "^[0-9A-Za-z.+-]+$" },
+        "debounced_from": {
+          "description": "AX notifications collapsed into this event.",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "x-producer-only": true,
+      "description": "related_id is non-null only on visual events (DESIGN 8).",
+      "if": { "properties": { "event_type": { "not": { "const": "visual" } } } },
+      "then": { "properties": { "related_id": { "type": "null" } } }
+    }
+  ],
+  "$defs": {
+    "ulid": {
+      "description": "ULID: 26 Crockford base32 characters; the first is 0-7 so the value fits 128 bits.",
+      "type": "string",
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "ts_ms": { "description": "Unix time in milliseconds, UTC.", "type": "integer", "minimum": 0 },
+    "event_type": { "type": "string", "enum": ["focus", "selection", "content", "visual"] },
+    "text_source": {
+      "type": "string",
+      "enum": ["selected_text", "focused_value", "terminal_tail", "web_excerpt", "none"]
+    },
+    "crop_ref": {
+      "description": "Object Store reference obj://SEESAW_CROPS/<ulid>.jpg (DESIGN 6).",
+      "type": "string",
+      "pattern": "^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\\.jpg$"
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rule", "count"],
+      "properties": {
+        "rule": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "count": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

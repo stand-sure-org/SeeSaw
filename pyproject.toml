@@ -5,7 +5,9 @@ description = "Local-first macOS context capture: AX events -> privacy filter ->
 requires-python = ">=3.13"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-dependencies = []
+dependencies = [
+    "pydantic>=2.14,<3",
+]
 
 [dependency-groups]
 dev = [
@@ -14,6 +16,7 @@ dev = [
     "hypothesis",
     "ruff",
     "pip-audit",
+    "jsonschema>=4.26,<5",
 ]
 
 [build-system]

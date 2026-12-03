@@ -1,0 +1,21 @@
+{
+  "schema": "seesaw.memo/1",
+  "id": "01M8XKMNX875AG52NDQ1122D6K",
+  "ts_ms": 1796290009333,
+  "event_type": "selection",
+  "app": "iTerm2",
+  "bundle_id": "com.googlecode.iterm2",
+  "classification": "terminal_output",
+  "confidence": 0.8,
+  "preview": "export GITHUB_TOKEN=[REDACTED:github-pat] gh pr list --state open --limit 20",
+  "aggregate_count": 1,
+  "has_crop": false,
+  "related_id": null,
+  "payload_ref": "ax_contexts/01M8XKMNX875AG52NDQ1122D6K",
+  "payload_bytes": 871,
+  "expires_at_ms": 1796376409000,
+  "gate": {
+    "method": "heuristic-v1",
+    "decision": "publish"
+  }
+}

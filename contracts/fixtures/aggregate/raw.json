@@ -1,0 +1,43 @@
+{
+  "schema": "seesaw.raw/1",
+  "id": "01M8XKN0N05PKEZEATJZF9Z7JQ",
+  "ts_ms": 1796290020000,
+  "event_type": "content",
+  "app": {
+    "bundle_id": "com.jetbrains.rider",
+    "name": "Rider",
+    "pid": 5120
+  },
+  "window": {
+    "title": "heuristic.py - seesaw",
+    "document": "file:///Users/dev/src/seesaw/src/seesaw/gate/decision/heuristic.py",
+    "url": null,
+    "private": false
+  },
+  "adapter": {
+    "id": "ide",
+    "version": "1.0.0"
+  },
+  "text": {
+    "value": "def decide(self, state, questions):\n    if state.text is None and not state.title_changed:\n        return {\"disposition\": {\"choice\": \"drop\", \"confidence\": 0.9}}\n    return self._label(state, questions)",
+    "source": "focused_value",
+    "truncated": false,
+    "chars": 201
+  },
+  "ax": {
+    "health": "ok",
+    "reasons": [],
+    "elapsed_ms": 72,
+    "nodes_visited": 30
+  },
+  "crop_ref": null,
+  "privacy": {
+    "secure_input": false,
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "capture": {
+    "version": "0.1.0",
+    "debounced_from": 4
+  }
+}

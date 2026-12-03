@@ -1,0 +1,54 @@
+{
+  "schema": "seesaw.payload/1",
+  "id": "01M8XKMNX875AG52NDQ1122D6K",
+  "ts_ms": 1796290009000,
+  "event_type": "selection",
+  "source": {
+    "app": "iTerm2",
+    "bundle_id": "com.googlecode.iterm2",
+    "adapter": "terminal@1.0.0"
+  },
+  "window": {
+    "title": "zsh",
+    "document": null,
+    "url": null
+  },
+  "content": {
+    "text": "export GITHUB_TOKEN=[REDACTED:github-pat]\ngh pr list --state open --limit 20",
+    "text_source": "selected_text",
+    "truncated": false,
+    "word_count": 9
+  },
+  "crop": null,
+  "classification": {
+    "label": "terminal_output",
+    "confidence": 0.8,
+    "method": "heuristic-v1",
+    "scores": {
+      "terminal_output": 0.8,
+      "code": 0.15,
+      "other": 0.05
+    }
+  },
+  "gate": {
+    "decision": "publish",
+    "aggregate_count": 1,
+    "decision_ms": 2
+  },
+  "privacy": {
+    "redactions": [
+      {
+        "rule": "github-pat",
+        "count": 1
+      }
+    ],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "lineage": {
+    "raw_stream": "SEESAW_RAW",
+    "raw_seq": 1204,
+    "raw_id": "01M8XKMNX875AG52NDQ1122D6K",
+    "related_id": null
+  },
+  "expires_at_ms": 1796376409000
+}

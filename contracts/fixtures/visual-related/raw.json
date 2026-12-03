@@ -1,0 +1,41 @@
+{
+  "schema": "seesaw.raw/1",
+  "id": "01M8XKNADGG0WE2QG832BZJNWM",
+  "ts_ms": 1796290030000,
+  "event_type": "visual",
+  "app": {
+    "bundle_id": "com.google.Chrome",
+    "name": "Google Chrome",
+    "pid": 812
+  },
+  "window": {
+    "title": "Coroutines and Tasks - Python documentation",
+    "document": null,
+    "url": "https://docs.python.org/3/library/asyncio-task.html",
+    "private": false
+  },
+  "adapter": {
+    "id": "browser",
+    "version": "1.0.0"
+  },
+  "text": null,
+  "ax": {
+    "health": "empty",
+    "reasons": [
+      "canvas_only"
+    ],
+    "elapsed_ms": 40,
+    "nodes_visited": 12
+  },
+  "crop_ref": "obj://SEESAW_CROPS/01M8XKNADGG0WE2QG832BZJNWM.jpg",
+  "related_id": "01M8XKMD40R45VVG034GY7T26B",
+  "privacy": {
+    "secure_input": false,
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "capture": {
+    "version": "0.1.0",
+    "debounced_from": 1
+  }
+}

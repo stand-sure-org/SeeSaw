@@ -1,0 +1,21 @@
+{
+  "schema": "seesaw.memo/1",
+  "id": "01M8XKMJ08Z1HH6D85V2GGMJPE",
+  "ts_ms": 1796290005333,
+  "event_type": "visual",
+  "app": "Ghostty",
+  "bundle_id": "com.mitchellh.ghostty",
+  "classification": "visual_only",
+  "confidence": 0.95,
+  "preview": null,
+  "aggregate_count": 1,
+  "has_crop": true,
+  "related_id": "01M8XKME38QXR24AMWYEXAC5TX",
+  "payload_ref": "ax_contexts/01M8XKMJ08Z1HH6D85V2GGMJPE",
+  "payload_bytes": 822,
+  "expires_at_ms": 1796376405000,
+  "gate": {
+    "method": "heuristic-v1",
+    "decision": "publish"
+  }
+}

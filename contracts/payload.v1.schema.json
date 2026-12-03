@@ -1,0 +1,393 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/stand-sure-org/SeeSaw/contracts/payload.v1.schema.json",
+  "title": "seesaw.payload/1",
+  "description": "Full context the gate stores in KV ax_contexts/<id> (UTF-8 JSON, at most 64 KiB, TTL 24 h; DESIGN 7.2).",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "ts_ms",
+    "event_type",
+    "source",
+    "window",
+    "content",
+    "crop",
+    "classification",
+    "gate",
+    "privacy",
+    "lineage",
+    "expires_at_ms"
+  ],
+  "properties": {
+    "schema": {
+      "const": "seesaw.payload/1"
+    },
+    "id": {
+      "$ref": "#/$defs/ulid"
+    },
+    "ts_ms": {
+      "$ref": "#/$defs/ts_ms",
+      "description": "Capture time of the (latest) raw event."
+    },
+    "event_type": {
+      "$ref": "#/$defs/event_type"
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "app",
+        "bundle_id",
+        "adapter"
+      ],
+      "properties": {
+        "app": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "bundle_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "adapter": {
+          "description": "<adapter id>@<adapter version>",
+          "type": "string",
+          "pattern": "^[a-z0-9_-]+@[0-9A-Za-z.+-]+$"
+        }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "title",
+        "document",
+        "url"
+      ],
+      "properties": {
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "document": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 2048
+        }
+      }
+    },
+    "content": {
+      "description": "Null for crop-only (visual) payloads.",
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "text",
+            "text_source",
+            "truncated",
+            "word_count"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "maxLength": 16384
+            },
+            "text_source": {
+              "$ref": "#/$defs/text_source"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "word_count": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "crop": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "ref",
+            "mime",
+            "width",
+            "height",
+            "bytes"
+          ],
+          "properties": {
+            "ref": {
+              "$ref": "#/$defs/crop_ref"
+            },
+            "mime": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "image/jpeg"
+                  ]
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "height": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "bytes": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "classification": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "label",
+        "confidence",
+        "method",
+        "scores"
+      ],
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/label"
+        },
+        "confidence": {
+          "$ref": "#/$defs/probability"
+        },
+        "method": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "scores": {
+          "description": "Per-label probabilities from the decision model.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/probability"
+          }
+        }
+      }
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "decision",
+        "aggregate_count",
+        "decision_ms"
+      ],
+      "properties": {
+        "decision": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "publish"
+              ]
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "aggregate_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "decision_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "privacy": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "redactions",
+        "scrubber"
+      ],
+      "properties": {
+        "redactions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/redaction"
+          }
+        },
+        "scrubber": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "lineage": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "raw_stream",
+        "raw_seq",
+        "raw_id",
+        "related_id"
+      ],
+      "properties": {
+        "raw_stream": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "raw_seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "raw_id": {
+          "$ref": "#/$defs/ulid"
+        },
+        "related_id": {
+          "description": "Published memo id this visual payload relates to, or null (DESIGN 8).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ulid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "expires_at_ms": {
+      "$ref": "#/$defs/ts_ms"
+    }
+  },
+  "$defs": {
+    "ulid": {
+      "description": "ULID: 26 Crockford base32 characters; the first is 0-7 so the value fits 128 bits.",
+      "type": "string",
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+    },
+    "ts_ms": {
+      "description": "Unix time in milliseconds, UTC.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "probability": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "event_type": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "focus",
+            "selection",
+            "content",
+            "visual"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "text_source": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "selected_text",
+            "focused_value",
+            "terminal_tail",
+            "web_excerpt",
+            "none"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "label": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "error_output",
+            "code",
+            "terminal_output",
+            "web_page",
+            "prose",
+            "form_or_chat",
+            "visual_only",
+            "other"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "crop_ref": {
+      "description": "Object Store reference obj://SEESAW_CROPS/<ulid>.jpg (DESIGN 6).",
+      "type": "string",
+      "pattern": "^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\\.jpg$"
+    },
+    "redaction": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "rule",
+        "count"
+      ],
+      "properties": {
+        "rule": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

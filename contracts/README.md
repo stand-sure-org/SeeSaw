@@ -14,6 +14,25 @@ Conventions: timestamps are integer Unix **milliseconds** UTC (`*_ms`); ids are 
 (26 Crockford base32 characters, first one `0`-`7`). One ULID keys the raw event, the
 payload, the crop, the memo and the `Nats-Msg-Id`.
 
+## Connecting
+
+Connect to `nats://127.0.0.1:4222` as user `seesaw-consumer` (password from fnox,
+`SEESAW_NATS_CONSUMER_PASSWORD`) **with `inbox_prefix="_INBOX_seesaw_consumer"`**, and use
+**`nc.jetstream(prefix="JS.SEESAW.API")`**. The user lives in its own account,
+`SEESAW_CONSUMER`, which reaches SeeSaw's streams only through service imports (DESIGN 9.2), so
+the default `$JS.API` prefix and the default `_INBOX` both fail. What the user may do (proven by
+`tests/integration/test_permissions.py`):
+
+- **bind** to the durable pull consumer `ypka` on stream `SEESAW_MEMOS`, then fetch and ack
+  (`js.pull_subscribe_bind(durable="ypka", stream="SEESAW_MEMOS")`); `seesaw provision`
+  creates it, and the user may not create, change or delete consumers,
+- KV **get** on bucket `ax_contexts`,
+- read crops with **direct gets** (`seesaw.nats.objstore.read_crop(js, crop_ref)`, or the
+  same three steps in your own code); nats-py's `ObjectStore.get` is refused because it
+  creates a consumer.
+
+Nothing else: no access to `SEESAW_RAW`, no writes anywhere.
+
 ## Consuming a memo
 
 1. Validate against `memo.v1.schema.json` (or don't; it is open, see below).

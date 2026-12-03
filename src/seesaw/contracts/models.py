@@ -98,7 +98,8 @@ class Ax(_Strict):
 
 
 class RawPrivacy(_Strict):
-    secure_input: bool
+    # DESIGN 5 strict secure-input policy: such frames are dropped, never published.
+    secure_input: Literal[False]
     redactions: list[Redaction]
     scrubber: Scrubber
 

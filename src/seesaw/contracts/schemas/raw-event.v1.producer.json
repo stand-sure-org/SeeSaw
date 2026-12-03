@@ -44,8 +44,8 @@
       "additionalProperties": false,
       "required": ["id", "version"],
       "properties": {
-        "id": { "type": "string", "pattern": "^[a-z0-9_-]+$" },
-        "version": { "type": "string", "pattern": "^[0-9A-Za-z.+-]+$" }
+        "id": { "type": "string", "pattern": "^[a-z0-9_-]+$(?!\\n)", "maxLength": 64 },
+        "version": { "type": "string", "pattern": "^[0-9A-Za-z.+-]+$(?!\\n)", "maxLength": 64 }
       }
     },
     "text": {
@@ -100,7 +100,7 @@
       "additionalProperties": false,
       "required": ["version", "debounced_from"],
       "properties": {
-        "version": { "type": "string", "pattern": "^[0-9A-Za-z.+-]+$" },
+        "version": { "type": "string", "pattern": "^[0-9A-Za-z.+-]+$(?!\\n)", "maxLength": 64 },
         "debounced_from": {
           "description": "AX notifications collapsed into this event.",
           "type": "integer",
@@ -112,6 +112,11 @@
   "allOf": [
     {
       "x-producer-only": true,
+      "description": "Strict secure-input policy: such frames are dropped, never published (DESIGN 5).",
+      "properties": { "privacy": { "properties": { "secure_input": { "const": false } } } }
+    },
+    {
+      "x-producer-only": true,
       "description": "related_id is non-null only on visual events (DESIGN 8).",
       "if": { "properties": { "event_type": { "not": { "const": "visual" } } } },
       "then": { "properties": { "related_id": { "type": "null" } } }
@@ -121,7 +126,7 @@
     "ulid": {
       "description": "ULID: 26 Crockford base32 characters; the first is 0-7 so the value fits 128 bits.",
       "type": "string",
-      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$(?!\\n)", "maxLength": 26
     },
     "ts_ms": { "description": "Unix time in milliseconds, UTC.", "type": "integer", "minimum": 0 },
     "event_type": { "type": "string", "enum": ["focus", "selection", "content", "visual"] },
@@ -132,7 +137,7 @@
     "crop_ref": {
       "description": "Object Store reference obj://SEESAW_CROPS/<ulid>.jpg (DESIGN 6).",
       "type": "string",
-      "pattern": "^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\\.jpg$"
+      "pattern": "^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\\.jpg$(?!\\n)", "maxLength": 49
     },
     "redaction": {
       "type": "object",

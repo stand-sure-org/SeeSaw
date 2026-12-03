@@ -20,7 +20,8 @@ payload, the crop, the memo and the `Nats-Msg-Id`.
 2. Skip, and log, a memo whose `schema` is not `seesaw.memo/1` or whose `event_type` you
    don't know. That is never an error.
 3. Treat unknown `classification` values as `other` (likewise `content.text_source` in
-   payloads).
+   payloads). `other` is a real label for `classification`; for `text_source` it is a
+   consumer-side placeholder that SeeSaw never emits, so don't expect it in the enum.
 4. Fetch the full context with a KV get on `payload_ref` (`<bucket>/<key>`). **Not found is
    normal**: payloads expire after 24 h (`expires_at_ms`).
 5. `related_id`, when non-null (visual memos only), names another published memo/payload;

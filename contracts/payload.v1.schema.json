@@ -56,7 +56,8 @@
         "adapter": {
           "description": "<adapter id>@<adapter version>",
           "type": "string",
-          "pattern": "^[a-z0-9_-]+@[0-9A-Za-z.+-]+$"
+          "pattern": "^[a-z0-9_-]+@[0-9A-Za-z.+-]+$(?!\\n)",
+          "maxLength": 128
         }
       }
     },
@@ -300,7 +301,8 @@
     "ulid": {
       "description": "ULID: 26 Crockford base32 characters; the first is 0-7 so the value fits 128 bits.",
       "type": "string",
-      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$(?!\\n)",
+      "maxLength": 26
     },
     "ts_ms": {
       "description": "Unix time in milliseconds, UTC.",
@@ -368,7 +370,8 @@
     "crop_ref": {
       "description": "Object Store reference obj://SEESAW_CROPS/<ulid>.jpg (DESIGN 6).",
       "type": "string",
-      "pattern": "^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\\.jpg$"
+      "pattern": "^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\\.jpg$(?!\\n)",
+      "maxLength": 49
     },
     "redaction": {
       "type": "object",

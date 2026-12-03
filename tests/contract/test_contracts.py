@@ -246,7 +246,29 @@ INVALID = [
     ("raw-event", "typical", "related_id", "01M8XKMD40R45VVG034GY7T26B"),
     ("raw-event", "typical", "window.private", "no"),
     ("raw-event", "typical", "text.extra", 1),
+    # DESIGN 5 strict secure-input policy: such frames are dropped, never published.
+    ("raw-event", "typical", "privacy.secure_input", True),
+    # Python's `$` also matches before a final newline; maxLength closes that gap.
+    ("memo", "typical", "id", "01M8XKMD40R45VVG034GY7T26B\n"),
+    ("memo", "typical", "payload_ref", "ax_contexts/01M8XKMD40R45VVG034GY7T26B\n"),
+    ("payload", "crop", "crop.ref", "obj://SEESAW_CROPS/01M8XKMJZG20VPSTFN12AFJ7FY.jpg\n"),
+    ("payload", "typical", "source.adapter", "browser@1.0.0\n"),
+    ("raw-event", "typical", "adapter.id", "browser\n"),
+    ("raw-event", "typical", "adapter.version", "1.0.0\n"),
+    ("raw-event", "typical", "capture.version", "0.1.0\n"),
 ]
+
+
+@pytest.mark.parametrize(
+    ("name", "path", "value"),
+    [
+        ("memo", "id", "01M8XKMD40R45VVG034GY7T26B\n"),
+        ("memo", "payload_ref", "ax_contexts/01M8XKMD40R45VVG034GY7T26B\n"),
+    ],
+)
+def test_consumer_schema_rejects_trailing_newline_ids(name, path, value):
+    doc = _set(_triple("typical")[name], path, value)
+    assert not _consumer_ok(name, doc)
 
 
 @pytest.mark.parametrize(("name", "scenario", "path", "value"), INVALID)
@@ -346,6 +368,12 @@ def test_consumer_policy_keeps_known_values():
 )
 def test_consumer_policy_normalises_extensible_enums(kind, value, expected):
     assert policy.normalise(kind, value) == expected
+
+
+@pytest.mark.parametrize("kind", sorted(policy.KNOWN))
+@pytest.mark.parametrize("value", ["", "ocr", "future_value", "other"])
+def test_consumer_policy_result_is_known_or_other_sentinel(kind, value):
+    assert policy.normalise(kind, value) in policy.KNOWN[kind] | {policy.OTHER}
 
 
 def test_consumer_policy_rejects_other_majors():

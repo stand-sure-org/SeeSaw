@@ -3,7 +3,8 @@
 - A memo of another major (``schema`` other than ``seesaw.memo/1``) is not handled.
 - An unknown ``event_type`` is logged and skipped by the consumer, never an error.
 - Unknown values of the extensible enums (``classification``, ``text_source``, ``health``)
-  are treated as ``other``.
+  are treated as ``other``. For ``classification`` that is a real label; for ``text_source``
+  and ``health`` it is a consumer-side sentinel that SeeSaw never emits.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Any, Literal, get_args
 from seesaw.contracts.models import AxHealth, EventType, Label, TextSource
 
 MEMO_SCHEMA = "seesaw.memo/1"
+OTHER: Literal["other"] = "other"
 KNOWN_EVENT_TYPES = frozenset(get_args(EventType))
 KNOWN: dict[str, frozenset[str]] = {
     "classification": frozenset(get_args(Label)),
@@ -28,8 +30,8 @@ def should_handle(memo: Mapping[str, Any]) -> bool:
 
 
 def normalise(kind: Literal["classification", "text_source", "health"], value: str) -> str:
-    """Known values pass through; unknown ones become ``other``."""
-    return value if value in KNOWN[kind] else "other"
+    """Known values pass through; unknown ones become ``OTHER``."""
+    return value if value in KNOWN[kind] else OTHER
 
 
 def label(memo: Mapping[str, Any]) -> str:

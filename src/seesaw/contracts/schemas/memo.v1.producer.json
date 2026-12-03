@@ -34,7 +34,7 @@
     "payload_ref": {
       "description": "<bucket>/<key>: KV get on bucket ax_contexts.",
       "type": "string",
-      "pattern": "^ax_contexts/[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+      "pattern": "^ax_contexts/[0-7][0-9A-HJKMNP-TV-Z]{25}$(?!\\n)", "maxLength": 38
     },
     "payload_bytes": { "type": "integer", "minimum": 1, "maximum": 65536 },
     "expires_at_ms": { "$ref": "#/$defs/ts_ms" },
@@ -60,7 +60,7 @@
     "ulid": {
       "description": "ULID: 26 Crockford base32 characters; the first is 0-7 so the value fits 128 bits.",
       "type": "string",
-      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$(?!\\n)", "maxLength": 26
     },
     "ts_ms": { "description": "Unix time in milliseconds, UTC.", "type": "integer", "minimum": 0 },
     "event_type": { "type": "string", "enum": ["focus", "selection", "content", "visual"] },

@@ -104,11 +104,13 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^[a-z0-9_-]+$"
+          "pattern": "^[a-z0-9_-]+$(?!\\n)",
+          "maxLength": 64
         },
         "version": {
           "type": "string",
-          "pattern": "^[0-9A-Za-z.+-]+$"
+          "pattern": "^[0-9A-Za-z.+-]+$(?!\\n)",
+          "maxLength": 64
         }
       }
     },
@@ -249,7 +251,8 @@
       "properties": {
         "version": {
           "type": "string",
-          "pattern": "^[0-9A-Za-z.+-]+$"
+          "pattern": "^[0-9A-Za-z.+-]+$(?!\\n)",
+          "maxLength": 64
         },
         "debounced_from": {
           "description": "AX notifications collapsed into this event.",
@@ -263,7 +266,8 @@
     "ulid": {
       "description": "ULID: 26 Crockford base32 characters; the first is 0-7 so the value fits 128 bits.",
       "type": "string",
-      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
+      "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$(?!\\n)",
+      "maxLength": 26
     },
     "ts_ms": {
       "description": "Unix time in milliseconds, UTC.",
@@ -306,7 +310,8 @@
     "crop_ref": {
       "description": "Object Store reference obj://SEESAW_CROPS/<ulid>.jpg (DESIGN 6).",
       "type": "string",
-      "pattern": "^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\\.jpg$"
+      "pattern": "^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\\.jpg$(?!\\n)",
+      "maxLength": 49
     },
     "redaction": {
       "type": "object",

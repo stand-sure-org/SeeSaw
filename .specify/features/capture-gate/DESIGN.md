@@ -1,8 +1,8 @@
 # Design: SeeSaw capture + gate (v1)
 
-**Version:** 1.7 (C1 contracts)
+**Version:** 1.8 (N1 NATS permissions)
 **Date:** 2026-12-03
-**Changes:** v1.7: section 7 records how C1 realised the contracts: strict producer schemas in `src/seesaw/contracts/schemas/` are the source of truth, the open consumer schemas in `contracts/` are derived from them, ULID pattern pinned (the `01JEXAMPLE...` ids below are illustrative only; `L` is not Crockford base32). v1.6: section 10.1 records spike S1 results (a)-(e): Developer ID grants survive rebuilds and LaunchAgent launch; Briefcase `build`/`run` are ad-hoc, so the signed dev loop is `package -i`; library validation passes with no relaxing entitlements; AX note on reading the focused app via `NSWorkspace` rather than the system-wide element. v1.5: aggregation is a fixed 5 s window from the bucket's first event; gate resolves `related_id` to a published memo id or null (issue #6) via a bounded disposition map with a pending state (V parked until its bucket flushes, max 6 s); `related_id` added to memo and payload `lineage`; memo built from the stored payload on redelivery. v1.4: signing identity is Developer ID via `SEESAW_SIGN_IDENTITY` (R4); S1 verifies deep-signing under one Team ID plus notarisation, with `disable-library-validation` only as a fallback. v1.3 (+re-review): `visual` crop events exempt from low-info drop/dedupe/aggregation and linked via `related_id`; counter names unified (`secure_input`, `scrub_error`). Stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
+**Changes:** v1.8: section 9.2 carries the permission sets proven in N1, generated from `src/seesaw/nats/accounts.py` (`seesaw account-config`): per-user inbox prefixes replace the shared `_INBOX.>` (which let any account user overhear other users' replies); the consumer set is minimal (each entry needed by a tested flow) and loses the memo push subscription, bare/`DURABLE` creates, KV msg-get and crop direct-get; `$JS.FC` stays (large object reads stall without it). v1.7: section 7 records how C1 realised the contracts: strict producer schemas in `src/seesaw/contracts/schemas/` are the source of truth, the open consumer schemas in `contracts/` are derived from them, ULID pattern pinned (the `01JEXAMPLE...` ids below are illustrative only; `L` is not Crockford base32). v1.6: section 10.1 records spike S1 results (a)-(e): Developer ID grants survive rebuilds and LaunchAgent launch; Briefcase `build`/`run` are ad-hoc, so the signed dev loop is `package -i`; library validation passes with no relaxing entitlements; AX note on reading the focused app via `NSWorkspace` rather than the system-wide element. v1.5: aggregation is a fixed 5 s window from the bucket's first event; gate resolves `related_id` to a published memo id or null (issue #6) via a bounded disposition map with a pending state (V parked until its bucket flushes, max 6 s); `related_id` added to memo and payload `lineage`; memo built from the stored payload on redelivery. v1.4: signing identity is Developer ID via `SEESAW_SIGN_IDENTITY` (R4); S1 verifies deep-signing under one Team ID plus notarisation, with `disable-library-validation` only as a fallback. v1.3 (+re-review): `visual` crop events exempt from low-info drop/dedupe/aggregation and linked via `related_id`; counter names unified (`secure_input`, `scrub_error`). Stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
 
 Implements `SPEC.md` under decisions D1-D8 (`DECISION.md`). Research was done on 2026-12-02 on the owner's machine
 (Apple M5 Max, macOS 27.2.1 with the 26.x SDK headers, Python 3.13, nats-server 2.15.3). Empirical results below were
@@ -305,7 +305,7 @@ Stream/KV/Object Store provisioning is done by `seesaw provision` (idempotent cr
 
 Existing (live) state read from `http://127.0.0.1:8222`: one account `$G`, 13 file streams (`THOUGHT_TRIGGERS`, `KV_HOME_STATE`, `PRESENCE_SIGNALS`, `AGENT_CHAT`, `cygnus-gossip`, `cygnus-inbox`, `cygnus-anamnesis`, `CLAUDE_SESSIONS`, `PRESENCE`, `KV_SESSION_REGISTRY`, `seshat-smoke`, `PRESENCE_DEDUPED`, `cygnus-telemetry`), 169 consumers, 3 anonymous connections, JetStream store at `/opt/homebrew/var/nats/jetstream/jetstream/$G`. All streams are unbounded (`max_bytes -1`).
 
-Tested configuration (fragment appended to `/opt/homebrew/etc/nats.conf` - **not applied**; passwords are bcrypt hashes from `nats server passwd`, plaintext in fnox):
+Configuration (fragment of `/opt/homebrew/etc/nats.conf`; passwords are bcrypt hashes from `nats server passwd`, plaintext in fnox). The `SEESAW` block is **generated** by `seesaw account-config` from `src/seesaw/nats/accounts.py` and proven by `tests/integration/` (PLAN N1); `tests/test_nats_accounts.py` fails if the copy below drifts from the code. Live state: the migration on 2026-12-02 applied the earlier starter block; switching the live server to this one is the owner step in PLAN N1.
 
 ```
 no_auth_user: legacy
@@ -317,41 +317,50 @@ accounts {
   SEESAW {
     jetstream: { max_file: 2GB, max_mem: 0, max_streams: 8, max_consumers: 32 }
     users: [
-      { user: seesaw-capture, password: "<bcrypt>", permissions: {
-          publish:   { allow: [ "seesaw.raw.>", "seesaw.ops.v1.health.capture",
-                                "$O.SEESAW_CROPS.>",
-                                "$JS.API.STREAM.INFO.OBJ_SEESAW_CROPS",
-                                "$JS.API.STREAM.MSG.GET.OBJ_SEESAW_CROPS",
-                                "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS.>" ] }
-          subscribe: { allow: [ "_INBOX.>" ] } } }
-      { user: seesaw-gate,     password: "<bcrypt>" }        # account-wide inside SEESAW; owns provisioning
-      { user: seesaw-consumer, password: "<bcrypt>", permissions: {   # ypka; stream-scoped, NO access to SEESAW_RAW
-          publish:   { allow: [
-            # memos: create/inspect/pull its own consumer on SEESAW_MEMOS only (bare + suffixed forms:
-            # ">" needs at least one token, so "...CREATE.SEESAW_MEMOS" is not matched by "...CREATE.SEESAW_MEMOS.>")
-            "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS", "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS.>",
-            "$JS.API.CONSUMER.DURABLE.CREATE.SEESAW_MEMOS.>", "$JS.API.CONSUMER.INFO.SEESAW_MEMOS.>",
-            "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.>", "$JS.ACK.SEESAW_MEMOS.>",
-            # payloads: KV get only
-            "$JS.API.STREAM.INFO.KV_ax_contexts", "$JS.API.DIRECT.GET.KV_ax_contexts.>",
-            "$JS.API.STREAM.MSG.GET.KV_ax_contexts",
-            # crops: Object Store get reads chunks through an ordered consumer with flow control
-            "$JS.API.STREAM.INFO.OBJ_SEESAW_CROPS", "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS.>",
-            "$JS.API.STREAM.MSG.GET.OBJ_SEESAW_CROPS",
-            "$JS.API.CONSUMER.CREATE.OBJ_SEESAW_CROPS", "$JS.API.CONSUMER.CREATE.OBJ_SEESAW_CROPS.>",
-            "$JS.FC.OBJ_SEESAW_CROPS.>",
-            "$JS.API.STREAM.INFO.SEESAW_MEMOS" ] }
-          subscribe: { allow: [ "_INBOX.>", "seesaw.memo.>" ] } } }
+      { user: "seesaw-capture", password: "<bcrypt hash of SEESAW_NATS_CAPTURE_PASSWORD>", permissions: {
+          publish: { allow: [
+            "seesaw.raw.v1.>"
+            "seesaw.ops.v1.health.capture"
+            "$O.SEESAW_CROPS.>"
+            "$JS.API.STREAM.INFO.OBJ_SEESAW_CROPS"
+            "$JS.API.STREAM.MSG.GET.OBJ_SEESAW_CROPS"
+          ] }
+          subscribe: { allow: [ "_INBOX_seesaw_capture.>" ] }
+      } }
+      { user: "seesaw-gate", password: "<bcrypt hash of SEESAW_NATS_GATE_PASSWORD>" }
+      { user: "seesaw-consumer", password: "<bcrypt hash of SEESAW_NATS_CONSUMER_PASSWORD>", permissions: {
+          publish: { allow: [
+            "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS.>"
+            "$JS.API.CONSUMER.INFO.SEESAW_MEMOS.>"
+            "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.>"
+            "$JS.ACK.SEESAW_MEMOS.>"
+            "$JS.API.STREAM.INFO.KV_ax_contexts"
+            "$JS.API.DIRECT.GET.KV_ax_contexts.>"
+            "$JS.API.STREAM.INFO.OBJ_SEESAW_CROPS"
+            "$JS.API.STREAM.MSG.GET.OBJ_SEESAW_CROPS"
+            "$JS.API.CONSUMER.CREATE.OBJ_SEESAW_CROPS"
+            "$JS.FC.OBJ_SEESAW_CROPS.>"
+          ] }
+          subscribe: { allow: [ "_INBOX_seesaw_consumer.>" ] }
+      } }
     ]
   }
 }
 ```
 
+Each restricted user connects with its **own inbox prefix** (`inbox_prefix=` in nats-py) and may subscribe only below it. With the shared default `_INBOX.>` (the starter block) any user of the account could subscribe there and receive replies meant for others: raw events the gate fetches, KV values, crop chunks. ypka must therefore connect as `seesaw-consumer` with `inbox_prefix="_INBOX_seesaw_consumer"`. `seesaw-gate` is account-wide (it provisions) and uses `_INBOX_seesaw_gate`.
+
 Verified results on the throw-away server:
 - Adding any `accounts{}` block with users makes the previously anonymous default account reject unauthenticated clients ("Authorization Violation"); `$G` cannot be declared (reserved). So `no_auth_user` mapped to a `LEGACY` account is required to keep anonymous users.
 - With `LEGACY`, existing streams/KV only reappear after the JetStream directory `.../jetstream/$G` is moved to `.../jetstream/LEGACY` (a config reload does not do it). After the move, an anonymous client saw the original stream and KV bucket intact.
 - `seesaw-capture` (permission block above): JetStream publish to `seesaw.raw.v1.*` acked; Object Store put of 2 MiB succeeded; reading the KV bucket, subscribing to `seesaw.memo.>` and publishing to `seesaw.memo.v1.*` all produced *permissions violation* errors. A consumer user without `$KV.>` publish rights could not write to the KV bucket.
-- **Not verified** (to be proven in PLAN N1): the exact minimal `seesaw-consumer` permission set (the block above is a starter that is coarser than ideal: `$JS.API.CONSUMER.>` lets that user create consumers on any stream *in the SEESAW account only*); Object Store reads by the consumer; `seesaw.ops` heartbeats.
+- **Proven in N1** (`tests/integration/`, ephemeral nats-server 2.15.3 + nats-py 2.17.0, provisioned topology):
+  - *Flows.* capture: JetStream publish of a raw event (acked), crop put, own heartbeat. ypka: durable pull consumer on `SEESAW_MEMOS` (fetch + ack), KV get, Object Store get of an 8 MiB object.
+  - *Minimality.* Removing any single entry from either set breaks that user's flow with a permissions violation. Dropped from the starter block because nothing needed them: the bare and `DURABLE.CREATE` memo consumer forms (nats-py 2.17 creates named consumers: `CONSUMER.CREATE.<stream>.<name>[.<filter>]`), `STREAM.INFO.SEESAW_MEMOS`, `subscribe seesaw.memo.>` (a pull consumer does not need it), `STREAM.MSG.GET` on the KV (the bucket is provisioned with direct get), and `DIRECT.GET` / named create on crops (Object Store get reads the meta via msg get and the chunks via an unnamed ordered push consumer). `$JS.FC.OBJ_SEESAW_CROPS.>` stays: without it, reading a large object stalls forever instead of failing.
+  - *Denials,* each paired with the same request answered for `seesaw-gate`: the consumer cannot create a consumer on, msg-get or direct-get from `SEESAW_RAW`, or delete `seesaw-gate`; cannot publish memos, put KV values, purge crops, or msg-get the KV. Capture cannot get KV values, publish memos, touch `SEESAW_RAW` beyond publishing, purge crops, or publish the gate heartbeat. Neither can subscribe to raw, memo, KV or crop subjects, `_INBOX.>`, or another user's inbox; a consumer spying on both inbox forms overhears nothing while the gate fetches raw.
+  - *Push deliveries.* Creating consumers lets the consumer choose a deliver subject: a cycle into `SEESAW_MEMOS` is refused (10081), and deliveries aimed at raw or memo subjects never land in either stream.
+  - *Quota.* The full topology (1344 MiB) provisions inside `max_file: 2GB`; one more 1 GiB stream fails with 10047; memory storage is refused (`max_mem: 0`).
+  - *Gotcha.* An empty `allow` list means *no restriction* to nats-server; the renderer emits `deny: [">"]` for an empty set.
 - Pre-existing consumers (169) moving with the directory is expected but was only verified for stream and KV presence, not for consumer state. The rehearsal step must compare counts.
 
 Credential mechanism options evaluated:

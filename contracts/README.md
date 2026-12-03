@@ -14,6 +14,21 @@ Conventions: timestamps are integer Unix **milliseconds** UTC (`*_ms`); ids are 
 (26 Crockford base32 characters, first one `0`-`7`). One ULID keys the raw event, the
 payload, the crop, the memo and the `Nats-Msg-Id`.
 
+## Connecting
+
+Connect to `nats://127.0.0.1:4222` as user `seesaw-consumer` (password from fnox,
+`SEESAW_NATS_CONSUMER_PASSWORD`) **with `inbox_prefix="_INBOX_seesaw_consumer"`**: the
+account allows that user to subscribe only below its own inbox, so the default `_INBOX`
+fails with a permissions violation. What the user may do (DESIGN 9.2, proven by
+`tests/integration/test_permissions.py`):
+
+- a **durable pull consumer** on stream `SEESAW_MEMOS` (create by name, info, fetch, ack;
+  push subscriptions to `seesaw.memo.>` are not allowed),
+- KV **get** on bucket `ax_contexts`,
+- Object Store **get** on bucket `SEESAW_CROPS`.
+
+Nothing else: no access to `SEESAW_RAW`, no writes anywhere.
+
 ## Consuming a memo
 
 1. Validate against `memo.v1.schema.json` (or don't; it is open, see below).

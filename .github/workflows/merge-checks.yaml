@@ -37,6 +37,17 @@ jobs:
         run: |
           uv run ruff check --output-format=github .
           uv run ruff format --check .
+      - name: Install nats-server (integration tests; pinned, checksum verified)
+        env:
+          NATS_VERSION: v2.15.3
+          NATS_SHA256: 32e18c1e78d7ef4f86e483070eef3abb2647c3d4d67e29668077c7ad81da0797
+        run: |
+          f="nats-server-${NATS_VERSION}-linux-amd64"
+          curl -fsSLo "$RUNNER_TEMP/$f.tar.gz" \
+            "https://github.com/nats-io/nats-server/releases/download/${NATS_VERSION}/$f.tar.gz"
+          echo "${NATS_SHA256}  $RUNNER_TEMP/$f.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$f" >> "$GITHUB_PATH"
       - name: Pytest
         run: uv run pytest
       - name: Shellcheck .githooks

@@ -409,7 +409,7 @@ Spike app: `packaging/capture-spike/` (bundle id `com.standsure.seesaw.capture-s
 | (b) dev `build`/`run` signed with the identity | **No** | Both always sign ad-hoc (`Signature=adhoc`, no Team ID), so a grant would not survive them. Signed dev loop: `briefcase package macOS app -i "$SEESAW_SIGN_IDENTITY" --no-notarize -p zip`, which signs the app in `build/` in place; run `briefcase update -r` first when requirements change |
 | (c) hardened runtime + library validation, deep-signed under one Team ID | **Yes** | All 110 Mach-O files in the bundle signed by the Developer ID (0 ad-hoc, 0 other team); `flags=0x10000(runtime)`; Briefcase's default `allow-unsigned-executable-memory` and `disable-library-validation` overridden to `false`; the app imports the PyObjC ApplicationServices, Quartz and Cocoa extensions and runs. The fallback entitlement is not needed |
 | (d) LaunchAgent launch keeps the bundle as the responsible process | **Yes** | One-shot agent (`ProgramArguments` = the bundle executable, `ProcessType=Interactive`) started it with ppid 1 under its own launchd label; both grants held and an AX read succeeded |
-| (e) notarisation + stapling | _pending_ | |
+| (e) notarisation + stapling | **Yes** | `notarytool submit --wait --keychain-profile login` -> Accepted, notary log has no issues; `stapler staple`/`validate` OK; `spctl -a -vv -t exec` -> accepted, `source=Notarized Developer ID`. The first submission for the team sat "In Progress" for several hours, so release builds should not block on `--wait` with a short timeout |
 
 Decisions that follow:
 

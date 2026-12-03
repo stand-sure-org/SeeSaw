@@ -32,6 +32,14 @@ open -n -W "$APP"                            # later runs
 tail -1 ~/Library/Logs/SeeSaw/capture-spike.jsonl
 ```
 
+Notarise and check (release only; the first submission for a team can take hours):
+
+```bash
+xcrun notarytool submit "dist/SeeSaw Capture Spike-0.0.1.app.zip" --keychain-profile login --wait
+xcrun stapler staple "$APP" && xcrun stapler validate "$APP"
+spctl -a -vv -t exec "$APP"                  # expect: source=Notarized Developer ID
+```
+
 `briefcase build` and `briefcase run` always sign ad-hoc; use them only for
 non-TCC smoke runs.
 
@@ -43,7 +51,7 @@ non-TCC smoke runs.
 | (b) `build`/`run` use the identity | No: always ad-hoc; use `package -i` |
 | (c) library validation, one Team ID | Yes: 110 Mach-O files, all Developer ID, runtime flag, no relaxing entitlements |
 | (d) LaunchAgent keeps the bundle responsible | Yes: ppid 1, own label, grants held |
-| (e) notarisation + stapling | pending |
+| (e) notarisation + stapling | Yes: Accepted with no issues, stapled, `spctl` says Notarized Developer ID |
 
 ## Gotchas found
 

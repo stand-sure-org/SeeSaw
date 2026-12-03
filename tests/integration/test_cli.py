@@ -13,7 +13,7 @@ def test_provision_twice(server: Server, monkeypatch, capsys):
     monkeypatch.setenv(GATE.auth_env, server.passwords[GATE.name])
     assert main(["provision", "--url", server.url]) == 0
     first = capsys.readouterr().out.splitlines()
-    assert len(first) == 5
+    assert len(first) == 6
     assert all(line.startswith("created") for line in first)
     assert main(["provision", "--url", server.url]) == 0
     assert all(line.startswith("unchanged") for line in capsys.readouterr().out.splitlines())

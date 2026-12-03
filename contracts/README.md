@@ -22,10 +22,13 @@ account allows that user to subscribe only below its own inbox, so the default `
 fails with a permissions violation. What the user may do (DESIGN 9.2, proven by
 `tests/integration/test_permissions.py`):
 
-- a **durable pull consumer** on stream `SEESAW_MEMOS` (create by name, info, fetch, ack;
-  push subscriptions to `seesaw.memo.>` are not allowed),
+- **bind** to the durable pull consumer `ypka` on stream `SEESAW_MEMOS`, then fetch and ack
+  (`js.pull_subscribe_bind(durable="ypka", stream="SEESAW_MEMOS")`); `seesaw provision`
+  creates it, and the user may not create, change or delete consumers,
 - KV **get** on bucket `ax_contexts`,
-- Object Store **get** on bucket `SEESAW_CROPS`.
+- read crops with **direct gets** (`seesaw.nats.objstore.read_crop(js, crop_ref)`, or the
+  same three steps in your own code); nats-py's `ObjectStore.get` is refused because it
+  creates a consumer.
 
 Nothing else: no access to `SEESAW_RAW`, no writes anywhere.
 

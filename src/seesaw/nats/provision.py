@@ -179,4 +179,5 @@ async def provision(js: JetStreamContext, topology: Topology = TOPOLOGY) -> list
         )
     )
     changes.append(await _ensure_consumer(js, t.gate))
+    changes.append(await _ensure_consumer(js, t.ypka))
     return changes

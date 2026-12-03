@@ -23,6 +23,7 @@ import pytest
 from nats.aio.client import Client
 
 from seesaw.nats.accounts import USERS, User, render_account
+from seesaw.nats.objstore import read_crop
 
 NATS_SERVER = shutil.which("nats-server")
 
@@ -122,8 +123,8 @@ async def connect(server: Server, user: User) -> Conn:
 
 MEMO_ID = "01KBQ8Z5V2W9N3J6T4R7Y1M0XA"
 CROP_NAME = f"{MEMO_ID}.jpg"
-CROP_BYTES = 8 * 1024 * 1024
-"""Large enough that the server asks for flow control while the consumer reads it."""
+CROP_BYTES = 1024 * 1024 + 7
+"""Above the crop cap and not a multiple of the 128 KiB chunk size."""
 
 
 async def seed(server: Server) -> None:
@@ -147,20 +148,18 @@ class FlowError(AssertionError):
 
 
 async def consumer_flow(server: Server, user: User) -> None:
-    """ypka: durable pull consumer on the memo stream, ack, KV get, Object Store get."""
+    """ypka: bind to its durable on the memo stream, fetch + ack, KV get, crop read."""
     conn = await connect(server, user)
     try:
         js = conn.nc.jetstream(timeout=1.5)
-        sub = await js.pull_subscribe("seesaw.memo.v1.>", durable="ypka", stream="SEESAW_MEMOS")
+        sub = await js.pull_subscribe_bind(durable="ypka", stream="SEESAW_MEMOS")
         msgs = await sub.fetch(1, timeout=1.5)
         assert MEMO_ID.encode() in msgs[0].data
         await msgs[0].ack_sync(timeout=1.5)
         kv = await js.key_value("ax_contexts")
         assert (await kv.get(MEMO_ID)).value == b'{"payload":1}'
-        obs = await js.object_store("SEESAW_CROPS")
-        got = await asyncio.wait_for(obs.get(CROP_NAME), 5)
-        assert got.data is not None
-        assert len(got.data) == CROP_BYTES + 2
+        got = await asyncio.wait_for(read_crop(js, f"obj://SEESAW_CROPS/{CROP_NAME}"), 5)
+        assert got == b"\xff\xd8" + bytes(CROP_BYTES)
         await conn.nc.flush(timeout=1)
         await asyncio.sleep(0.05)  # a core-publish denial arrives as an async -ERR
     except Exception as e:

@@ -30,6 +30,7 @@ async def test_creates_everything_then_is_idempotent(server: Server):
         ("kv", "KV_ax_contexts", "created"),
         ("object_store", "OBJ_SEESAW_CROPS", "created"),
         ("consumer", "seesaw-gate", "created"),
+        ("consumer", "ypka", "created"),
     ]
     second = await provision(js)
     assert {c.action for c in second} == {"unchanged"}

@@ -65,6 +65,8 @@ class Topology:
     payloads: KvSpec
     crops: ObjectStoreSpec
     gate: ConsumerSpec
+    ypka: ConsumerSpec
+    """Pre-created here so the consumer user never needs consumer-create rights (DESIGN 9.2)."""
 
     @property
     def total_max_bytes(self) -> int:
@@ -92,6 +94,13 @@ TOPOLOGY = Topology(
     gate=ConsumerSpec(
         stream="SEESAW_RAW",
         durable="seesaw-gate",
+        ack_wait_s=30.0,
+        max_deliver=5,
+        max_ack_pending=64,
+    ),
+    ypka=ConsumerSpec(
+        stream="SEESAW_MEMOS",
+        durable="ypka",
         ack_wait_s=30.0,
         max_deliver=5,
         max_ack_pending=64,

@@ -6,6 +6,9 @@ rendered fragment, so the permission sets here are the ones the tests prove (PLA
 Each restricted user has its own inbox prefix and may subscribe only below it. With the shared
 default ``_INBOX.>``, any user in the account could subscribe there and receive replies meant for
 others: raw events fetched by the gate, KV values, crop chunks.
+
+Only seesaw-gate creates consumers. A create request chooses the deliver subject, and a push
+consumer delivering onto a stream's subject injects into that stream (see ``seesaw.nats.objstore``).
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ _MEMOS = TOPOLOGY.memos.name
 _KV = TOPOLOGY.payloads.stream
 _OBJ = TOPOLOGY.crops.stream
 _OBJ_BUCKET = TOPOLOGY.crops.bucket
+_YPKA = TOPOLOGY.ypka.durable
 
 CAPTURE = User(
     name="seesaw-capture",
@@ -69,20 +73,15 @@ CONSUMER = User(
     auth_env="SEESAW_NATS_CONSUMER_PASSWORD",
     permissions=Permissions(
         publish=(
-            # memos: a durable pull consumer on SEESAW_MEMOS (create/update, info, fetch, ack)
-            f"$JS.API.CONSUMER.CREATE.{_MEMOS}.>",
-            f"$JS.API.CONSUMER.INFO.{_MEMOS}.>",
-            f"$JS.API.CONSUMER.MSG.NEXT.{_MEMOS}.>",
-            f"$JS.ACK.{_MEMOS}.>",
+            # memos: bind to the durable pull consumer that `seesaw provision` creates
+            f"$JS.API.CONSUMER.MSG.NEXT.{_MEMOS}.{_YPKA}",
+            f"$JS.ACK.{_MEMOS}.{_YPKA}.>",
             # payloads: KV get only (the bucket is provisioned with direct get)
             f"$JS.API.STREAM.INFO.{_KV}",
             f"$JS.API.DIRECT.GET.{_KV}.>",
-            # crops: Object Store get = meta via msg get, chunks via an unnamed ordered push
-            # consumer; large objects stall without the flow-control replies
-            f"$JS.API.STREAM.INFO.{_OBJ}",
-            f"$JS.API.STREAM.MSG.GET.{_OBJ}",
-            f"$JS.API.CONSUMER.CREATE.{_OBJ}",
-            f"$JS.FC.{_OBJ}.>",
+            # crops: direct gets only (seesaw.nats.objstore.read_crop), no consumer
+            f"$JS.API.DIRECT.GET.{_OBJ}",
+            f"$JS.API.DIRECT.GET.{_OBJ}.>",
         ),
         subscribe=("_INBOX_seesaw_consumer.>",),
     ),

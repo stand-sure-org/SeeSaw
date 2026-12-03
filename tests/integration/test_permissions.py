@@ -92,9 +92,18 @@ async def _violated(conn: Conn, subject: str) -> bool:
 
 
 SEQ1 = json.dumps({"seq": 1}).encode()
-CONSUMER_CFG = json.dumps(
-    {"stream_name": "SEESAW_RAW", "config": {"name": "probe", "ack_policy": "explicit"}}
-).encode()
+
+
+def _create(stream: str, name: str | None = None, deliver: str | None = None) -> bytes:
+    config: dict[str, str] = {"ack_policy": "explicit"}
+    if name:
+        config["name"] = name
+    if deliver:
+        config["deliver_subject"] = deliver
+    return json.dumps({"stream_name": stream, "config": config}).encode()
+
+
+CONSUMER_CFG = _create("SEESAW_RAW", "probe")
 
 # (user, subject, payload): each must be refused for that user and answered for seesaw-gate
 DENIED_REQUESTS = [
@@ -103,6 +112,13 @@ DENIED_REQUESTS = [
     (CONSUMER, "$JS.API.STREAM.MSG.GET.SEESAW_RAW", SEQ1),
     (CONSUMER, "$JS.API.DIRECT.GET.SEESAW_RAW", SEQ1),
     (CONSUMER, "$JS.API.CONSUMER.DELETE.SEESAW_RAW.seesaw-gate", b""),
+    # ... cannot create or delete any consumer (a create chooses a deliver subject)
+    (CONSUMER, "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS.probe", _create("SEESAW_MEMOS", "probe")),
+    (CONSUMER, "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS", _create("SEESAW_MEMOS")),
+    (CONSUMER, "$JS.API.CONSUMER.DURABLE.CREATE.SEESAW_MEMOS.probe", _create("SEESAW_MEMOS")),
+    (CONSUMER, "$JS.API.CONSUMER.CREATE.OBJ_SEESAW_CROPS", _create("OBJ_SEESAW_CROPS")),
+    (CONSUMER, "$JS.API.CONSUMER.CREATE.KV_ax_contexts", _create("KV_ax_contexts")),
+    (CONSUMER, "$JS.API.CONSUMER.DELETE.SEESAW_MEMOS.ypka", b""),
     # ... cannot forge memos, write payloads, or delete crops
     (CONSUMER, "seesaw.memo.v1.focus.forged", b"{}"),
     (CONSUMER, f"$KV.ax_contexts.{MEMO_ID}", b"{}"),
@@ -126,12 +142,13 @@ DENIED_REQUESTS = [
 async def test_request_denied(server: Server, user: User, subject: str, payload: bytes):
     await seed(server)
     gate = await connect(server, GATE)
-    if subject.endswith("DELETE.SEESAW_RAW.seesaw-gate"):
+    if ".CONSUMER.DELETE." in subject:
         # control on a throw-away consumer, so the real one stays for the denied attempt
+        stream, durable = subject.split(".")[-2:]
         await gate.nc.jetstream().add_consumer(
-            "SEESAW_RAW", api.ConsumerConfig(name="control", ack_policy=api.AckPolicy.EXPLICIT)
+            stream, api.ConsumerConfig(name="control", ack_policy=api.AckPolicy.EXPLICIT)
         )
-        control = subject.replace("seesaw-gate", "control")
+        control = subject.replace(durable, "control")
     else:
         control = subject
     assert await _request_reaches_server(gate, control, payload), "control: gate gets a reply"
@@ -211,31 +228,41 @@ async def test_consumer_cannot_overhear_gate_fetching_raw(server: Server):
         await c.nc.close()
 
 
-async def test_consumer_push_deliveries_cannot_inject_into_streams(server: Server):
-    """Creating consumers implies choosing a deliver subject; it must not reach raw or memos."""
+async def test_consumer_cannot_inject_through_a_push_consumer(server: Server):
+    """With interest on the target subjects, a push consumer would copy into the stream.
+
+    The gate (allowed to create consumers) shows the effect; seesaw-consumer is refused.
+    """
     await seed(server)
-    conn = await connect(server, CONSUMER)
-    js = conn.nc.jetstream(timeout=2)
-    with pytest.raises(Exception, match="cycle"):
-        await js.add_consumer(
-            "SEESAW_MEMOS",
-            api.ConsumerConfig(
-                name="loop", deliver_subject="seesaw.memo.v1.loop.x", ack_policy="none"
-            ),
-        )
-    # unnamed on crops (the ordered-consumer form it is allowed), named on memos
-    for stream, name, deliver in (
-        ("OBJ_SEESAW_CROPS", None, "seesaw.memo.v1.inject.x"),
-        ("OBJ_SEESAW_CROPS", None, "seesaw.raw.v1.inject"),
-        ("SEESAW_MEMOS", "inject", "seesaw.raw.v1.inject"),
-    ):
-        await js.add_consumer(
-            stream, api.ConsumerConfig(name=name, deliver_subject=deliver, ack_policy="none")
-        )
-    await asyncio.sleep(1.5)
-    await conn.nc.close()
     gate = await connect(server, GATE)
+    for subject in ("seesaw.raw.v1.inject", "seesaw.memo.v1.inject.x"):
+        await gate.nc.subscribe(subject)  # someone listening, e.g. `nats sub 'seesaw.>'`
     gjs = gate.nc.jetstream()
-    assert (await gjs.stream_info("SEESAW_MEMOS")).state.messages == 1
-    assert (await gjs.stream_info("SEESAW_RAW")).state.messages == 0
+
+    async def counts() -> tuple[int, int]:
+        raw = (await gjs.stream_info("SEESAW_RAW")).state.messages
+        return raw, (await gjs.stream_info("SEESAW_MEMOS")).state.messages
+
+    before = await counts()
+    spy = await connect(server, CONSUMER)
+    attempts = [
+        ("OBJ_SEESAW_CROPS", None, "seesaw.raw.v1.inject"),
+        ("OBJ_SEESAW_CROPS", None, "seesaw.memo.v1.inject.x"),
+        ("SEESAW_MEMOS", "inject", "seesaw.raw.v1.inject"),
+    ]
+    for stream, name, deliver in attempts:
+        subject = f"$JS.API.CONSUMER.CREATE.{stream}" + (f".{name}" if name else "")
+        assert not await _request_reaches_server(spy, subject, _create(stream, name, deliver))
+        assert await _violated(spy, subject)
+    await spy.nc.close()
+    await asyncio.sleep(0.5)
+    assert await counts() == before
+
+    # control: the same push consumer created by the gate does inject into SEESAW_RAW
+    await gjs.add_consumer(
+        "OBJ_SEESAW_CROPS",
+        api.ConsumerConfig(deliver_subject="seesaw.raw.v1.inject", ack_policy="none"),
+    )
+    await asyncio.sleep(0.5)
+    assert (await counts())[0] > before[0]
     await gate.nc.close()

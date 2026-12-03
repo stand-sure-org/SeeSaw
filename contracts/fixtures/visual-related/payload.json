@@ -1,7 +1,7 @@
 {
   "schema": "seesaw.payload/1",
-  "id": "01M8XKNADGG0WE2QG832BZJNWM",
-  "ts_ms": 1796290030000,
+  "id": "01M8XKNBCRXA2C5KYQ62J1K5RX",
+  "ts_ms": 1796290031000,
   "event_type": "visual",
   "source": {
     "app": "Google Chrome",
@@ -9,13 +9,13 @@
     "adapter": "browser@1.0.0"
   },
   "window": {
-    "title": "Coroutines and Tasks - Python documentation",
+    "title": "Team whiteboard - Canvas",
     "document": null,
-    "url": "https://docs.python.org/3/library/asyncio-task.html"
+    "url": "https://whiteboard.example.com/board/42"
   },
   "content": null,
   "crop": {
-    "ref": "obj://SEESAW_CROPS/01M8XKNADGG0WE2QG832BZJNWM.jpg",
+    "ref": "obj://SEESAW_CROPS/01M8XKNBCRXA2C5KYQ62J1K5RX.jpg",
     "mime": "image/jpeg",
     "width": 1440,
     "height": 900,
@@ -42,8 +42,8 @@
   "lineage": {
     "raw_stream": "SEESAW_RAW",
     "raw_seq": 1208,
-    "raw_id": "01M8XKNADGG0WE2QG832BZJNWM",
-    "related_id": "01M8XKMD40R45VVG034GY7T26B"
+    "raw_id": "01M8XKNBCRXA2C5KYQ62J1K5RX",
+    "related_id": "01M8XKNADGG0WE2QG832BZJNWM"
   },
-  "expires_at_ms": 1796376430000
+  "expires_at_ms": 1796376431000
 }

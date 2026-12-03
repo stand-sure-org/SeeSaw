@@ -184,6 +184,22 @@ def test_related_id_names_a_published_memo_in_the_pack(scenario):
     assert target != _triple(scenario)["memo"]["id"]
 
 
+@pytest.mark.parametrize("scenario", SCENARIOS)
+def test_visual_links_to_degraded_text_event_in_same_window(scenario):
+    # DESIGN 8 pairs a crop with the text event of the same window; AC4.1 (a) allows a
+    # crop only when that window's AX health is degraded or empty.
+    crop = _triple(scenario)
+    target = crop["memo"].get("related_id")
+    if target is None:
+        return
+    (linked,) = [_triple(s) for s in SCENARIOS if _triple(s)["memo"]["id"] == target]
+    assert linked["raw-event"]["event_type"] != "visual"
+    assert linked["raw-event"]["app"]["bundle_id"] == crop["raw-event"]["app"]["bundle_id"]
+    assert linked["raw-event"]["window"]["title"] == crop["raw-event"]["window"]["title"]
+    assert linked["raw-event"]["ax"]["health"] in {"degraded", "empty"}
+    assert crop["raw-event"]["related_id"] == linked["raw-event"]["id"]
+
+
 # --- producer strictness: schema and model reject the same things -------------------
 
 

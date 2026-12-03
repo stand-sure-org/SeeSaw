@@ -1,7 +1,7 @@
 {
   "schema": "seesaw.payload/1",
-  "id": "01M8XKMJ08Z1HH6D85V2GGMJPE",
-  "ts_ms": 1796290005000,
+  "id": "01M8XKMJZG20VPSTFN12AFJ7FY",
+  "ts_ms": 1796290006000,
   "event_type": "visual",
   "source": {
     "app": "Ghostty",
@@ -15,7 +15,7 @@
   },
   "content": null,
   "crop": {
-    "ref": "obj://SEESAW_CROPS/01M8XKMJ08Z1HH6D85V2GGMJPE.jpg",
+    "ref": "obj://SEESAW_CROPS/01M8XKMJZG20VPSTFN12AFJ7FY.jpg",
     "mime": "image/jpeg",
     "width": 1600,
     "height": 900,
@@ -42,8 +42,8 @@
   "lineage": {
     "raw_stream": "SEESAW_RAW",
     "raw_seq": 1203,
-    "raw_id": "01M8XKMJ08Z1HH6D85V2GGMJPE",
-    "related_id": "01M8XKME38QXR24AMWYEXAC5TX"
+    "raw_id": "01M8XKMJZG20VPSTFN12AFJ7FY",
+    "related_id": "01M8XKMJ08Z1HH6D85V2GGMJPE"
   },
-  "expires_at_ms": 1796376405000
+  "expires_at_ms": 1796376406000
 }

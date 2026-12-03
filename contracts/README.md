@@ -19,8 +19,8 @@ payload, the crop, the memo and the `Nats-Msg-Id`.
 1. Validate against `memo.v1.schema.json` (or don't; it is open, see below).
 2. Skip, and log, a memo whose `schema` is not `seesaw.memo/1` or whose `event_type` you
    don't know. That is never an error.
-3. Treat unknown `classification` values as `other` (likewise `text_source` and AX
-   `health` in payloads).
+3. Treat unknown `classification` values as `other` (likewise `content.text_source` in
+   payloads).
 4. Fetch the full context with a KV get on `payload_ref` (`<bucket>/<key>`). **Not found is
    normal**: payloads expire after 24 h (`expires_at_ms`).
 5. `related_id`, when non-null (visual memos only), names another published memo/payload;
@@ -49,8 +49,10 @@ payload, the crop, the memo and the `Nats-Msg-Id`.
 | `truncated` | Terminal tail clipped to the last lines (`truncated: true`, `error_output`) |
 | `redacted` | Selected terminal text with a secret replaced by `[REDACTED:github-pat]` |
 | `aggregate` | IDE edits collapsed into one memo (`aggregate_count: 3`) |
-| `crop` | Degraded-AX terminal: crop-only `visual` event related to `truncated` |
-| `visual-related` | Crop-only `visual` event related to `typical` |
+| `degraded-text` | Title-only `focus` event from a terminal whose AX exposes no text (`degraded`) |
+| `crop` | Crop-only `visual` event for the same window, related to `degraded-text` |
+| `empty-text` | Title-only `focus` event from a canvas web page (AX `empty`) |
+| `visual-related` | Crop-only `visual` event for the same page, related to `empty-text` |
 | `visual-unrelated` | Crop-only `visual` event with `related_id: null` |
 
 `fixtures/forward-compat/` holds memos a v1 consumer must tolerate: one with an unknown

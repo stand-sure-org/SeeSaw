@@ -256,6 +256,11 @@ INVALID = [
     ("raw-event", "typical", "adapter.id", "browser\n"),
     ("raw-event", "typical", "adapter.version", "1.0.0\n"),
     ("raw-event", "typical", "capture.version", "0.1.0\n"),
+    # Length bounds on the variable-length patterned strings.
+    ("raw-event", "typical", "adapter.id", "a" * 65),
+    ("raw-event", "typical", "adapter.version", "1" * 65),
+    ("raw-event", "typical", "capture.version", "1" * 65),
+    ("payload", "typical", "source.adapter", "a" * 64 + "@" + "1" * 64),
 ]
 
 

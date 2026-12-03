@@ -25,7 +25,7 @@ Scrubber = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 Title = Annotated[str, StringConstraints(max_length=1024)]
 Url = Annotated[str, StringConstraints(max_length=2048)]
 Text = Annotated[str, StringConstraints(max_length=16384)]
-Version = Annotated[str, StringConstraints(pattern=r"^[0-9A-Za-z.+-]+$")]
+Version = Annotated[str, StringConstraints(pattern=r"^[0-9A-Za-z.+-]+$", max_length=64)]
 CropRef = Annotated[
     str, StringConstraints(pattern=r"^obj://SEESAW_CROPS/[0-7][0-9A-HJKMNP-TV-Z]{25}\.jpg$")
 ]
@@ -76,7 +76,7 @@ class RawWindow(_Strict):
 
 
 class Adapter(_Strict):
-    id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]+$")]
+    id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]+$", max_length=64)]
     version: Version
 
 
@@ -136,7 +136,9 @@ class RawEvent(_Strict):
 class Source(_Strict):
     app: Name
     bundle_id: Name
-    adapter: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]+@[0-9A-Za-z.+-]+$")]
+    adapter: Annotated[
+        str, StringConstraints(pattern=r"^[a-z0-9_-]+@[0-9A-Za-z.+-]+$", max_length=128)
+    ]
 
 
 class PayloadWindow(_Strict):

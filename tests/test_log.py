@@ -190,3 +190,13 @@ def test_nfr_s4_bounded_scalars_round_trip_through_json(value):
     (record,) = records
     doc = json.loads(log.JsonFormatter().format(record))
     assert doc["v"] == value
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_nfr_s4_non_finite_float_rejected(registry, caplog, value):
+    # json.dumps would write bare NaN/Infinity tokens: not valid JSON for log consumers.
+    ev = registry.define(6005, "ratio_s4", logging.INFO, "ratio {ratio}")
+    logger = _capture(caplog)
+    with pytest.raises(TypeError, match="ratio"):
+        ev(logger, ratio=value)
+    assert caplog.records == []

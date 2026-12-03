@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import string
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -36,6 +37,8 @@ def _check_value(event: str, key: str, value: Any) -> None:
         raise TypeError(f"{event}: field {key} must be a scalar, got {type(value).__name__}")
     if isinstance(value, str) and len(value) > MAX_FIELD_STR:
         raise TypeError(f"{event}: field {key} longer than {MAX_FIELD_STR} chars")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise TypeError(f"{event}: field {key} must be a finite float")
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,4 +118,4 @@ class JsonFormatter(logging.Formatter):
         if record.exc_info:
             doc["exc"] = self.formatException(record.exc_info)
         # No default=str: a non-JSON value must fail loudly, not be stringified.
-        return json.dumps(doc, separators=(",", ":"))
+        return json.dumps(doc, separators=(",", ":"), allow_nan=False)

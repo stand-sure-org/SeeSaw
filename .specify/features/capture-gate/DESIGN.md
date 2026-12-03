@@ -1,8 +1,8 @@
 # Design: SeeSaw capture + gate (v1)
 
-**Version:** 1.6 (S1 spike results)
+**Version:** 1.7 (C1 contracts)
 **Date:** 2026-12-03
-**Changes:** v1.6: section 10.1 records spike S1 results (a)-(e): Developer ID grants survive rebuilds and LaunchAgent launch; Briefcase `build`/`run` are ad-hoc, so the signed dev loop is `package -i`; library validation passes with no relaxing entitlements; AX note on reading the focused app via `NSWorkspace` rather than the system-wide element. v1.5: aggregation is a fixed 5 s window from the bucket's first event; gate resolves `related_id` to a published memo id or null (issue #6) via a bounded disposition map with a pending state (V parked until its bucket flushes, max 6 s); `related_id` added to memo and payload `lineage`; memo built from the stored payload on redelivery. v1.4: signing identity is Developer ID via `SEESAW_SIGN_IDENTITY` (R4); S1 verifies deep-signing under one Team ID plus notarisation, with `disable-library-validation` only as a fallback. v1.3 (+re-review): `visual` crop events exempt from low-info drop/dedupe/aggregation and linked via `related_id`; counter names unified (`secure_input`, `scrub_error`). Stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
+**Changes:** v1.7: section 7 records how C1 realised the contracts: strict producer schemas in `src/seesaw/contracts/schemas/` are the source of truth, the open consumer schemas in `contracts/` are derived from them, ULID pattern pinned (the `01JEXAMPLE...` ids below are illustrative only; `L` is not Crockford base32). v1.6: section 10.1 records spike S1 results (a)-(e): Developer ID grants survive rebuilds and LaunchAgent launch; Briefcase `build`/`run` are ad-hoc, so the signed dev loop is `package -i`; library validation passes with no relaxing entitlements; AX note on reading the focused app via `NSWorkspace` rather than the system-wide element. v1.5: aggregation is a fixed 5 s window from the bucket's first event; gate resolves `related_id` to a published memo id or null (issue #6) via a bounded disposition map with a pending state (V parked until its bucket flushes, max 6 s); `related_id` added to memo and payload `lineage`; memo built from the stored payload on redelivery. v1.4: signing identity is Developer ID via `SEESAW_SIGN_IDENTITY` (R4); S1 verifies deep-signing under one Team ID plus notarisation, with `disable-library-validation` only as a fallback. v1.3 (+re-review): `visual` crop events exempt from low-info drop/dedupe/aggregation and linked via `related_id`; counter names unified (`secure_input`, `scrub_error`). Stream-scoped consumer permissions (no SEESAW_RAW access); AXObserver registration moved to the worker with a timeout; privacy checks before and after extraction; memo duplicate_window >= raw max_age; open consumer schemas; non-blocking crops as follow-up `visual` events; crops default off; scrubber fails closed; bounded deque; bundle id confirmed. v1.2: Live NATS migration done (summary in §9.5; full report kept private): secrets in global fnox config, binding unchanged, http bind syntax, consumer survival results. v1.1: §15 resolutions R1-R5, Arc dropped, iTerm2 verified, signing `fnox-signing-cert`.
 
 Implements `SPEC.md` under decisions D1-D8 (`DECISION.md`). Research was done on 2026-12-02 on the owner's machine
 (Apple M5 Max, macOS 27.2.1 with the 26.x SDK headers, Python 3.13, nats-server 2.15.3). Empirical results below were
@@ -39,10 +39,11 @@ the capture pipeline defines `AxReader`, `AppAdapter`, `RawPublisher`, `CropStor
 `PayloadStore`, `MemoPublisher`, `DecisionModel`. Adapters to PyObjC/NATS implement them at the edge.
 
 ```
-contracts/                    JSON Schemas + golden fixtures (versioned; reusable by ypka)
+contracts/                    open consumer JSON Schemas + golden fixtures + README (the ypka pack)
   raw-event.v1.schema.json  payload.v1.schema.json  memo.v1.schema.json  fixtures/
 src/seesaw/
-  contracts/   typed models generated/validated against the schemas
+  contracts/   strict producer schemas (schemas/*.producer.json, source of truth), Pydantic
+               models, the consumer-schema deriver, reference consumer policy
   privacy/     scrubber (gitleaks rules + RE2), denylist, secure-input policy, url sanitiser
   capture/     service.py (pipeline), debounce.py, adapters/{base,generic,terminal,browser}.py,
                ax/{reader_pyobjc,observer,secure}.py, crop/{sck,encode}.py
@@ -183,8 +184,11 @@ Order, short-circuiting; each stage is independently unit-tested with a "nothing
 
 ## 7. Contracts (versioned)
 
-Authoritative artifacts: JSON Schemas in `contracts/` (draft 2020-12), golden fixtures, Pydantic models validated
-against them in CI. Identifiers: `seesaw.raw/1`, `seesaw.payload/1`, `seesaw.memo/1`. All timestamps integer
+Authoritative artifacts: JSON Schemas (draft 2020-12), golden fixtures, Pydantic models validated
+against them in CI. The strict producer schemas in `src/seesaw/contracts/schemas/` are the source of truth;
+the open consumer schemas in `contracts/` are generated from them (`uv run python -m seesaw.contracts contracts`)
+and a test fails on drift. ULID pattern: `^[0-7][0-9A-HJKMNP-TV-Z]{25}$` (the example ids below are
+illustrative and not valid ULIDs; the fixtures use real ones). Identifiers: `seesaw.raw/1`, `seesaw.payload/1`, `seesaw.memo/1`. All timestamps integer
 Unix **milliseconds** UTC (`ts_ms`). IDs are ULIDs (26 chars, time-sortable); the same ULID keys raw event,
 KV payload, crop, memo, `Nats-Msg-Id`.
 

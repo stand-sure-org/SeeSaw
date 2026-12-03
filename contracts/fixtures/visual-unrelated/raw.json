@@ -1,0 +1,41 @@
+{
+  "schema": "seesaw.raw/1",
+  "id": "01M8XKNM601MN0AV0TB2MCAZ8N",
+  "ts_ms": 1796290040000,
+  "event_type": "visual",
+  "app": {
+    "bundle_id": "com.apple.Preview",
+    "name": "Preview",
+    "pid": 6021
+  },
+  "window": {
+    "title": "diagram.png",
+    "document": null,
+    "url": null,
+    "private": false
+  },
+  "adapter": {
+    "id": "generic",
+    "version": "1.0.0"
+  },
+  "text": null,
+  "ax": {
+    "health": "degraded",
+    "reasons": [
+      "no_text_role"
+    ],
+    "elapsed_ms": 40,
+    "nodes_visited": 12
+  },
+  "crop_ref": "obj://SEESAW_CROPS/01M8XKNM601MN0AV0TB2MCAZ8N.jpg",
+  "related_id": null,
+  "privacy": {
+    "secure_input": false,
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "capture": {
+    "version": "0.1.0",
+    "debounced_from": 1
+  }
+}

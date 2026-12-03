@@ -1,0 +1,21 @@
+{
+  "schema": "seesaw.memo/1",
+  "id": "01M8XKN0N05PKEZEATJZF9Z7JQ",
+  "ts_ms": 1796290020333,
+  "event_type": "content",
+  "app": "Rider",
+  "bundle_id": "com.jetbrains.rider",
+  "classification": "code",
+  "confidence": 0.85,
+  "preview": "def decide(self, state, questions): if state.text is None and not state.title_changed:",
+  "aggregate_count": 3,
+  "has_crop": false,
+  "related_id": null,
+  "payload_ref": "ax_contexts/01M8XKN0N05PKEZEATJZF9Z7JQ",
+  "payload_bytes": 1049,
+  "expires_at_ms": 1796376420000,
+  "gate": {
+    "method": "heuristic-v1",
+    "decision": "publish"
+  }
+}

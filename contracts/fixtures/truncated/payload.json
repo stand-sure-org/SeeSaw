@@ -1,0 +1,50 @@
+{
+  "schema": "seesaw.payload/1",
+  "id": "01M8XKME38QXR24AMWYEXAC5TX",
+  "ts_ms": 1796290001000,
+  "event_type": "content",
+  "source": {
+    "app": "Ghostty",
+    "bundle_id": "com.mitchellh.ghostty",
+    "adapter": "terminal@1.0.0"
+  },
+  "window": {
+    "title": "npm test",
+    "document": null,
+    "url": null
+  },
+  "content": {
+    "text": "FAIL src/auth.test.ts\n  login > rejects an expired token\n    Expected status 401\n    Received status 500\n  at Object.<anonymous> (src/auth.test.ts:42:17)\nTests: 1 failed, 37 passed, 38 total",
+    "text_source": "terminal_tail",
+    "truncated": true,
+    "word_count": 24
+  },
+  "crop": null,
+  "classification": {
+    "label": "error_output",
+    "confidence": 0.94,
+    "method": "heuristic-v1",
+    "scores": {
+      "error_output": 0.94,
+      "code": 0.02,
+      "prose": 0.02,
+      "other": 0.02
+    }
+  },
+  "gate": {
+    "decision": "publish",
+    "aggregate_count": 1,
+    "decision_ms": 2
+  },
+  "privacy": {
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "lineage": {
+    "raw_stream": "SEESAW_RAW",
+    "raw_seq": 1202,
+    "raw_id": "01M8XKME38QXR24AMWYEXAC5TX",
+    "related_id": null
+  },
+  "expires_at_ms": 1796376401000
+}

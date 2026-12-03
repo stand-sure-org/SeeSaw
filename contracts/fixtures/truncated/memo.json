@@ -1,0 +1,21 @@
+{
+  "schema": "seesaw.memo/1",
+  "id": "01M8XKME38QXR24AMWYEXAC5TX",
+  "ts_ms": 1796290001333,
+  "event_type": "content",
+  "app": "Ghostty",
+  "bundle_id": "com.mitchellh.ghostty",
+  "classification": "error_output",
+  "confidence": 0.94,
+  "preview": "FAIL src/auth.test.ts login > rejects an expired token Expected status 401 Received status 500",
+  "aggregate_count": 1,
+  "has_crop": false,
+  "related_id": null,
+  "payload_ref": "ax_contexts/01M8XKME38QXR24AMWYEXAC5TX",
+  "payload_bytes": 971,
+  "expires_at_ms": 1796376401000,
+  "gate": {
+    "method": "heuristic-v1",
+    "decision": "publish"
+  }
+}

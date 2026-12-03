@@ -1,0 +1,25 @@
+{
+  "schema": "seesaw.memo/1",
+  "id": "01M8XKNXYG7GVRTGCWF0WG61G0",
+  "ts_ms": 1796290050000,
+  "event_type": "content",
+  "app": "Google Chrome",
+  "bundle_id": "com.google.Chrome",
+  "classification": "future_label",
+  "confidence": 0.9,
+  "preview": "A coroutine is scheduled as a task with asyncio.create_task(). Keep a reference to every task you create",
+  "aggregate_count": 1,
+  "has_crop": false,
+  "related_id": null,
+  "payload_ref": "ax_contexts/01M8XKNXYG7GVRTGCWF0WG61G0",
+  "payload_bytes": 1056,
+  "expires_at_ms": 1796376450000,
+  "gate": {
+    "method": "heuristic-v1",
+    "decision": "publish"
+  },
+  "attention": {
+    "score": 0.2,
+    "method": "future-model"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "schema": "seesaw.raw/1",
+  "id": "01M8XKME38QXR24AMWYEXAC5TX",
+  "ts_ms": 1796290001000,
+  "event_type": "content",
+  "app": {
+    "bundle_id": "com.mitchellh.ghostty",
+    "name": "Ghostty",
+    "pid": 4242
+  },
+  "window": {
+    "title": "npm test",
+    "document": null,
+    "url": null,
+    "private": false
+  },
+  "adapter": {
+    "id": "terminal",
+    "version": "1.0.0"
+  },
+  "text": {
+    "value": "FAIL src/auth.test.ts\n  login > rejects an expired token\n    Expected status 401\n    Received status 500\n  at Object.<anonymous> (src/auth.test.ts:42:17)\nTests: 1 failed, 37 passed, 38 total",
+    "source": "terminal_tail",
+    "truncated": true,
+    "chars": 1830
+  },
+  "ax": {
+    "health": "ok",
+    "reasons": [],
+    "elapsed_ms": 61,
+    "nodes_visited": 14
+  },
+  "crop_ref": null,
+  "privacy": {
+    "secure_input": false,
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "capture": {
+    "version": "0.1.0",
+    "debounced_from": 3
+  }
+}

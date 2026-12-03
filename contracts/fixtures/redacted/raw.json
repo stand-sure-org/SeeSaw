@@ -1,0 +1,48 @@
+{
+  "schema": "seesaw.raw/1",
+  "id": "01M8XKMNX875AG52NDQ1122D6K",
+  "ts_ms": 1796290009000,
+  "event_type": "selection",
+  "app": {
+    "bundle_id": "com.googlecode.iterm2",
+    "name": "iTerm2",
+    "pid": 3310
+  },
+  "window": {
+    "title": "zsh",
+    "document": null,
+    "url": null,
+    "private": false
+  },
+  "adapter": {
+    "id": "terminal",
+    "version": "1.0.0"
+  },
+  "text": {
+    "value": "export GITHUB_TOKEN=[REDACTED:github-pat]\ngh pr list --state open --limit 20",
+    "source": "selected_text",
+    "truncated": false,
+    "chars": 76
+  },
+  "ax": {
+    "health": "ok",
+    "reasons": [],
+    "elapsed_ms": 40,
+    "nodes_visited": 12
+  },
+  "crop_ref": null,
+  "privacy": {
+    "secure_input": false,
+    "redactions": [
+      {
+        "rule": "github-pat",
+        "count": 1
+      }
+    ],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "capture": {
+    "version": "0.1.0",
+    "debounced_from": 1
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "seesaw.raw/1",
+  "id": "01M8XKMJ08Z1HH6D85V2GGMJPE",
+  "ts_ms": 1796290005000,
+  "event_type": "focus",
+  "app": {
+    "bundle_id": "com.mitchellh.ghostty",
+    "name": "Ghostty",
+    "pid": 4242
+  },
+  "window": {
+    "title": "vim notes.md",
+    "document": null,
+    "url": null,
+    "private": false
+  },
+  "adapter": {
+    "id": "terminal",
+    "version": "1.0.0"
+  },
+  "text": null,
+  "ax": {
+    "health": "degraded",
+    "reasons": [
+      "no_text_role"
+    ],
+    "elapsed_ms": 30,
+    "nodes_visited": 5
+  },
+  "crop_ref": null,
+  "privacy": {
+    "secure_input": false,
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-1"
+  },
+  "capture": {
+    "version": "0.1.0",
+    "debounced_from": 1
+  }
+}

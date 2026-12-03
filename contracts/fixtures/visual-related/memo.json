@@ -1,0 +1,21 @@
+{
+  "schema": "seesaw.memo/1",
+  "id": "01M8XKNBCRXA2C5KYQ62J1K5RX",
+  "ts_ms": 1796290031333,
+  "event_type": "visual",
+  "app": "Google Chrome",
+  "bundle_id": "com.google.Chrome",
+  "classification": "visual_only",
+  "confidence": 0.95,
+  "preview": null,
+  "aggregate_count": 1,
+  "has_crop": true,
+  "related_id": "01M8XKNADGG0WE2QG832BZJNWM",
+  "payload_ref": "ax_contexts/01M8XKNBCRXA2C5KYQ62J1K5RX",
+  "payload_bytes": 872,
+  "expires_at_ms": 1796376431000,
+  "gate": {
+    "method": "heuristic-v1",
+    "decision": "publish"
+  }
+}

@@ -320,7 +320,9 @@ async def _reply_inject(server: Server, user: User, sender: User) -> tuple[int, 
         return raw, (await gjs.stream_info("SEESAW_MEMOS")).state.messages
 
     before = await counts()
-    replies = [*STREAM_SUBJECTS, *(_concrete(s) for s in user.permissions.publish)]
+    # each import under both names: as SEESAW exports it, and as the importing account sees it
+    imported = (f(s) for s in user.permissions.publish for f in (str, local_subject))
+    replies = list(dict.fromkeys([*STREAM_SUBJECTS, *map(_concrete, imported)]))
     conn = await connect(server, sender)
     for subject in user.permissions.publish:
         if not subject.startswith("$JS.API."):

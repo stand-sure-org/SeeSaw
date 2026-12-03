@@ -44,9 +44,9 @@ async def _provision(url: str) -> int:
 
 
 def _account_config() -> int:
-    from seesaw.nats.accounts import USERS, render_account
+    from seesaw.nats.accounts import USERS, render_accounts
 
-    print(render_account({u.name: f"<bcrypt hash of {u.auth_env}>" for u in USERS}))
+    print(render_accounts({u.name: f"<bcrypt hash of {u.auth_env}>" for u in USERS}))
     return 0
 
 

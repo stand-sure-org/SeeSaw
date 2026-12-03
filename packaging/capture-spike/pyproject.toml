@@ -1,0 +1,40 @@
+# PLAN S1 spike: packaging + TCC identity for seesaw-capture. Throwaway app; the
+# findings land in DESIGN section 10, and the real bundle config replaces this.
+[tool.briefcase]
+project_name = "SeeSaw"
+bundle = "com.standsure.seesaw"
+version = "0.0.1"
+url = "https://github.com/stand-sure-org/SeeSaw"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+author = "SeeSaw contributors"
+author_email = "noreply@github.com"
+
+[tool.briefcase.app.capture-spike]
+formal_name = "SeeSaw Capture Spike"
+# Bundle id = <bundle>.<app_name> = com.standsure.seesaw.capture-spike, separate from
+# the real com.standsure.seesaw.capture so spike grants can be revoked cleanly.
+description = "S1 spike: checks that TCC grants follow the signed bundle"
+sources = ["src/capture_spike"]
+requires = [
+    "pyobjc-core~=13.1",
+    "pyobjc-framework-ApplicationServices~=13.1",
+    "pyobjc-framework-Cocoa~=13.1",
+    "pyobjc-framework-Quartz~=13.1",
+]
+
+[tool.briefcase.app.capture-spike.macOS]
+universal_build = false
+requires = ["std-nslog~=2.0.0"]
+
+[tool.briefcase.app.capture-spike.macOS.info]
+LSUIElement = true
+NSScreenCaptureUsageDescription = "SeeSaw captures small window crops only when Accessibility text is unavailable."
+NSAccessibilityUsageDescription = "SeeSaw reads the focused window's title and text through Accessibility."
+
+# Briefcase turns both of these on by default. S1 (c) checks that a Developer
+# ID-signed bundle runs without them; disable-library-validation is only a
+# documented fallback.
+[tool.briefcase.app.capture-spike.macOS.entitlement]
+"com.apple.security.cs.allow-unsigned-executable-memory" = false
+"com.apple.security.cs.disable-library-validation" = false

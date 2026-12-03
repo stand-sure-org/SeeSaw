@@ -17,3 +17,4 @@ __pycache__/
 # Briefcase build output
 build/
 dist/
+logs/

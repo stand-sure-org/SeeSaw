@@ -18,6 +18,9 @@ from hashlib import sha256
 from nats.js import JetStreamContext, api
 from nats.js.errors import NotFoundError
 
+MAX_OBJECT_BYTES = 16 * 1024 * 1024
+"""Largest object a reader buffers: crops are ~200 KB JPEGs (DESIGN §6-7), the bucket 512 MiB."""
+
 CROP_REF = re.compile(r"^obj://(?P<bucket>[A-Za-z0-9_-]+)/(?P<name>[^/]+)$")
 
 
@@ -25,8 +28,14 @@ class ObjectReadError(RuntimeError):
     """The object exists but its chunks do not match its meta (size or digest)."""
 
 
-async def read_object(js: JetStreamContext, bucket: str, name: str) -> bytes | None:
-    """The object's bytes, or None when it does not exist (crops expire after 24 h)."""
+async def read_object(
+    js: JetStreamContext, bucket: str, name: str, *, max_bytes: int = MAX_OBJECT_BYTES
+) -> bytes | None:
+    """The object's bytes, or None when it does not exist (crops expire after 24 h).
+
+    Raises ObjectReadError when the object is larger than ``max_bytes`` (checked before any
+    chunk is read, and again while reading in case the meta understates the size).
+    """
     stream = f"OBJ_{bucket}"
     meta_subj = f"$O.{bucket}.M.{base64.urlsafe_b64encode(name.encode()).decode()}"
     try:
@@ -36,6 +45,8 @@ async def read_object(js: JetStreamContext, bucket: str, name: str) -> bytes | N
     info = api.ObjectInfo.from_response(json.loads(meta.data or b"{}"))
     if info.deleted:
         return None
+    if (info.size or 0) > max_bytes:
+        raise ObjectReadError(f"{bucket}/{name}: {info.size} bytes is over the {max_bytes} limit")
     chunk_subj = f"$O.{bucket}.C.{info.nuid}"
     digest = sha256()
     out = bytearray()
@@ -46,6 +57,8 @@ async def read_object(js: JetStreamContext, bucket: str, name: str) -> bytes | N
         except NotFoundError:
             return None  # expired while reading
         data = msg.data or b""
+        if len(out) + len(data) > max(info.size or 0, 0):
+            raise ObjectReadError(f"{bucket}/{name}: chunks exceed the declared size")
         digest.update(data)
         out += data
         seq = (msg.seq or seq) + 1

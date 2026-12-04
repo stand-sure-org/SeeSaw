@@ -72,6 +72,8 @@ async def test_repairs_drift_and_keeps_messages(server: Server):
     await js.update_stream(raw.evolve(max_age=60.0, duplicate_window=30.0))
     kvc = (await js.stream_info("KV_ax_contexts")).config
     await js.update_stream(kvc.evolve(max_bytes=8 * MiB))
+    obj = (await js.stream_info("OBJ_SEESAW_CROPS")).config
+    await js.update_stream(obj.evolve(allow_direct=False))
     await js.add_consumer(
         "SEESAW_RAW",
         api.ConsumerConfig(
@@ -88,6 +90,8 @@ async def test_repairs_drift_and_keeps_messages(server: Server):
     assert changes["SEESAW_RAW"].action == "updated"
     assert set(changes["SEESAW_RAW"].fields) == {"max_age", "duplicate_window"}
     assert changes["KV_ax_contexts"].fields == ("max_bytes",)
+    assert changes["OBJ_SEESAW_CROPS"].fields == ("allow_direct",)  # crop reads need it
+    assert (await js.stream_info("OBJ_SEESAW_CROPS")).config.allow_direct
     assert changes["seesaw-gate"].fields == ("ack_wait",)
     assert changes["SEESAW_MEMOS"].action == "unchanged"
     assert {c.action for c in await provision(js)} == {"unchanged"}

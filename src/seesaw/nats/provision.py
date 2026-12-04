@@ -70,6 +70,7 @@ def _obj_fields(spec: ObjectStoreSpec) -> dict[str, Any]:
         "storage": api.StorageType.FILE,
         "max_age": spec.ttl_s,
         "max_bytes": spec.max_bytes,
+        "allow_direct": True,  # seesaw.nats.objstore reads crops with direct gets only
         "num_replicas": 1,
     }
 

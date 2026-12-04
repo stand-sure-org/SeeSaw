@@ -7,7 +7,7 @@
   "bundle_id": "com.jetbrains.rider",
   "classification": "code",
   "confidence": 0.85,
-  "preview": "def decide(self, state, questions): if state.text is None and not state.title_changed:",
+  "preview": "def decide(self, state, questions): if state.text is None and not state.title_changed: return {\"disposition\": {\"choice\": \"drop\", \"confidence\": 0.9}} return",
   "aggregate_count": 3,
   "has_crop": false,
   "related_id": null,

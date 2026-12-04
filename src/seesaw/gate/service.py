@@ -1,0 +1,286 @@
+"""The gate core: raw event -> validate -> re-scrub -> decide -> payload -> memo -> ack.
+
+Ordering invariant, per event id: the payload is stored before its memo is published, and
+the raw delivery is acked only after the memo is published. A redelivered event whose
+payload is already stored is never decided again; its memo is rebuilt from the stored bytes
+(DESIGN 8). Held events (aggregation, parked ``visual`` events) stay unacked until the
+model releases them, so a gate crash loses nothing: the server redelivers.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from pydantic import ValidationError
+
+from seesaw.contracts.models import RawEvent, Redaction
+from seesaw.gate.build import build_payload, memo_from_payload
+from seesaw.gate.ports import (
+    Clock,
+    CropInspector,
+    DecisionModel,
+    Delivery,
+    Drop,
+    Hold,
+    MemoPublisher,
+    PayloadStore,
+    Publish,
+    Release,
+    Scrubber,
+)
+from seesaw.log import EVENTS
+from seesaw.nats.topology import TOPOLOGY
+
+MAX_DELIVER = TOPOLOGY.gate.max_deliver
+NAK_DELAY_S = 2.0
+TEXT_LIMIT = 16384  # RawEvent/Payload text max_length
+
+log = logging.getLogger(__name__)
+
+POISON = EVENTS.define(
+    2001, "gate_poison", logging.WARNING, "raw message seq {raw_seq} is not a valid raw event"
+)
+DROPPED = EVENTS.define(2002, "gate_dropped", logging.INFO, "raw event {raw_id} dropped: {reason}")
+PUBLISHED = EVENTS.define(
+    2003,
+    "gate_published",
+    logging.INFO,
+    "memo {memo_id} published (aggregate {aggregate_count}, republished {republished})",
+)
+RETRY = EVENTS.define(
+    2004,
+    "gate_retry",
+    logging.WARNING,
+    "raw event {raw_id} failed ({error}); delivery {delivered}, retrying",
+)
+GAVE_UP = EVENTS.define(
+    2005,
+    "gate_gave_up",
+    logging.ERROR,
+    "raw event {raw_id} failed ({error}) on delivery {delivered}; terminated",
+)
+RELEASE_MISSING = EVENTS.define(
+    2006, "gate_release_missing", logging.WARNING, "release for {raw_id}, which is not held"
+)
+
+
+class _CropMissing(Exception):
+    """A ``visual`` event's crop no longer exists."""
+
+
+@dataclass(slots=True)
+class _Held:
+    event: RawEvent
+    redactions: list[Redaction]
+    delivery: Delivery
+    decision_ms: int
+
+
+class GateService:
+    def __init__(
+        self,
+        *,
+        model: DecisionModel,
+        store: PayloadStore,
+        publisher: MemoPublisher,
+        scrubber: Scrubber,
+        crops: CropInspector,
+        clock: Clock,
+    ) -> None:
+        self._model = model
+        self._store = store
+        self._publisher = publisher
+        self._scrubber = scrubber
+        self._crops = crops
+        self._clock = clock
+        self._held: dict[str, _Held] = {}
+        self.counters: Counter[str] = Counter()
+
+    @property
+    def held(self) -> int:
+        return len(self._held)
+
+    async def handle(self, delivery: Delivery) -> None:
+        """Process one raw delivery. Never raises; every path settles or holds the delivery."""
+        try:
+            event = RawEvent.model_validate_json(delivery.data)
+        except ValidationError:
+            self.counters["poison"] += 1
+            POISON(log, raw_seq=delivery.stream_seq)
+            await delivery.term()
+            return
+
+        held = self._held.get(event.id)
+        if held is not None:  # redelivered while held (ack_wait passed): keep the newest handle
+            held.delivery = delivery
+            return
+
+        if event.window.private:
+            await self._drop(event.id, delivery, "private_window")
+            return
+
+        try:
+            stored = await self._store.get(event.id)
+            if stored is not None:
+                await self._publish_memo(stored, republished=True)
+                await delivery.ack()
+                return
+
+            try:
+                event, redactions = self._rescrub(event)
+            except Exception:  # fail closed: any scrubber error drops the event
+                await self._drop(event.id, delivery, "scrub_failure", counter="scrub_failure")
+                return
+
+            started = self._clock.monotonic_ms()
+            decision = self._model.decide(event, self._clock.now_ms())
+            decision_ms = round(self._clock.monotonic_ms() - started)
+
+            if isinstance(decision, Drop):
+                await self._drop(event.id, delivery, decision.reason)
+            elif isinstance(decision, Hold):
+                self._held[event.id] = _Held(event, redactions, delivery, decision_ms)
+                self.counters["held"] += 1
+            else:
+                await self._store_and_publish(
+                    event,
+                    redactions,
+                    raw_seq=delivery.stream_seq,
+                    decision=decision,
+                    aggregate_count=1,
+                    decision_ms=decision_ms,
+                )
+                await delivery.ack()
+        except _CropMissing:
+            await self._drop(event.id, delivery, "crop_missing")
+        except Exception as exc:
+            await self._retry(event.id, delivery, exc)
+
+    async def tick(self) -> None:
+        """Settle what the model releases (flushed buckets, resolved parked events)."""
+        for release in self._model.tick(self._clock.now_ms()):
+            await self._release(release)
+
+    async def _release(self, release: Release) -> None:
+        winner = self._held.get(release.winner_id)
+        if winner is None:
+            self.counters["release_missing"] += 1
+            RELEASE_MISSING(log, raw_id=release.winner_id)
+            return
+        settled = [self._held.pop(i) for i in release.held_ids if i in self._held]
+        if release.winner_id not in release.held_ids:
+            settled.append(self._held.pop(release.winner_id))
+        try:
+            await self._store_and_publish(
+                winner.event,
+                winner.redactions,
+                raw_seq=winner.delivery.stream_seq,
+                decision=Publish(release.classification, release.related_id),
+                aggregate_count=release.aggregate_count,
+                decision_ms=winner.decision_ms,
+            )
+        except _CropMissing:
+            for h in settled:
+                await self._drop(h.event.id, h.delivery, "crop_missing")
+            return
+        except Exception as exc:
+            for h in settled:
+                await self._retry(h.event.id, h.delivery, exc)
+            return
+        for h in settled:
+            await h.delivery.ack()
+
+    async def _store_and_publish(
+        self,
+        event: RawEvent,
+        redactions: list[Redaction],
+        *,
+        raw_seq: int,
+        decision: Publish,
+        aggregate_count: int,
+        decision_ms: int,
+    ) -> None:
+        crop = None
+        if event.crop_ref is not None:
+            crop = await self._crops.describe(event.crop_ref)
+            if crop is None:
+                raise _CropMissing
+        payload = build_payload(
+            event,
+            raw_seq=raw_seq,
+            classification=decision.classification,
+            aggregate_count=aggregate_count,
+            related_id=decision.related_id,
+            crop=crop,
+            decision_ms=decision_ms,
+            scrubber=self._scrubber.version,
+            redactions=redactions,
+        )
+        if not await self._store.create(event.id, payload):
+            payload = await self._store.get(event.id) or payload  # the stored payload wins
+        await self._publish_memo(payload, republished=False)
+
+    async def _publish_memo(self, payload: bytes, *, republished: bool) -> None:
+        memo = memo_from_payload(payload, self._clock.now_ms())
+        await self._publisher.publish(memo.subject, memo.data, memo.msg_id)
+        self.counters["republished" if republished else "published"] += 1
+        PUBLISHED(
+            log,
+            memo_id=memo.msg_id,
+            aggregate_count=int(json.loads(memo.data)["aggregate_count"]),
+            republished=republished,
+        )
+
+    def _rescrub(self, event: RawEvent) -> tuple[RawEvent, list[Redaction]]:
+        counts: Counter[str] = Counter()
+
+        def scrub(value: str | None) -> str | None:
+            if value is None:
+                return None
+            clean, found = self._scrubber.scrub(value)
+            counts.update(found)
+            return clean
+
+        doc = event.model_dump(mode="json", by_alias=True)
+        window = doc["window"]
+        for key in ("title", "document", "url"):
+            window[key] = scrub(window[key])
+        if doc["text"] is not None:
+            text = scrub(doc["text"]["value"]) or ""
+            if len(text) > TEXT_LIMIT:  # redaction markers can lengthen text
+                text, doc["text"]["truncated"] = text[:TEXT_LIMIT], True
+            doc["text"]["value"] = text
+        return RawEvent.model_validate(doc), _merge(event.privacy.redactions, counts)
+
+    async def _drop(
+        self, raw_id: str, delivery: Delivery, reason: str, *, counter: str | None = None
+    ) -> None:
+        self.counters[counter or f"drop_{reason}"] += 1
+        DROPPED(log, raw_id=raw_id, reason=reason)
+        await delivery.ack()
+
+    async def _retry(self, raw_id: str, delivery: Delivery, exc: Exception) -> None:
+        error = type(exc).__name__  # the type only: messages can quote captured text
+        if delivery.num_delivered >= MAX_DELIVER:
+            self.counters["drop_max_deliver"] += 1
+            GAVE_UP(log, raw_id=raw_id, error=error, delivered=delivery.num_delivered)
+            await delivery.term()
+        else:
+            self.counters["retry"] += 1
+            RETRY(log, raw_id=raw_id, error=error, delivered=delivery.num_delivered)
+            await delivery.nak(NAK_DELAY_S)
+
+
+def _merge(first: list[Redaction], more: Mapping[str, int]) -> list[Redaction]:
+    """Capture's redactions plus the gate's, summed per rule, in first-seen order."""
+    totals: dict[str, int] = {}
+    for r in first:
+        totals[r.rule] = totals.get(r.rule, 0) + r.count
+    for rule, count in more.items():
+        if count:
+            totals[rule] = totals.get(rule, 0) + count
+    return [Redaction(rule=rule, count=count) for rule, count in totals.items()]

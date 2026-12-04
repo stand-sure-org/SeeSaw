@@ -25,7 +25,11 @@ CROP_REF = re.compile(r"^obj://(?P<bucket>[A-Za-z0-9_-]+)/(?P<name>[^/]+)$")
 
 
 class ObjectReadError(RuntimeError):
-    """The object exists but its chunks do not match its meta (size or digest)."""
+    """The object exists but cannot be returned.
+
+    Either it is over the reader's ``max_bytes`` limit (a size policy, not corruption), or its
+    meta is malformed, or its chunks do not match the meta's size or digest.
+    """
 
 
 async def read_object(

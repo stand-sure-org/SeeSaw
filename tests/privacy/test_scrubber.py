@@ -1,0 +1,261 @@
+"""GitleaksScrubber: vendored rules, SeeSaw rules, fail-closed paths, idempotency, no leaks."""
+
+from __future__ import annotations
+
+import random
+import time
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+from planted import PLANTERS, github_pat, secret_part, seeded
+
+from seesaw.privacy.rules import SCRUBBER_VERSION, RulesError, load_rules, shannon_entropy
+from seesaw.privacy.scrubber import GitleaksScrubber, ScrubBudgetExceeded
+from seesaw.privacy.url import sanitize_url
+
+SCRUBBER = GitleaksScrubber()
+
+
+def rng(seed: int = 7) -> random.Random:
+    return seeded(seed)
+
+
+# --- loading -------------------------------------------------------------------------------
+
+
+def test_all_vendored_regex_rules_compile() -> None:
+    rules = load_rules()
+    assert len(rules.rules) == 221  # 222 rules, pkcs12-file is path-only
+    assert rules.version == SCRUBBER_VERSION == "gitleaks-8.30.1+seesaw-1"
+    assert SCRUBBER.version == SCRUBBER_VERSION
+
+
+def test_scrubber_version_matches_the_contract_fixtures() -> None:
+    import json
+    from pathlib import Path
+
+    raw = Path(__file__).resolve().parents[2] / "contracts" / "fixtures" / "typical" / "raw.json"
+    assert json.loads(raw.read_text())["privacy"]["scrubber"] == SCRUBBER.version
+
+
+@pytest.mark.parametrize(
+    "toml",
+    [
+        "this is not toml [[[",
+        '[[rules]]\nid = "x"\nregex = "(unclosed"\n',
+        '[[rules]]\nid = "x"\nregex = "(?<=lookbehind)a"\n',  # RE2 rejects
+        'title = "no rules"\n',
+        '[[rules]]\nid = "x"\nregex = "a"\n[[rules.allowlists]]\ndescription = "empty"\n',
+    ],
+)
+def test_corrupt_rule_set_fails_to_load(toml: str) -> None:
+    with pytest.raises(RulesError):
+        load_rules(toml)
+
+
+def test_entropy_matches_gitleaks() -> None:
+    assert shannon_entropy("") == 0
+    assert shannon_entropy("aaaa") == 0
+    assert shannon_entropy("abcd") == 2.0
+    assert shannon_entropy("0123456789abcdef") == 4.0
+
+
+# --- redaction -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(PLANTERS))
+def test_each_planted_kind_is_redacted(name: str) -> None:
+    planted = PLANTERS[name](rng())
+    text, counts = SCRUBBER.scrub(f"before {planted} after")
+    assert secret_part(name, planted) not in text
+    assert "[REDACTED:" in text
+    assert sum(counts.values()) >= 1
+    assert text.startswith("before ")
+    assert text.endswith(" after")
+
+
+def test_marker_names_the_rule_and_counts_it() -> None:
+    token = github_pat(rng())
+    text, counts = SCRUBBER.scrub(f"export GH={token}\nexport GH2={github_pat(rng(8))}")
+    assert text.count("[REDACTED:github-pat]") == 2
+    assert counts == {"github-pat": 2}
+
+
+def test_path_only_rule_allowlist_does_not_allow_everything() -> None:
+    # github-pat's allowlist has only `paths`; with no path it must not match vacuously.
+    text, _ = SCRUBBER.scrub(github_pat(rng()))
+    assert text == "[REDACTED:github-pat]"
+
+
+def test_gitleaks_rule_redacts_the_whole_match_not_a_group_fragment() -> None:
+    url = PLANTERS["teams-webhook"](rng())
+    text, counts = SCRUBBER.scrub(f"posting to {url} now")
+    assert text == "posting to [REDACTED:microsoft-teams-webhook] now"
+    assert counts == {"microsoft-teams-webhook": 1}
+
+
+def test_spans_are_character_offsets_with_non_ascii_prefix() -> None:
+    token = github_pat(rng())
+    text, _ = SCRUBBER.scrub(f"é… ü {token} ✓")
+    assert text == "é… ü [REDACTED:github-pat] ✓"
+
+
+def test_truncated_private_key_block_is_redacted_to_the_end() -> None:
+    block = PLANTERS["private-key"](rng())
+    cut = block[: len(block) // 2]  # terminal tail lost the END line
+    text, counts = SCRUBBER.scrub("$ cat id_rsa\n" + cut)
+    assert cut.split("\n")[1] not in text
+    assert sum(counts.values()) >= 1
+
+
+def test_url_userinfo_is_removed_not_marked() -> None:
+    text, counts = SCRUBBER.scrub("clone https://bob:" + "hunter2x@git.example.com/repo.git")
+    assert text == "clone https://git.example.com/repo.git"
+    assert counts == {"url-userinfo": 1}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "commit 3f2a1b9c0d1122334455667788990011aabbccdd",  # hex SHA: entropy <= 4.0
+        "id 01M8XK00000000000000000001 and 01JEZ3Q7K2M5N8P1R4S6T9V0WX",  # ULIDs: no lowercase
+        "uuid 123e4567-e89b-12d3-a456-426614174000",
+        "/Users/me/src/seesaw/gate/model.py",
+        "password=$DB_PASSWORD and token: ${TOKEN}",  # gitleaks global allowlist
+        "the secret is out, the token went missing",
+        "https://example.com/blog/how-we-built-the-gate-in-2026-part-3",
+        "sha256 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+    ],
+)
+def test_common_non_secrets_are_kept(value: str) -> None:
+    assert SCRUBBER.scrub(value) == (value, {})
+
+
+def test_gitleaks_allow_marker_is_not_honoured() -> None:
+    token = github_pat(rng())
+    text, _ = SCRUBBER.scrub(f"{token} # gitleaks:allow")
+    assert token not in text
+
+
+# --- fail closed -----------------------------------------------------------------------------
+
+
+def test_lone_surrogate_raises() -> None:
+    with pytest.raises(UnicodeEncodeError):
+        SCRUBBER.scrub("value \udc80 here")
+
+
+def test_budget_overrun_raises() -> None:
+    slow = GitleaksScrubber(budget_ms=0.0)
+    with pytest.raises(ScrubBudgetExceeded):
+        slow.scrub("token secret password key " * 50)
+
+
+# --- idempotency and no-leak properties --------------------------------------------------------
+
+FILLER = st.text(
+    alphabet=st.sampled_from(list("abcdefghij klmnop qrstuvwxyz ABC 0123 .,:;-_/\n")),
+    max_size=200,
+)
+
+
+@settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    before=FILLER,
+    after=FILLER,
+    kind=st.sampled_from(sorted(PLANTERS)),
+    seed=st.integers(0, 10_000),
+)
+def test_planted_secret_never_survives(before: str, after: str, kind: str, seed: int) -> None:
+    planted = PLANTERS[kind](seeded(seed))
+    text, counts = SCRUBBER.scrub(f"{before}\n{planted}\n{after}")
+    assert secret_part(kind, planted) not in text
+    assert counts
+
+
+@settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    before=FILLER,
+    after=FILLER,
+    kind=st.sampled_from(sorted(PLANTERS)),
+    seed=st.integers(0, 10_000),
+)
+def test_rescrub_is_idempotent(before: str, after: str, kind: str, seed: int) -> None:
+    once, _ = SCRUBBER.scrub(f"{before} {PLANTERS[kind](seeded(seed))} {after}")
+    assert SCRUBBER.scrub(once) == (once, {})
+
+
+@settings(max_examples=100, deadline=None)
+@given(st.text(max_size=300).filter(lambda s: not any(0xD800 <= ord(c) <= 0xDFFF for c in s)))
+def test_arbitrary_text_scrubs_and_rescrubs_stably(value: str) -> None:
+    once, _ = SCRUBBER.scrub(value)
+    assert SCRUBBER.scrub(once) == (once, {})
+
+
+# --- performance -----------------------------------------------------------------------------
+
+
+def _p95(values: list[float]) -> float:
+    return sorted(values)[int(len(values) * 0.95) - 1]
+
+
+def test_scrub_8_kib_within_25_ms() -> None:
+    r = rng(3)
+    prose = " ".join(
+        "".join(r.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(6)) for _ in range(1300)
+    )
+    keyword_heavy = ("api key token secret password auth bearer " * 200)[:8192]
+    samples = [prose[:8192], keyword_heavy, (prose[:4000] + github_pat(r) + prose[:4000])[:8192]]
+    timings = []
+    for _ in range(10):
+        for s in samples:
+            started = time.perf_counter()
+            SCRUBBER.scrub(s)
+            timings.append((time.perf_counter() - started) * 1000)
+    assert _p95(timings) <= 25.0, f"p95 {_p95(timings):.1f} ms"
+
+
+# --- url sanitiser ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://example.com/a?q=secret&page=2#frag", "https://example.com/a?q=&page="),
+        ("https://bob:pw@example.com/a", "https://example.com/a"),
+        ("https://example.com/a#token=abc", "https://example.com/a"),
+        ("https://example.com/a?", "https://example.com/a"),
+        ("http://[::1", "http://[::1"),
+        ("not a url at all", "not a url at all"),
+    ],
+)
+def test_sanitize_url(url: str, expected: str) -> None:
+    assert sanitize_url(url) == expected
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["token={}", "password: {}", 'api_key = "{}"', "Authorization: Bearer {}", "SECRET={}"],
+)
+def test_rescrub_of_assignments_does_not_nest_markers(template: str) -> None:
+    once, counts = SCRUBBER.scrub(template.format(github_pat(rng())))
+    assert counts
+    assert SCRUBBER.scrub(once) == (once, {})
+
+
+@settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    first=st.sampled_from(sorted(PLANTERS)),
+    second=st.sampled_from(sorted(PLANTERS)),
+    # No empty separator: two keys glued into one token defeat gitleaks too (no rule boundary,
+    # entropy of the pair under the threshold); that limit is documented in DESIGN 5.1.
+    sep=st.sampled_from(["=", ":", "/", "-", ".", ",", " "]),
+    seed=st.integers(0, 10_000),
+)
+def test_adjacent_secrets_never_survive(first: str, second: str, sep: str, seed: int) -> None:
+    a = PLANTERS[first](seeded(seed))
+    b = PLANTERS[second](seeded(seed + 1))
+    text, _ = SCRUBBER.scrub(f"x {a}{sep}{b} y")
+    for kind, planted in ((first, a), (second, b)):
+        assert secret_part(kind, planted) not in text

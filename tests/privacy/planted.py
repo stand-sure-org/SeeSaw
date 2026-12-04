@@ -1,0 +1,134 @@
+"""Secret-shaped test values, built at runtime from fragments.
+
+Nothing here is a literal token: the repo is public and scanned (pre-commit gitleaks, CI
+secrets job, GitHub push protection), so every value is assembled from pieces and random
+characters with a fixed seed. Never paste a real or generated token into a test file.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import random
+import string
+from collections.abc import Callable
+
+ALNUM = string.ascii_letters + string.digits
+
+
+def _rand(rng: random.Random, alphabet: str, n: int) -> str:
+    return "".join(rng.choice(alphabet) for _ in range(n))
+
+
+def _mixed(rng: random.Random, n: int) -> str:
+    """Random alphanumerics with at least one upper, lower and digit."""
+    while True:
+        s = _rand(rng, ALNUM, n)
+        if (
+            any(c.isupper() for c in s)
+            and any(c.islower() for c in s)
+            and any(c.isdigit() for c in s)
+        ):
+            return s
+
+
+def github_pat(rng: random.Random) -> str:
+    return "gh" + "p_" + _mixed(rng, 36)
+
+
+def aws_access_key(rng: random.Random) -> str:
+    return "AK" + "IA" + _rand(rng, string.ascii_uppercase + "234567", 16)
+
+
+def stripe_key(rng: random.Random) -> str:
+    return "sk" + "_li" + "ve_" + _mixed(rng, 24)
+
+
+def slack_bot_token(rng: random.Random) -> str:
+    d = string.digits
+    return "xo" + "xb-" + _rand(rng, d, 12) + "-" + _rand(rng, d, 13) + "-" + _mixed(rng, 24)
+
+
+def gitlab_pat(rng: random.Random) -> str:
+    return "gl" + "pat-" + _mixed(rng, 20)
+
+
+def anthropic_key(rng: random.Random) -> str:
+    return "sk-" + "ant-" + "api03-" + _rand(rng, ALNUM + "_-", 93) + "AA"
+
+
+def jwt(rng: random.Random) -> str:
+    def b64(doc: dict[str, object]) -> str:
+        return base64.urlsafe_b64encode(json.dumps(doc).encode()).decode().rstrip("=")
+
+    head = b64({"alg": "HS256", "typ": "JWT"})
+    body = b64(
+        {"sub": _rand(rng, string.digits, 10), "name": _rand(rng, string.ascii_lowercase, 8)}
+    )
+    return f"{head}.{body}.{_rand(rng, ALNUM + '_-', 43)}"
+
+
+def private_key_block(rng: random.Random) -> str:
+    dash = "-" * 5
+    body = "\n".join(_rand(rng, ALNUM + "+/", 64) for _ in range(6))
+    kind = "RSA " + "PRIVATE KEY"
+    return f"{dash}BEGIN {kind}{dash}\n{body}\n{dash}END {kind}{dash}"
+
+
+def bearer_header(rng: random.Random) -> str:
+    return "Authorization: Bearer " + _mixed(rng, 40)
+
+
+def password_assignment(rng: random.Random) -> str:
+    return "pass" + "word=" + _mixed(rng, 14)
+
+
+def high_entropy(rng: random.Random) -> str:
+    return _mixed(rng, 32)
+
+
+def teams_webhook(rng: random.Random) -> str:
+    """Capture groups here repeat UUID parts, so gitleaks' "secret" is a 5-char fragment."""
+    low = string.ascii_lowercase + string.digits
+
+    def uuid() -> str:
+        return "-".join(_rand(rng, low, n) for n in (8, 4, 4, 4, 12))
+
+    host = _rand(rng, low, 8) + ".web" + "hook.office.com"
+    return (
+        f"https://{host}/web"
+        + f"hookb2/{uuid()}@{uuid()}/Incoming"
+        + (f"Webhook/{_rand(rng, low, 32)}/{uuid()}")
+    )
+
+
+Planter = Callable[[random.Random], str]
+
+PLANTERS: dict[str, Planter] = {
+    "github-pat": github_pat,
+    "aws-access-key": aws_access_key,
+    "stripe": stripe_key,
+    "slack-bot": slack_bot_token,
+    "gitlab-pat": gitlab_pat,
+    "anthropic": anthropic_key,
+    "jwt": jwt,
+    "private-key": private_key_block,
+    "bearer": bearer_header,
+    "password": password_assignment,
+    "high-entropy": high_entropy,
+    "teams-webhook": teams_webhook,
+}
+
+
+def secret_part(name: str, planted: str) -> str:
+    """The part of a planted value that must never survive (not the header or key name)."""
+    if name == "bearer":
+        return planted.rsplit(" ", 1)[1]
+    if name == "password":
+        return planted.split("=", 1)[1]
+    return planted
+
+
+def seeded(seed: int) -> random.Random:
+    """Deterministic test randomness (fixture data, not cryptography)."""
+    return random.Random(seed)  # noqa: S311

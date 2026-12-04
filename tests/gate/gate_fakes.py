@@ -174,3 +174,77 @@ def classification(label: str = "web_page", confidence: float = 0.9) -> Classifi
     return Classification(
         label=label, confidence=confidence, method="heuristic-v1", scores={label: confidence}
     )
+
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def ulid(n: int) -> str:
+    """A valid, sortable ULID for test event ``n`` (same 6-char time prefix as the fixtures)."""
+    tail = ""
+    for _ in range(20):
+        n, r = divmod(n, 32)
+        tail = _CROCKFORD[r] + tail
+    return "01M8XK" + tail
+
+
+def raw_event(
+    n: int,
+    *,
+    ts_ms: int = 1796290000000,
+    event_type: str = "content",
+    bundle_id: str = "com.mitchellh.ghostty",
+    app: str = "Ghostty",
+    pid: int = 4242,
+    adapter: str = "terminal",
+    title: str | None = "zsh",
+    document: str | None = None,
+    url: str | None = None,
+    text: str | None = "lorem ipsum dolor sit amet",
+    text_source: str = "terminal_tail",
+    related_id: str | None = None,
+    crop_ref: str | None = None,
+) -> dict[str, Any]:
+    """A valid ``seesaw.raw/1`` document; ``visual`` events default to a crop and no text."""
+    eid = ulid(n)
+    if event_type == "visual" and crop_ref is None:
+        crop_ref = f"obj://SEESAW_CROPS/{eid}.jpg"
+    doc: dict[str, Any] = {
+        "schema": "seesaw.raw/1",
+        "id": eid,
+        "ts_ms": ts_ms,
+        "event_type": event_type,
+        "app": {"bundle_id": bundle_id, "name": app, "pid": pid},
+        "window": {"title": title, "document": document, "url": url, "private": False},
+        "adapter": {"id": adapter, "version": "1.0.0"},
+        "text": None
+        if text is None
+        else {"value": text, "source": text_source, "truncated": False, "chars": len(text)},
+        "ax": {"health": "ok", "reasons": [], "elapsed_ms": 5, "nodes_visited": 3},
+        "crop_ref": crop_ref,
+        "related_id": related_id,
+        "privacy": {
+            "secure_input": False,
+            "redactions": [],
+            "scrubber": "gitleaks-8.30.1+seesaw-1",
+        },
+        "capture": {"version": "0.1.0", "debounced_from": 1},
+    }
+    return doc
+
+
+def event(n: int, **kw: Any) -> RawEvent:
+    return RawEvent.model_validate(raw_event(n, **kw))
+
+
+def assert_ordered(journal: Journal) -> None:
+    """For every id: payload stored before its memo, memo before its ack."""
+    seen: dict[str, list[str]] = {}
+    for op, key in journal.entries:
+        seen.setdefault(key, []).append(op)
+    for key, ops in seen.items():
+        if "memo" in ops:
+            assert "kv" in ops, (key, ops)
+            assert ops.index("kv") < ops.index("memo"), (key, ops)
+            if "ack" in ops:
+                assert ops.index("memo") < ops.index("ack"), (key, ops)

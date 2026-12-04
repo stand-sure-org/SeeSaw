@@ -7,7 +7,7 @@
   "bundle_id": "com.mitchellh.ghostty",
   "classification": "error_output",
   "confidence": 0.94,
-  "preview": "FAIL src/auth.test.ts login > rejects an expired token Expected status 401 Received status 500",
+  "preview": "FAIL src/auth.test.ts login > rejects an expired token Expected status 401 Received status 500 at Object.<anonymous> (src/auth.test.ts:42:17) Tests: 1 failed,",
   "aggregate_count": 1,
   "has_crop": false,
   "related_id": null,

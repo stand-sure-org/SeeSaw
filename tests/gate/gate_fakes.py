@@ -1,0 +1,176 @@
+"""In-memory stand-ins for the gate's ports.
+
+Every fake writes to one shared ``Journal`` so tests can assert the order of side effects
+across ports (payload stored -> memo published -> raw acked), per event id.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from seesaw.contracts.models import Classification, Crop, Memo, Payload, RawEvent
+from seesaw.gate.ports import Decision, Release
+
+FIXTURES = Path(__file__).resolve().parents[2] / "contracts" / "fixtures"
+
+
+def fixture(scenario: str, name: str) -> dict[str, Any]:
+    return json.loads((FIXTURES / scenario / f"{name}.json").read_text())
+
+
+@dataclass
+class Journal:
+    entries: list[tuple[str, str]] = field(default_factory=list)
+
+    def add(self, op: str, key: str) -> None:
+        self.entries.append((op, key))
+
+    def ops(self, key: str) -> list[str]:
+        return [op for op, k in self.entries if k == key]
+
+
+class Boom(RuntimeError):
+    """An injected infrastructure failure."""
+
+
+@dataclass
+class FakeDelivery:
+    data: bytes
+    stream_seq: int
+    num_delivered: int
+    journal: Journal
+    key: str
+    fail: frozenset[str] = frozenset()
+    """Settle operations ("ack", "nak", "term") that raise, as a lost connection would."""
+
+    def _settle(self, op: str, entry: str) -> None:
+        if op in self.fail:
+            raise Boom(f"{op} failed")
+        self.journal.add(entry, self.key)
+
+    async def ack(self) -> None:
+        self._settle("ack", "ack")
+
+    async def nak(self, delay_s: float) -> None:
+        self._settle("nak", f"nak:{delay_s:g}")
+
+    async def term(self) -> None:
+        self._settle("term", "term")
+
+
+def delivery(
+    journal: Journal,
+    raw: dict[str, Any] | bytes,
+    *,
+    seq: int = 1,
+    delivered: int = 1,
+    fail: frozenset[str] = frozenset(),
+) -> FakeDelivery:
+    if isinstance(raw, bytes):
+        return FakeDelivery(raw, seq, delivered, journal, key=f"seq:{seq}", fail=fail)
+    data = json.dumps(raw).encode()
+    return FakeDelivery(data, seq, delivered, journal, key=raw["id"], fail=fail)
+
+
+@dataclass
+class FakeStore:
+    journal: Journal
+    data: dict[str, bytes] = field(default_factory=dict)
+    fail_create: bool = False
+
+    async def get(self, key: str) -> bytes | None:
+        return self.data.get(key)
+
+    async def create(self, key: str, value: bytes) -> bool:
+        if self.fail_create:
+            raise Boom("kv down")
+        Payload.model_validate_json(value)  # every stored payload meets the producer contract
+        if key in self.data:
+            return False
+        self.data[key] = value
+        self.journal.add("kv", key)
+        return True
+
+
+@dataclass
+class FakePublisher:
+    journal: Journal
+    sent: list[tuple[str, bytes, str]] = field(default_factory=list)
+    failures: int = 0
+
+    async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
+        if self.failures:
+            self.failures -= 1
+            raise Boom("memo publish failed")
+        Memo.model_validate_json(data)  # every memo meets the producer contract
+        self.sent.append((subject, data, msg_id))
+        self.journal.add("memo", msg_id)
+
+    def memos(self) -> list[dict[str, Any]]:
+        return [json.loads(d) for _, d, _ in self.sent]
+
+
+@dataclass
+class FakeScrubber:
+    version: str = "gitleaks-8.30.1+seesaw-1"
+    secret: str | None = None
+    explode: bool = False
+
+    def scrub(self, value: str) -> tuple[str, dict[str, int]]:
+        if self.explode:
+            raise UnicodeEncodeError("utf-8", value, 0, 1, "surrogates not allowed")
+        if self.secret and self.secret in value:
+            return value.replace(self.secret, "[REDACTED:test-rule]"), {"test-rule": 1}
+        return value, {}
+
+
+@dataclass
+class FakeCrops:
+    crops: dict[str, Crop] = field(default_factory=dict)
+
+    async def describe(self, ref: str) -> Crop | None:
+        return self.crops.get(ref)
+
+
+@dataclass
+class FakeClock:
+    now: int = 0
+    mono: float = 0.0
+
+    def now_ms(self) -> int:
+        return self.now
+
+    def monotonic_ms(self) -> float:
+        return self.mono
+
+
+@dataclass
+class ScriptedModel:
+    """Answers from a script; records every decide() call and changes its mind if asked."""
+
+    answers: list[Decision | Callable[[RawEvent], Decision]]
+    clock: FakeClock | None = None
+    decide_ms: float = 2.0
+    calls: list[str] = field(default_factory=list)
+    releases: list[Release] = field(default_factory=list)
+
+    def decide(self, event: RawEvent, now_ms: int) -> Decision:
+        self.calls.append(event.id)
+        if self.clock is not None:
+            self.clock.mono += self.decide_ms
+        answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        return answer(event) if callable(answer) else answer
+
+    def tick(self, now_ms: int) -> Sequence[Release]:
+        out, self.releases = self.releases, []
+        return out
+
+
+def classification(label: str = "web_page", confidence: float = 0.9) -> Classification:
+    return Classification(
+        label=label, confidence=confidence, method="heuristic-v1", scores={label: confidence}
+    )

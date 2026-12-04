@@ -7,7 +7,7 @@
   "bundle_id": "com.google.Chrome",
   "classification": "web_page",
   "confidence": 0.9,
-  "preview": "A coroutine is scheduled as a task with asyncio.create_task(). Keep a reference to every task you create",
+  "preview": "A coroutine is scheduled as a task with asyncio.create_task(). Keep a reference to every task you create; the event loop only holds weak references, so an",
   "aggregate_count": 1,
   "has_crop": false,
   "related_id": null,

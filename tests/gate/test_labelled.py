@@ -54,7 +54,18 @@ def test_decide_p95_within_five_ms() -> None:
         )
         for n, r in enumerate(data, start=1)
     ]
-    events += [event(1000 + i, text=pathological[:-2] + f"{i:02d}") for i in range(10)]
+    for i in range(10):  # terminal path (regex) and generic path (regex, code density)
+        text = pathological[:-2] + f"{i:02d}"
+        events.append(event(1000 + i, text=text))
+        events.append(
+            event(
+                2000 + i,
+                text=text,
+                bundle_id="com.apple.TextEdit",
+                app="TextEdit",
+                adapter="generic",
+            )
+        )
     model = heuristic_model()
     timings = []
     for rnd in range(5):

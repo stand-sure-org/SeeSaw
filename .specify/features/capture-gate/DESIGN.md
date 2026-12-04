@@ -304,7 +304,7 @@ The gate asks three questions per event: `disposition` (choice: `publish|aggrega
 - **Disposition map** entries are `pending`, `published(memo id)`, `dropped` or `alias(raw id)` for a duplicate, which resolves through the original to its bucket's winner. A `related_id` therefore never names a dropped or non-winning raw id. The map is bounded at 4096 entries and 60 s; dedupe at 4096 entries and 30 s; last-seen at 1024 app processes (LRU).
 - **Labels**, in order:
   1. Terminal (adapter `terminal` or a known terminal bundle): `error_output` if the error regex matches, else `terminal_output`.
-  2. A code-file extension on the document, or on the title (the URL path for browsers, since a page title such as "Next.js docs" is prose): `code`.
+  2. A code-file extension on the document or on the title gives `code`. For browsers the title is not checked, since a page title such as "Next.js docs" is prose. The URL path is checked instead, but only on code hosts (GitHub, GitLab, Bitbucket and similar): elsewhere `viewtopic.php` is a page.
   3. A chat bundle, or a URL on a configured chat host or its subdomain (not a substring match): `form_or_chat`.
   4. Browser: `web_page`.
   5. Punctuation density of at least 0.08 over 40 chars or more: `code`.
@@ -313,11 +313,14 @@ The gate asks three questions per event: `disposition` (choice: `publish|aggrega
 
   The error regex extends DESIGN's list with case-sensitive `FAILED` and `npm ERR!`. `error` and `exception` must end a word (so `AssertionError` matches and `errors.log` does not), and `FAIL` and `Traceback` are case-sensitive. The regex has no nested quantifiers.
 - **Evaluation.**
-  - `tests/gate/labelled/events.jsonl` holds 66 synthetic events across six app families. `REPORT.md` is generated from it, and a test fails if the report is stale.
-  - Label accuracy is 60/66. The six misses are cases where the rules are known to fail, kept in the set on purpose: a CrashLoopBackOff with no error keyword, vim editing a `.py` file, an Xcode build error in a `.swift` window, a failed CI log in a browser, and Gmail and Jira forms.
+  - `tests/gate/labelled/events.jsonl` holds 68 synthetic events across six app families. `REPORT.md` is generated from it, and a test fails if the report is stale.
+  - Label accuracy is 62/68. The six misses are cases where the rules are known to fail, kept in the set on purpose: a CrashLoopBackOff with no error keyword, vim editing a `.py` file, an Xcode build error in a `.swift` window, a failed CI log in a browser, and Gmail and Jira forms.
   - The set was written alongside the rules, so these numbers are an upper bound; J1's owner-labelled captures are the real measure.
-  - `decide` p95 is well under 5 ms, including on 16 KiB pathological text.
-- **For G4.** Wall-clock `now_ms` going backwards would only delay bucket closes. Bucket and park deadlines are well inside `ack_wait` (30 s).
+  - `decide` p95 is well under 5 ms, including on 16 KiB pathological text on both the terminal and the generic path.
+  - Every contract fixture's memo label matches what the heuristic gives for its raw event (tested), so ypka's pack shows labels the real gate produces.
+- **For G4.**
+  - Wall-clock `now_ms` going backwards would only delay bucket closes. Bucket and park deadlines are well inside `ack_wait` (30 s).
+  - Known gap: within one `tick`, a bucket's release can fail at the store step while the parked `visual` release after it succeeds. The V memo then names a winner that is not yet published. Normally the winner's redelivery publishes it. If the winner reaches `max_deliver` instead, the 7.4 rule that `related_id` names a published id is broken. This needs the store to fail and then recover within one tick.
 
 ## 9. NATS design
 

@@ -31,7 +31,7 @@ CODE_FILE_RE = re.compile(
     r"(?:\b|$)",
     re.IGNORECASE,
 )
-_CODE_PUNCT = frozenset("{}()[];=<>")
+_CODE_PUNCT = "{}()[];=<>"
 CODE_DENSITY = 0.08
 CODE_MIN_CHARS = 40
 
@@ -49,6 +49,17 @@ CHAT_HOSTS = frozenset(
         "discord.com",
         "web.whatsapp.com",
         "messages.google.com",
+    }
+)
+CODE_HOSTS = frozenset(
+    {
+        "github.com",
+        "gist.github.com",
+        "raw.githubusercontent.com",
+        "gitlab.com",
+        "bitbucket.org",
+        "codeberg.org",
+        "sourcegraph.com",
     }
 )
 CHAT_BUNDLES = frozenset(
@@ -70,6 +81,8 @@ class HeuristicConfig:
     chat_hosts: frozenset[str] = CHAT_HOSTS
     """Matched on the URL host itself or any subdomain of it."""
     chat_bundles: frozenset[str] = CHAT_BUNDLES
+    code_hosts: frozenset[str] = CODE_HOSTS
+    """Browser URLs on these hosts (or subdomains) are ``code`` when the path names a code file."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,14 +91,15 @@ class HeuristicAnswerer:
     method: str = METHOD
 
     def answer(self, state: GateState, questions: Mapping[str, Question]) -> Mapping[str, Answer]:
-        rules = {
-            "disposition": self._disposition,
-            "label": self._label,
-            "actionable": self._actionable,
+        label = self._label(state)  # computed once; actionable derives from it
+        verdicts = {
+            "disposition": self._disposition(state),
+            "label": label,
+            "actionable": _actionable(label[0]),
         }
         out: dict[str, Answer] = {}
         for key, question in questions.items():
-            choice, confidence = rules[key](state)  # unknown question -> KeyError
+            choice, confidence = verdicts[key]  # unknown question -> KeyError
             if question["type"] == "noul":
                 out[key] = _noul(confidence if choice == "yes" else 1 - confidence)
             else:
@@ -119,11 +133,18 @@ class HeuristicAnswerer:
                 return "error_output", 0.9
             return "terminal_output", 0.8
         browser = ev.adapter.id == "browser" or bool(ev.window.url)
-        # A browser title is page prose ("Next.js docs"); its URL path names the file.
-        named = ev.window.document, _url_path(ev.window.url) if browser else ev.window.title
+        # A browser title is page prose ("Next.js docs"), and on most sites a URL path ending
+        # in .php or .json is a page or an API, so only code hosts' paths name a code file.
+        if browser:
+            on_code_host = _host_in(ev.window.url, self.config.code_hosts)
+            named = ev.window.document, _url_path(ev.window.url) if on_code_host else None
+        else:
+            named = ev.window.document, ev.window.title
         if any(CODE_FILE_RE.search(v) for v in named if v):
             return "code", 0.85
-        if ev.app.bundle_id in self.config.chat_bundles or self._is_chat_host(ev.window.url):
+        if ev.app.bundle_id in self.config.chat_bundles or _host_in(
+            ev.window.url, self.config.chat_hosts
+        ):
             return "form_or_chat", 0.8
         if browser:
             return "web_page", 0.75
@@ -133,25 +154,27 @@ class HeuristicAnswerer:
             return "prose", 0.6
         return "other", 0.5
 
-    def _actionable(self, state: GateState) -> tuple[str, float]:
-        label, _ = self._label(state)
-        yes = {"error_output": 0.85, "form_or_chat": 0.6, "code": 0.35}.get(label, 0.2)
-        return ("yes", yes) if yes >= 0.5 else ("no", 1 - yes)
-
     # --- helpers -----------------------------------------------------------------------
 
     def _is_terminal(self, ev: RawEvent) -> bool:
         return ev.adapter.id == "terminal" or ev.app.bundle_id in self.config.terminal_bundles
 
-    def _is_chat_host(self, url: str | None) -> bool:
-        if not url:
-            return False
-        host = (urlsplit(url).hostname or "").lower()
-        return any(host == h or host.endswith("." + h) for h in self.config.chat_hosts)
-
 
 def _text(ev: RawEvent) -> str:
     return ev.text.value.strip() if ev.text else ""
+
+
+def _actionable(label: str) -> tuple[str, float]:
+    yes = {"error_output": 0.85, "form_or_chat": 0.6, "code": 0.35}.get(label, 0.2)
+    return ("yes", yes) if yes >= 0.5 else ("no", 1 - yes)
+
+
+def _host_in(url: str | None, hosts: frozenset[str]) -> bool:
+    """The URL's host is one of ``hosts`` or a subdomain of one (never a substring match)."""
+    if not url:
+        return False
+    host = (urlsplit(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in hosts)
 
 
 def _url_path(url: str | None) -> str | None:
@@ -161,7 +184,7 @@ def _url_path(url: str | None) -> str | None:
 def _code_like(text: str) -> bool:
     if len(text) < CODE_MIN_CHARS:
         return False
-    return sum(c in _CODE_PUNCT for c in text) / len(text) >= CODE_DENSITY
+    return sum(text.count(c) for c in _CODE_PUNCT) / len(text) >= CODE_DENSITY
 
 
 def _choice(options: tuple[str, ...], choice: str, confidence: float) -> Answer:

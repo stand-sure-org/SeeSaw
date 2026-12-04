@@ -5,16 +5,16 @@ this file is stale. The set (`events.jsonl`) is synthetic and was written alongs
 rules, so these numbers are an upper bound: the real measure is PLAN J1's owner-labelled
 captures. Misses below are known limits of the rules, kept in the set on purpose.
 
-- Events: 66 across 6 app families
-- Label accuracy: 60/66 (90.9%)
-- Disposition (first-seen rules only): 66/66 (100.0%)
-- Actionable agreement: 61/66 (92.4%)
+- Events: 68 across 6 app families
+- Label accuracy: 62/68 (91.2%)
+- Disposition (first-seen rules only): 68/68 (100.0%)
+- Actionable agreement: 63/68 (92.6%)
 
 ## By family
 
 | Family | Events | Label correct |
 |---|---:|---:|
-| browser | 16 | 13/16 (81.2%) |
+| browser | 18 | 15/18 (83.3%) |
 | chat | 5 | 5/5 (100.0%) |
 | document | 10 | 10/10 (100.0%) |
 | ide | 11 | 10/11 (90.9%) |
@@ -25,13 +25,13 @@ captures. Misses below are known limits of the rules, kept in the set on purpose
 
 | Label | Events | Correct |
 |---|---:|---:|
-| code | 12 | 11 |
+| code | 13 | 12 |
 | error_output | 12 | 9 |
 | form_or_chat | 10 | 8 |
 | other | 6 | 6 |
 | prose | 10 | 10 |
 | terminal_output | 7 | 7 |
-| web_page | 9 | 9 |
+| web_page | 10 | 10 |
 
 ## Label misses
 

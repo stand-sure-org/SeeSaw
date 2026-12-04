@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
-from gate_fakes import event
+from gate_fakes import FIXTURES, event
 
+from seesaw.contracts.models import RawEvent
 from seesaw.gate.heuristic import HeuristicAnswerer, HeuristicConfig
 from seesaw.gate.questions import QUESTIONS, GateState
 
@@ -268,7 +270,48 @@ def test_pathological_text_is_answered_fast() -> None:
     import time
 
     text = ("e" * 4095 + " ") * 4  # 16 KiB of near-miss 'error' prefixes
-    started = time.perf_counter()
-    for _ in range(20):
-        ask(text=text)
-    assert (time.perf_counter() - started) / 20 < 0.005
+    generic = {"bundle_id": "com.apple.TextEdit", "app": "TextEdit", "adapter": "generic"}
+    for kw in ({}, generic):
+        started = time.perf_counter()
+        for _ in range(20):
+            ask(text=text, **kw)
+        assert (time.perf_counter() - started) / 20 < 0.005, kw
+
+
+def test_php_page_outside_code_hosts_is_a_web_page() -> None:
+    got = label(
+        bundle_id="com.google.Chrome",
+        app="Google Chrome",
+        adapter="browser",
+        title="Topic: fan noise",
+        url="https://forums.example.com/viewtopic.php?t=123",
+        text="My fan spins up every time Spotlight indexes a drive.",
+        text_source="web_excerpt",
+    )
+    assert got == "web_page"
+
+
+def test_code_file_on_a_code_host_is_code() -> None:
+    got = label(
+        bundle_id="com.google.Chrome",
+        app="Google Chrome",
+        adapter="browser",
+        title="model.py at main",
+        url="https://github.com/org/repo/blob/main/src/model.py",
+        text="class DispositionModel: pass  # and some more words",
+        text_source="web_excerpt",
+    )
+    assert got == "code"
+
+
+def test_fixture_labels_match_the_heuristic() -> None:
+    """The contract pack shows the labels the real gate produces for those inputs."""
+    root = FIXTURES
+    checked = 0
+    for scenario in sorted(p for p in root.iterdir() if (p / "memo.json").exists()):
+        raw = RawEvent.model_validate_json((scenario / "raw.json").read_text())
+        answers = HeuristicAnswerer().answer(GateState(raw, False, True, True), QUESTIONS)
+        expected = json.loads((scenario / "memo.json").read_text())["classification"]
+        assert answers["label"]["choice"] == expected, scenario.name
+        checked += 1
+    assert checked >= 8

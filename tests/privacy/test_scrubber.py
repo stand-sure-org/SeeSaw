@@ -227,6 +227,8 @@ def test_scrub_8_kib_within_25_ms() -> None:
         ("https://example.com/a#token=abc", "https://example.com/a"),
         ("https://example.com/a?", "https://example.com/a"),
         ("http://[::1", "http://[::1"),
+        ("https://example.com/cb?" + "a1B2c3D4e5F6g7H8", "https://example.com/cb"),
+        ("https://example.com/x?ok=1&" + "we ird=2", "https://example.com/x?ok="),
         ("not a url at all", "not a url at all"),
     ],
 )
@@ -259,3 +261,40 @@ def test_adjacent_secrets_never_survive(first: str, second: str, sep: str, seed:
     text, _ = SCRUBBER.scrub(f"x {a}{sep}{b} y")
     for kind, planted in ((first, a), (second, b)):
         assert secret_part(kind, planted) not in text
+
+
+def test_seesaw_rules_use_an_anchored_allowlist() -> None:
+    value = "pass" + "word=Kq7" + "false" + "Zr2x"
+    text, counts = SCRUBBER.scrub(value)
+    assert "Kq7" not in text
+    assert counts == {"seesaw-secret-assignment": 1}
+    assert SCRUBBER.scrub("password=false and token: null") == (
+        "password=false and token: null",
+        {},
+    )
+
+
+def test_every_rule_id_is_a_valid_contract_redaction() -> None:
+    from seesaw.contracts.models import Redaction
+    from seesaw.privacy.scrubber import SEESAW_RULES, USERINFO_RULE
+
+    ids = load_rules().ids() + [r.id for r, _ in SEESAW_RULES] + [USERINFO_RULE]
+    for rid in ids:
+        Redaction(rule=rid, count=1)  # raises if the payload contract would reject it
+
+
+def test_contract_fixtures_are_unchanged_by_the_real_scrubber() -> None:
+    """The gate re-scrubs with this scrubber (G4); the golden pack must stay golden."""
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "contracts" / "fixtures"
+    checked = 0
+    for raw_file in sorted(root.glob("*/raw.json")):
+        doc = json.loads(raw_file.read_text())
+        window, text = doc["window"], doc.get("text") or {}
+        for value in (window["title"], window["document"], window["url"], text.get("value")):
+            if value is not None:
+                assert SCRUBBER.scrub(value) == (value, {}), raw_file.parent.name
+                checked += 1
+    assert checked >= 10

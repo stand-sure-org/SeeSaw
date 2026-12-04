@@ -24,6 +24,7 @@ from typing import Any
 import re2
 
 from seesaw.privacy.rules import (
+    Allowlist,
     Rule,
     RuleSet,
     compile_re,
@@ -117,6 +118,22 @@ SEESAW_RULES: tuple[tuple[Rule, Callable[[str], bool] | None], ...] = (
 )
 
 
+# SeeSaw rules get their own, anchored allowlist. gitleaks' global one has unanchored
+# alternatives (``(?i)^true|false|null$`` matches "false" anywhere), which is gitleaks'
+# behaviour for its rules but would let "password=Kq7falseZr2" through ours.
+SEESAW_ALLOWLIST = Allowlist(
+    condition="OR",
+    target="secret",
+    regex=compile_re(
+        r"^(?i:true|false|null|none|nil|undefined|changeme|redacted)$"
+        r"|^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$"
+        r"|^\$\{\{[^}]*\}\}$|^\{\{[^}]*\}\}$|^%[A-Za-z_]+%$|^<[^<>]*>$|^\*+$|^[xX]+$"
+    ),
+    stopwords=(),
+    has_paths_or_commits=False,
+)
+
+
 class GitleaksScrubber:
     """Thread-safe after construction (compiled patterns are immutable)."""
 
@@ -207,7 +224,10 @@ class GitleaksScrubber:
         line_start = text.rfind("\n", 0, m_start) + 1
         line_end = text.find("\n", m_end)
         line = text[line_start : len(text) if line_end < 0 else line_end]
-        if self._allowlist is not None and self._allowlist.allows(secret, match, line):
+        if rule.id.startswith("seesaw-"):
+            if SEESAW_ALLOWLIST.allows(secret, match, line):
+                return None
+        elif self._allowlist is not None and self._allowlist.allows(secret, match, line):
             return None
         if any(a.allows(secret, match, line) for a in rule.allowlists):
             return None

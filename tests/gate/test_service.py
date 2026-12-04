@@ -164,6 +164,20 @@ async def test_the_model_sees_the_rescrubbed_event():
     assert seen == ["password [REDACTED:test-rule]"]
 
 
+@pytest.mark.parametrize(("field", "limit"), [("title", 1024), ("document", 1024), ("url", 2048)])
+async def test_redaction_marker_overflowing_a_window_field_is_clamped_not_dropped(field, limit):
+    token = "tok-" + "x" * 6  # 10 chars; the marker "[REDACTED:test-rule]" is 20
+    doc = raw()
+    doc["window"][field] = "a" * (limit - 12) + " " + token
+    rig = Rig(secret=token)
+    await rig.gate.handle(delivery(rig.journal, doc))
+    assert rig.gate.counters["scrub_failure"] == 0
+    stored = rig.payload(doc["id"])["window"][field]
+    assert len(stored) == limit
+    assert token not in stored
+    assert rig.ops(doc["id"]) == ["kv", "memo", "ack"]
+
+
 # --- idempotency and failure paths ---------------------------------------------------
 
 
@@ -284,10 +298,10 @@ async def test_release_publishes_one_memo_for_the_winner_then_acks_every_held_ev
     assert rig.gate.held == 0
 
 
-async def test_failed_release_acks_nothing_and_retries_every_held_event():
+async def test_release_whose_store_fails_acks_nothing_and_retries_every_held_event():
     first, last = _aggregate_pair()
     rig = Rig(Hold())
-    rig.publisher.failures = 1
+    rig.store.fail_create = True
     for i, doc in enumerate((first, last)):
         await rig.gate.handle(delivery(rig.journal, doc, seq=1206 + i))
     rig.model.releases.append(
@@ -300,6 +314,49 @@ async def test_failed_release_acks_nothing_and_retries_every_held_event():
     assert acks == []
     assert sorted(naks) == sorted([first["id"], last["id"]])
     assert rig.gate.held == 0
+
+
+async def test_release_whose_memo_publish_fails_retries_only_the_stored_winner():
+    """Once the winner's payload (with aggregate_count) is stored, the non-winners are settled:
+    retrying them would decide them again and publish a second memo for the same burst."""
+    first, last = _aggregate_pair()
+    rig = Rig(Hold())
+    rig.publisher.failures = 1
+    for i, doc in enumerate((first, last)):
+        await rig.gate.handle(delivery(rig.journal, doc, seq=1206 + i))
+    rig.model.releases.append(
+        Release(last["id"], (first["id"], last["id"]), 2, classification("code"))
+    )
+    await rig.gate.tick()
+    assert rig.ops(first["id"]) == ["ack"]
+    assert rig.ops(last["id"]) == ["kv", f"nak:{NAK_DELAY_S:g}"]
+    assert rig.gate.held == 0
+
+    await rig.gate.handle(delivery(rig.journal, last, seq=1207, delivered=2))
+    assert {msg_id for _, _, msg_id in rig.publisher.sent} == {last["id"]}
+    assert rig.publisher.memos()[0]["aggregate_count"] == 2
+    assert rig.model.calls == [first["id"], last["id"]]  # nobody was decided twice
+    assert rig.ops(last["id"])[-2:] == ["memo", "ack"]
+
+
+async def test_a_failing_model_tick_is_contained_and_holds_survive():
+    first, _ = _aggregate_pair()
+    rig = Rig(Hold())
+    await rig.gate.handle(delivery(rig.journal, first))
+
+    def broken(now_ms):
+        raise Boom("bucket bookkeeping bug")
+
+    real_tick = rig.model.tick
+    rig.model.tick = broken  # type: ignore[method-assign]
+    await rig.gate.tick()  # must not raise
+    assert rig.gate.counters["tick_error"] == 1
+    assert rig.gate.held == 1
+
+    rig.model.tick = real_tick  # type: ignore[method-assign]
+    rig.model.releases.append(Release(first["id"], (first["id"],), 1, classification("code")))
+    await rig.gate.tick()
+    assert rig.ops(first["id"]) == ["kv", "memo", "ack"]
 
 
 async def test_redelivery_of_a_held_event_is_not_decided_again():
@@ -409,14 +466,14 @@ async def test_a_failed_ack_in_one_release_does_not_strand_the_next():
 async def test_a_failed_nak_after_a_failed_release_is_contained():
     first, last = _aggregate_pair()
     rig = Rig(Hold())
-    rig.publisher.failures = 1
+    rig.store.fail_create = True
     await rig.gate.handle(delivery(rig.journal, first, seq=1206, fail=frozenset({"nak"})))
     await rig.gate.handle(delivery(rig.journal, last, seq=1207))
     rig.model.releases.append(
         Release(last["id"], (first["id"], last["id"]), 2, classification("code"))
     )
     await rig.gate.tick()
-    assert rig.ops(last["id"]) == ["kv", f"nak:{NAK_DELAY_S:g}"]
+    assert rig.ops(last["id"]) == [f"nak:{NAK_DELAY_S:g}"]
     assert rig.gate.held == 0
     assert rig.gate.counters["settle_error"] == 1
 

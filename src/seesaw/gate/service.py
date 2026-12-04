@@ -38,6 +38,7 @@ from seesaw.nats.topology import TOPOLOGY
 MAX_DELIVER = TOPOLOGY.gate.max_deliver
 NAK_DELAY_S = 2.0
 TEXT_LIMIT = 16384  # RawEvent/Payload text max_length
+WINDOW_LIMITS = {"title": 1024, "document": 1024, "url": 2048}  # Title / Url max_length
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +63,9 @@ GAVE_UP = EVENTS.define(
     "gate_gave_up",
     logging.ERROR,
     "raw event {raw_id} failed ({error}) on delivery {delivered}; terminated",
+)
+TICK_FAILED = EVENTS.define(
+    2008, "gate_tick_failed", logging.ERROR, "decision model tick failed ({error})"
 )
 RELEASE_MISSING = EVENTS.define(
     2006, "gate_release_missing", logging.WARNING, "release for {raw_id}, which is not held"
@@ -176,8 +180,18 @@ class GateService:
             await self._retry(event.id, delivery, exc)
 
     async def tick(self) -> None:
-        """Settle what the model releases (flushed buckets, resolved parked events)."""
-        for release in self._model.tick(self._clock.now_ms()):
+        """Settle what the model releases (flushed buckets, resolved parked events).
+
+        Never raises: a failing model tick is counted and held events stay held (unacked,
+        so the server redelivers them if no later tick releases them).
+        """
+        try:
+            releases = list(self._model.tick(self._clock.now_ms()))
+        except Exception as exc:
+            self.counters["tick_error"] += 1
+            TICK_FAILED(log, error=type(exc).__name__)
+            return
+        for release in releases:
             await self._release(release)
 
     async def _release(self, release: Release) -> None:
@@ -190,7 +204,7 @@ class GateService:
         if release.winner_id not in release.held_ids:
             settled.append(self._held.pop(release.winner_id))
         try:
-            await self._store_and_publish(
+            payload = await self._store_payload(
                 winner.event,
                 winner.redactions,
                 raw_seq=winner.delivery.stream_seq,
@@ -202,9 +216,21 @@ class GateService:
             for h in settled:
                 await self._drop(h.event.id, h.delivery, "crop_missing")
             return
-        except Exception as exc:
+        except Exception as exc:  # nothing stored: every held event is retried
             for h in settled:
                 await self._retry(h.event.id, h.delivery, exc)
+            return
+        try:
+            await self._publish_memo(payload, republished=False)
+        except Exception as exc:
+            # The winner's payload (with aggregate_count) is stored, so its redelivery
+            # republishes the memo; the non-winners are done. Retrying them would decide them
+            # again and publish a second memo for the same burst.
+            for h in settled:
+                if h is winner:
+                    await self._retry(h.event.id, h.delivery, exc)
+                else:
+                    await self._settle(h.delivery, "ack", h.event.id)
             return
         for h in settled:
             await self._settle(h.delivery, "ack", h.event.id)
@@ -219,6 +245,27 @@ class GateService:
         aggregate_count: int,
         decision_ms: int,
     ) -> None:
+        payload = await self._store_payload(
+            event,
+            redactions,
+            raw_seq=raw_seq,
+            decision=decision,
+            aggregate_count=aggregate_count,
+            decision_ms=decision_ms,
+        )
+        await self._publish_memo(payload, republished=False)
+
+    async def _store_payload(
+        self,
+        event: RawEvent,
+        redactions: list[Redaction],
+        *,
+        raw_seq: int,
+        decision: Publish,
+        aggregate_count: int,
+        decision_ms: int,
+    ) -> bytes:
+        """Build and store the payload; return the bytes now in KV (a racing writer's win)."""
         crop = None
         if event.crop_ref is not None:
             crop = await self._crops.describe(event.crop_ref)
@@ -237,7 +284,7 @@ class GateService:
         )
         if not await self._store.create(event.id, payload):
             payload = await self._store.get(event.id) or payload  # the stored payload wins
-        await self._publish_memo(payload, republished=False)
+        return payload
 
     async def _publish_memo(self, payload: bytes, *, republished: bool) -> None:
         memo = memo_from_payload(payload, self._clock.now_ms())
@@ -262,8 +309,10 @@ class GateService:
 
         doc = event.model_dump(mode="json", by_alias=True)
         window = doc["window"]
-        for key in ("title", "document", "url"):
-            window[key] = scrub(window[key])
+        for key, limit in WINDOW_LIMITS.items():
+            value = scrub(window[key])
+            # redaction markers can lengthen a field; cutting after redaction only shortens a marker
+            window[key] = value[:limit] if value is not None else None
         if doc["text"] is not None:
             text = scrub(doc["text"]["value"]) or ""
             if len(text) > TEXT_LIMIT:  # redaction markers can lengthen text

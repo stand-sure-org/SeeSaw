@@ -9,7 +9,7 @@ import pytest
 from harness import CROP_BYTES, CROP_NAME, Server, connect, seed
 
 from seesaw.nats.accounts import CONSUMER, GATE
-from seesaw.nats.objstore import ObjectReadError, read_crop, read_object
+from seesaw.nats.objstore import MAX_OBJECT_BYTES, ObjectReadError, read_crop, read_object
 
 
 async def test_repeated_reads_create_no_consumers(server: Server):
@@ -86,4 +86,37 @@ async def test_overwritten_object_reads_the_new_bytes(server: Server):
     obs = await js.object_store("SEESAW_CROPS")
     await obs.put(CROP_NAME, b"second version")
     assert await read_object(js, "SEESAW_CROPS", CROP_NAME) == b"second version"
+    await gate.nc.close()
+
+
+async def test_object_over_the_limit_is_refused_before_reading(server: Server):
+    await seed(server)
+    gate = await connect(server, GATE)
+    js = gate.nc.jetstream()
+    size = CROP_BYTES + 2  # seed() prefixes a 2-byte JPEG marker
+    assert size < MAX_OBJECT_BYTES
+    with pytest.raises(ObjectReadError, match="limit"):
+        await read_object(js, "SEESAW_CROPS", CROP_NAME, max_bytes=size - 1)
+    assert len(await read_object(js, "SEESAW_CROPS", CROP_NAME, max_bytes=size)) == size
+    await gate.nc.close()
+
+
+async def test_chunks_beyond_the_declared_size_are_refused(server: Server):
+    """A meta that understates the size must not make the reader buffer more than it allows."""
+    await seed(server)
+    gate = await connect(server, GATE)
+    js = gate.nc.jetstream()
+    await _rewrite_meta(js, CROP_NAME, size=10)
+    gets = 0
+    real_get = js.get_msg
+
+    async def counting_get(*args, **kwargs):
+        nonlocal gets
+        gets += 1
+        return await real_get(*args, **kwargs)
+
+    js.get_msg = counting_get
+    with pytest.raises(ObjectReadError, match="declared size"):
+        await read_object(js, "SEESAW_CROPS", CROP_NAME, max_bytes=1024)
+    assert gets == 2  # meta + the first chunk; the other 8 chunks are never fetched
     await gate.nc.close()

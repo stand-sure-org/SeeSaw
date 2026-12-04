@@ -58,7 +58,8 @@ def assert_ordered(journal: Journal) -> None:
         seen.setdefault(key, []).append(op)
     for key, ops in seen.items():
         if "memo" in ops:
-            assert "kv" not in ops or ops.index("kv") < ops.index("memo"), (key, ops)
+            assert "kv" in ops, (key, ops)
+            assert ops.index("kv") < ops.index("memo"), (key, ops)
             if "ack" in ops:
                 assert ops.index("memo") < ops.index("ack"), (key, ops)
 
@@ -309,6 +310,7 @@ async def test_redelivery_of_a_held_event_is_not_decided_again():
     assert rig.model.calls == [first["id"]]
     assert rig.journal.entries == []
     assert rig.gate.held == 1
+    assert rig.gate.counters["held_redelivered"] == 1
 
     rig.model.releases.append(Release(first["id"], (first["id"],), 1, classification("code")))
     await rig.gate.tick()
@@ -365,6 +367,58 @@ async def test_crop_lookup_failure_is_retried():
     rig.crops.describe = down  # type: ignore[method-assign]
     await rig.gate.handle(delivery(rig.journal, doc))
     assert rig.journal.entries == [(f"nak:{NAK_DELAY_S:g}", doc["id"])]
+
+
+# --- settling can fail too (lost connection) -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("data", "fail"),
+    [
+        (b"not json", "term"),
+        (json.dumps(raw(window__private=True)).encode(), "ack"),
+        (json.dumps(raw()).encode(), "ack"),
+    ],
+    ids=["poison-term", "drop-ack", "publish-ack"],
+)
+async def test_a_failed_settle_never_escapes_handle(data, fail):
+    rig = Rig()
+    d = delivery(rig.journal, data)
+    d.fail = frozenset({fail})
+    await rig.gate.handle(d)  # must not raise; the server redelivers an unsettled message
+    assert rig.gate.counters["settle_error"] == 1
+    assert not [op for op, _ in rig.journal.entries if op.startswith(("nak", "term"))]
+
+
+async def test_a_failed_ack_in_one_release_does_not_strand_the_next():
+    first, last = _aggregate_pair()
+    rig = Rig(Hold())
+    await rig.gate.handle(delivery(rig.journal, first, seq=1206, fail=frozenset({"ack"})))
+    await rig.gate.handle(delivery(rig.journal, last, seq=1207))
+    rig.model.releases += [
+        Release(first["id"], (first["id"],), 1, classification("code")),
+        Release(last["id"], (last["id"],), 1, classification("code")),
+    ]
+    await rig.gate.tick()
+    assert rig.ops(last["id"]) == ["kv", "memo", "ack"]
+    assert rig.ops(first["id"]) == ["kv", "memo"]  # its ack failed; redelivery republishes
+    assert rig.gate.held == 0
+    assert rig.gate.counters["settle_error"] == 1
+
+
+async def test_a_failed_nak_after_a_failed_release_is_contained():
+    first, last = _aggregate_pair()
+    rig = Rig(Hold())
+    rig.publisher.failures = 1
+    await rig.gate.handle(delivery(rig.journal, first, seq=1206, fail=frozenset({"nak"})))
+    await rig.gate.handle(delivery(rig.journal, last, seq=1207))
+    rig.model.releases.append(
+        Release(last["id"], (first["id"], last["id"]), 2, classification("code"))
+    )
+    await rig.gate.tick()
+    assert rig.ops(last["id"]) == ["kv", f"nak:{NAK_DELAY_S:g}"]
+    assert rig.gate.held == 0
+    assert rig.gate.counters["settle_error"] == 1
 
 
 # --- invariants over a mixed run -------------------------------------------------------

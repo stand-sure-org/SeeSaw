@@ -68,6 +68,14 @@ RELEASE_MISSING = EVENTS.define(
 )
 
 
+SETTLE_FAILED = EVENTS.define(
+    2007,
+    "gate_settle_failed",
+    logging.WARNING,
+    "{op} for raw event {raw_id} failed ({error}); the server will redeliver it",
+)
+
+
 class _CropMissing(Exception):
     """A ``visual`` event's crop no longer exists."""
 
@@ -81,6 +89,12 @@ class _Held:
 
 
 class GateService:
+    """One gate. Call ``handle`` and ``tick`` from a single task, one at a time (G4's loop).
+
+    Two deliveries of the same id must not be in flight at once: both would miss the stored
+    payload and reach ``decide``. A durable pull consumer with one fetch loop guarantees it.
+    """
+
     def __init__(
         self,
         *,
@@ -111,12 +125,13 @@ class GateService:
         except ValidationError:
             self.counters["poison"] += 1
             POISON(log, raw_seq=delivery.stream_seq)
-            await delivery.term()
+            await self._settle(delivery, "term", f"seq:{delivery.stream_seq}")
             return
 
         held = self._held.get(event.id)
         if held is not None:  # redelivered while held (ack_wait passed): keep the newest handle
             held.delivery = delivery
+            self.counters["held_redelivered"] += 1  # a hold outlived ack_wait: should not happen
             return
 
         if event.window.private:
@@ -127,7 +142,7 @@ class GateService:
             stored = await self._store.get(event.id)
             if stored is not None:
                 await self._publish_memo(stored, republished=True)
-                await delivery.ack()
+                await self._settle(delivery, "ack", event.id)
                 return
 
             try:
@@ -154,7 +169,7 @@ class GateService:
                     aggregate_count=1,
                     decision_ms=decision_ms,
                 )
-                await delivery.ack()
+                await self._settle(delivery, "ack", event.id)
         except _CropMissing:
             await self._drop(event.id, delivery, "crop_missing")
         except Exception as exc:
@@ -192,7 +207,7 @@ class GateService:
                 await self._retry(h.event.id, h.delivery, exc)
             return
         for h in settled:
-            await h.delivery.ack()
+            await self._settle(h.delivery, "ack", h.event.id)
 
     async def _store_and_publish(
         self,
@@ -261,18 +276,39 @@ class GateService:
     ) -> None:
         self.counters[counter or f"drop_{reason}"] += 1
         DROPPED(log, raw_id=raw_id, reason=reason)
-        await delivery.ack()
+        await self._settle(delivery, "ack", raw_id)
+
+    async def _settle(self, delivery: Delivery, op: str, raw_id: str) -> None:
+        """Ack, nak or term; a failure (e.g. a lost connection) is counted, never raised.
+
+        An unsettled message is redelivered after ``ack_wait``, and a redelivered event whose
+        payload is stored is republished, not decided again, so nothing is lost or doubled.
+        """
+        try:
+            await _settle_op(delivery, op)
+        except Exception as exc:
+            self.counters["settle_error"] += 1
+            SETTLE_FAILED(log, op=op, raw_id=raw_id, error=type(exc).__name__)
 
     async def _retry(self, raw_id: str, delivery: Delivery, exc: Exception) -> None:
         error = type(exc).__name__  # the type only: messages can quote captured text
         if delivery.num_delivered >= MAX_DELIVER:
             self.counters["drop_max_deliver"] += 1
             GAVE_UP(log, raw_id=raw_id, error=error, delivered=delivery.num_delivered)
-            await delivery.term()
+            await self._settle(delivery, "term", raw_id)
         else:
             self.counters["retry"] += 1
             RETRY(log, raw_id=raw_id, error=error, delivered=delivery.num_delivered)
-            await delivery.nak(NAK_DELAY_S)
+            await self._settle(delivery, "nak", raw_id)
+
+
+async def _settle_op(delivery: Delivery, op: str) -> None:
+    if op == "ack":
+        await delivery.ack()
+    elif op == "nak":
+        await delivery.nak(NAK_DELAY_S)
+    else:
+        await delivery.term()
 
 
 def _merge(first: list[Redaction], more: Mapping[str, int]) -> list[Redaction]:

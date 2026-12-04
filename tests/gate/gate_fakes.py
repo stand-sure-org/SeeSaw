@@ -44,24 +44,36 @@ class FakeDelivery:
     num_delivered: int
     journal: Journal
     key: str
+    fail: frozenset[str] = frozenset()
+    """Settle operations ("ack", "nak", "term") that raise, as a lost connection would."""
+
+    def _settle(self, op: str, entry: str) -> None:
+        if op in self.fail:
+            raise Boom(f"{op} failed")
+        self.journal.add(entry, self.key)
 
     async def ack(self) -> None:
-        self.journal.add("ack", self.key)
+        self._settle("ack", "ack")
 
     async def nak(self, delay_s: float) -> None:
-        self.journal.add(f"nak:{delay_s:g}", self.key)
+        self._settle("nak", f"nak:{delay_s:g}")
 
     async def term(self) -> None:
-        self.journal.add("term", self.key)
+        self._settle("term", "term")
 
 
 def delivery(
-    journal: Journal, raw: dict[str, Any] | bytes, *, seq: int = 1, delivered: int = 1
+    journal: Journal,
+    raw: dict[str, Any] | bytes,
+    *,
+    seq: int = 1,
+    delivered: int = 1,
+    fail: frozenset[str] = frozenset(),
 ) -> FakeDelivery:
     if isinstance(raw, bytes):
-        return FakeDelivery(raw, seq, delivered, journal, key=f"seq:{seq}")
+        return FakeDelivery(raw, seq, delivered, journal, key=f"seq:{seq}", fail=fail)
     data = json.dumps(raw).encode()
-    return FakeDelivery(data, seq, delivered, journal, key=raw["id"])
+    return FakeDelivery(data, seq, delivered, journal, key=raw["id"], fail=fail)
 
 
 @dataclass

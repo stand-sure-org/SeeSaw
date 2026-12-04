@@ -1,8 +1,8 @@
 # Spec: SeeSaw capture + gate (v1)
 
-**Version:** 1.3 (fixed aggregation window)
-**Date:** 2026-12-02
-**Changes:** v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
+**Version:** 1.4 (memo latency with fixed buckets)
+**Date:** 2026-12-04
+**Changes:** v1.4: AC1.3 and NFR-P2 measure memo latency from the gate's decision to publish; text events wait for their aggregation bucket (FR-032), so their raw-to-memo latency is up to the 5 s window plus 250 ms. These targets predated v1.3. v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
 
 This spec says WHAT and WHY. Technology, threading, and NATS configuration live in `DESIGN.md`; sequencing in `PLAN.md`.
 Items marked **[target]** are budgets to be validated by a benchmark increment, not measurements.
@@ -42,7 +42,7 @@ bounded text excerpt, and a payload with the full excerpt is stored.
 
 - **AC1.1** Given the owner focuses a window of an allowed app, when focus is stable for the debounce interval (default 200 ms trailing), then exactly one raw event is published for that window state.
 - **AC1.2** Given rapid focus churn (>= 5 changes within 1 s), when the churn stops, then at most one raw event is published for the final state and the churn count is recorded in telemetry.
-- **AC1.3** Given a published raw event, when the gate accepts it, then within **[target]** 250 ms of raw publish a memo exists on `seesaw.memo.v1.*` and its `payload_ref` resolves in KV.
+- **AC1.3** Given a published raw event, when the gate accepts it, then a memo exists on `seesaw.memo.v1.*` and its `payload_ref` resolves in KV within **[target]** 250 ms of the gate's publish decision. That is 250 ms of raw publish for events published at once (`visual` events not waiting on a related bucket). A text event waits for its aggregation bucket to close (FR-032), so its bound is the 5 s window plus 250 ms.
 - **AC1.4** Given the same app/window/text hash repeated within the dedupe window, when the gate sees it, then no second memo is published (the decision is logged as Drop/duplicate).
 
 ### US2 - Terminal context (P1)
@@ -137,7 +137,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 | ID | Requirement |
 |----|-------------|
 | NFR-P1 | Focus-settled to raw-event-published p95 <= 700 ms (200 ms debounce + <= 400 ms extraction deadline + publish). |
-| NFR-P2 | Raw-event to memo p95 <= 250 ms with the heuristic gate (<= 50 ms decision, 100 ms KV+publish). |
+| NFR-P2 | Decision-to-memo p95 <= 250 ms with the heuristic gate (<= 50 ms decision, 100 ms KV+publish). Raw-event to memo adds the aggregation wait: up to 5 s for text events (FR-032), up to 6 s for a parked `visual` event. |
 | NFR-P3 | Run-loop thread: any observer callback <= 5 ms; no AX call on it. |
 | NFR-P4 | Capture steady-state CPU <= 3 % of one core averaged over 10 min of normal use; idle <= 0.5 %. |
 | NFR-P5 | Capture RSS <= 200 MiB; gate (heuristic) RSS <= 150 MiB. |

@@ -16,6 +16,7 @@ from gate_fakes import (
     FakeStore,
     Journal,
     ScriptedModel,
+    assert_ordered,
     classification,
     delivery,
     fixture,
@@ -49,19 +50,6 @@ class Rig:
 
     def payload(self, key: str) -> dict[str, Any]:
         return json.loads(self.store.data[key])
-
-
-def assert_ordered(journal: Journal) -> None:
-    """For every id: payload stored before its memo, memo before its ack."""
-    seen: dict[str, list[str]] = {}
-    for op, key in journal.entries:
-        seen.setdefault(key, []).append(op)
-    for key, ops in seen.items():
-        if "memo" in ops:
-            assert "kv" in ops, (key, ops)
-            assert ops.index("kv") < ops.index("memo"), (key, ops)
-            if "ack" in ops:
-                assert ops.index("memo") < ops.index("ack"), (key, ops)
 
 
 def raw(scenario: str = "typical", **changes: Any) -> dict[str, Any]:

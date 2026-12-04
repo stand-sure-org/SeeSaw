@@ -283,3 +283,9 @@ def test_publish_answer_publishes_a_text_event_at_once() -> None:
     assert isinstance(decision, Publish)
     assert m.resolve(ulid(1)) == ulid(1)
     assert m.tick(T0 + 5000) == []
+
+
+def test_self_alias_resolves_to_null() -> None:
+    m = heuristic_model()
+    m._put(ulid(1), T0, "alias", ulid(1))
+    assert m.resolve(ulid(1)) is None

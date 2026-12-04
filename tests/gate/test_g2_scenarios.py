@@ -265,3 +265,33 @@ async def test_every_delivery_is_settled_exactly_once() -> None:
     for n in range(1, 6):
         assert g.journal.ops(ulid(n)).count("ack") == 1, n
     g.assert_clean()
+
+
+async def test_redacted_url_event_is_published_without_retries() -> None:
+    g = G2()
+    url = "https://[REDACTED:github-pat]@github.com/o/r/blob/main/a.py"
+    await g.send(0, t_ev(1, 0, adapter="browser", bundle_id="com.google.Chrome", url=url))
+    await g.ticks(5000)
+    assert g.memo_ids() == [ulid(1)]
+    g.assert_clean()
+
+
+async def test_failed_release_keeps_its_promised_winner() -> None:
+    """A visual resolved during a failed release must name an id that does get a memo."""
+    g = G2()
+    for n, t in ((1, 0), (2, 1000), (3, 2000)):
+        await g.send(t, t_ev(n, t))
+    g.store.fail_create = True
+    await g.tick(5000)
+    g.store.fail_create = False
+    await g.send(6000, v_ev(100, 6000, related=1))
+    for n, t in ((3, 2000), (1, 0), (2, 1000)):  # redelivery order is not raw order
+        await g.send(7000, t_ev(n, t), delivered=2)
+    await g.send(8000, t_ev(4, 8000))
+    await g.ticks(20_000, start_ms=9000)
+    assert g.memo(100)["related_id"] == ulid(3)
+    assert g.memo_ids() == [ulid(100), ulid(3), ulid(4)]  # the fresh event is not absorbed
+    assert g.memo(3)["aggregate_count"] == 3
+    assert g.gate.held == 0
+    assert g.gate.counters["release_missing"] == 0
+    assert_ordered(g.journal)

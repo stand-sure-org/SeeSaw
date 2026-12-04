@@ -300,8 +300,11 @@ The gate asks three questions per event: `disposition` (choice: `publish|aggrega
   2. It is dropped as `low_info` if it has no text and no title, document or URL change, or its text is under 12 chars after trimming, or its title is empty and its text is unchanged.
   3. Otherwise it joins its bucket (`Hold`). An `aggregate` answer always does this; a `publish` answer (unused by the heuristic, available to J1) publishes it at once.
 - **A redelivered id the model already knows** (pending or published) skips the drop rules and rejoins a bucket. Only a failed store leads to such a redelivery, because the gate finds any stored payload first. Without this it would be dropped as a duplicate of itself.
+  - A member of a failed release rejoins a **pinned** bucket, keyed by the winner that release promised. Fresh events can't join it, and the promised winner wins again, whatever order the redeliveries arrive in.
+  - This matters because a `visual` event decided in the gap may already name that winner.
 - **Releases.** The winner is the bucket's latest event and `aggregate_count` is the number of held ids. The classification is the winner's. A dropped duplicate never appears in `held_ids`. A parked `visual` event gets its own release (count 1) once its related entry is terminal, or with `related_id: null` after 6 s.
-- **Disposition map** entries are `pending`, `published(memo id)`, `dropped` or `alias(raw id)` for a duplicate, which resolves through the original to its bucket's winner. A `related_id` therefore never names a dropped or non-winning raw id. The map is bounded at 4096 entries and 60 s; dedupe at 4096 entries and 30 s; last-seen at 1024 app processes (LRU).
+- **Disposition map** entries are `pending`, `published(memo id)`, `dropped` or `alias(raw id)` for a duplicate. An alias resolves through the original to its bucket's winner, and never through a second alias. A `related_id` therefore never names a dropped or non-winning raw id. The map is bounded at 4096 entries and 60 s; dedupe at 4096 entries and 30 s; last-seen at 1024 app processes (LRU).
+- **URLs** that `urlsplit` rejects are treated as having no host and no path. Two examples are a scrubbed `https://[REDACTED:rule]@host/` and a lone `[`. A redaction must not turn into retries and a `drop_max_deliver`.
 - **Labels**, in order:
   1. Terminal (adapter `terminal` or a known terminal bundle): `error_output` if the error regex matches, else `terminal_output`.
   2. A code-file extension on the document or on the title gives `code`. For browsers the title is not checked, since a page title such as "Next.js docs" is prose. The URL path is checked instead, but only on code hosts (GitHub, GitLab, Bitbucket and similar): elsewhere `viewtopic.php` is a page.
@@ -320,7 +323,7 @@ The gate asks three questions per event: `disposition` (choice: `publish|aggrega
   - Every contract fixture's memo label matches what the heuristic gives for its raw event (tested), so ypka's pack shows labels the real gate produces.
 - **For G4.**
   - Wall-clock `now_ms` going backwards would only delay bucket closes. Bucket and park deadlines are well inside `ack_wait` (30 s).
-  - Known gap: within one `tick`, a bucket's release can fail at the store step while the parked `visual` release after it succeeds. The V memo then names a winner that is not yet published. Normally the winner's redelivery publishes it. If the winner reaches `max_deliver` instead, the 7.4 rule that `related_id` names a published id is broken. This needs the store to fail and then recover within one tick.
+  - Known gap: a `visual` event can be resolved while its related release has failed. This happens when a parked release succeeds in the same `tick`, or when a visual is decided before the redelivery. The V memo then names a winner that isn't yet published. The winner's redelivery publishes it, because pinned buckets keep it the winner. If the winner reaches `max_deliver` instead, the 7.4 rule that `related_id` names a published id is broken.
 
 ## 9. NATS design
 

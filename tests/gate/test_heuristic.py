@@ -315,3 +315,19 @@ def test_fixture_labels_match_the_heuristic() -> None:
         assert answers["label"]["choice"] == expected, scenario.name
         checked += 1
     assert checked >= 8
+
+
+@pytest.mark.parametrize(
+    "url", ["https://[REDACTED:github-pat]@github.com/o/r/blob/main/a.py", "http://[::1"]
+)
+def test_redacted_or_malformed_url_does_not_raise(url: str) -> None:
+    got = label(
+        bundle_id="com.google.Chrome",
+        app="Google Chrome",
+        adapter="browser",
+        title="repo",
+        url=url,
+        text="a page whose URL carried a token before scrubbing",
+        text_source="web_excerpt",
+    )
+    assert got == "web_page"

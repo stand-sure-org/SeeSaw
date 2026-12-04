@@ -11,8 +11,9 @@ State (all bounded, all driven by the ``now_ms`` the gate passes in; no clock is
   ``related_id`` resolves to a published memo id (never a dropped or non-winning raw id);
 - **parked** ``visual`` events waiting (``park_ms`` at most) for their related bucket.
 
-Rule order is drop (low information), then dedupe, then aggregate: an identical repeat is a
-``duplicate`` drop and never adds to an ``aggregate_count``.
+Rule order is dedupe (a repeat of a kept event), then drop (low information), then
+aggregate: a repeat is a ``duplicate`` drop, even if it is also low-information (AC1.4), and
+never adds to an ``aggregate_count``.
 """
 
 from __future__ import annotations
@@ -62,6 +63,8 @@ class _Entry:
 class _Bucket:
     serial: int
     opened_ms: int
+    pinned: str | None = None
+    """Winner promised by an earlier release whose store failed (see ``decide``)."""
     ids: list[str] = field(default_factory=list)
     classifications: dict[str, Classification] = field(default_factory=dict)
 
@@ -81,7 +84,7 @@ class _Seen:
     text_digest: str
 
 
-BucketKey = tuple[str, int, str]
+BucketKey = tuple[str, int, str] | tuple[str, str]
 
 
 class DispositionModel:
@@ -143,7 +146,10 @@ class DispositionModel:
             self._put(event.id, now_ms, "published", event.id)
             return Publish(classification)
 
-        bucket = self._bucket_for(event, now_ms)
+        # A retry of a released member keeps the winner that release promised (a visual may
+        # already name it), in a bucket of its own that fresh events cannot join.
+        pinned = known.ref if retry and known is not None and known.state == "published" else None
+        bucket = self._bucket_for(event, now_ms, pinned)
         bucket.ids.append(event.id)
         bucket.classifications[event.id] = classification
         self._put(event.id, now_ms, "pending")
@@ -157,7 +163,7 @@ class DispositionModel:
         flushing = self._closed + [self._open.pop(k) for k in due]
         self._closed = []
         for bucket in sorted(flushing, key=lambda b: b.serial):
-            winner = bucket.ids[-1]
+            winner = bucket.pinned if bucket.pinned in bucket.ids else bucket.ids[-1]
             for raw_id in bucket.ids:
                 entry = self._map.get(raw_id)
                 if entry is not None and entry.state == "pending":
@@ -227,20 +233,24 @@ class DispositionModel:
         entry = self._map.get(raw_id)
         if entry is not None and entry.state == "alias":
             entry = self._map.get(entry.ref or "")
-        if entry is None or entry.state == "dropped":
+        if entry is None or entry.state in ("dropped", "alias"):  # alias chains: no memo
             return "terminal", None
         if entry.state == "pending":
             return "pending", None
         return "terminal", entry.ref
 
-    def _bucket_for(self, event: RawEvent, now_ms: int) -> _Bucket:
-        key: BucketKey = (event.app.bundle_id, event.app.pid, event.window.title or "")
+    def _bucket_for(self, event: RawEvent, now_ms: int, pinned: str | None) -> _Bucket:
+        key: BucketKey = (
+            ("retry", pinned)
+            if pinned
+            else (event.app.bundle_id, event.app.pid, event.window.title or "")
+        )
         bucket = self._open.get(key)
         if bucket is not None and now_ms >= bucket.opened_ms + self._cfg.window_ms:
             self._closed.append(self._open.pop(key))  # closed, awaiting tick; a new one opens
             bucket = None
         if bucket is None:
-            bucket = self._open[key] = _Bucket(next(self._serial), now_ms)
+            bucket = self._open[key] = _Bucket(next(self._serial), now_ms, pinned)
         return bucket
 
     def _put(self, raw_id: str, now_ms: int, state: EntryState, ref: str | None = None) -> None:

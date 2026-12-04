@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 from seesaw.contracts.models import RawEvent
 from seesaw.gate.questions import Answer, GateState, Question
@@ -171,14 +171,29 @@ def _actionable(label: str) -> tuple[str, float]:
 
 def _host_in(url: str | None, hosts: frozenset[str]) -> bool:
     """The URL's host is one of ``hosts`` or a subdomain of one (never a substring match)."""
-    if not url:
+    parts = _split(url)
+    if parts is None:
         return False
-    host = (urlsplit(url).hostname or "").lower()
+    host = (parts.hostname or "").lower()
     return any(host == h or host.endswith("." + h) for h in hosts)
 
 
 def _url_path(url: str | None) -> str | None:
-    return urlsplit(url).path if url else None
+    parts = _split(url)
+    return parts.path if parts else None
+
+
+def _split(url: str | None) -> SplitResult | None:
+    """``urlsplit``, or None: a scrubbed URL (``https://[REDACTED:rule]@host/``) or a lone
+    ``[`` makes it raise ValueError, which must not fail the event."""
+    if not url:
+        return None
+    try:
+        parts = urlsplit(url)
+        parts.hostname  # noqa: B018 - validates a bracketed netloc
+    except ValueError:
+        return None
+    return parts
 
 
 def _code_like(text: str) -> bool:

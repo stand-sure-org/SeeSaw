@@ -3,7 +3,8 @@
 #   scripts/update-gitleaks.sh /path/to/gitleaks
 # Fetching the checkout is up to you (it is a download). Afterwards bump GITLEAKS_VERSION in
 # src/seesaw/privacy/rules.py, the tag/commit in the vendor README, and the fixtures' scrubber
-# version if it changed.
+# version if it changed, and GITLEAKS_VERSION plus GITLEAKS_SHA256 in .github/workflows/
+# merge-checks.yaml (the sha256 of gitleaks_<version>_linux_x64.tar.gz from that release).
 set -euo pipefail
 
 src="${1:?usage: $0 <gitleaks checkout>}"

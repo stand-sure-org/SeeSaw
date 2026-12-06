@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -105,11 +106,12 @@ def _pinned_binary() -> str | None:
     return binary if crosscheck.gitleaks_version(binary) == GITLEAKS_VERSION else None
 
 
-@pytest.mark.skipif(
-    _pinned_binary() is None,
-    reason=f"gitleaks {GITLEAKS_VERSION} not installed (other versions report other rules)",
-)
 def test_gitleaks_findings_are_all_redacted() -> None:
+    if _pinned_binary() is None:
+        # CI installs the pinned binary, so a missing one there is a broken workflow, not a skip.
+        if os.environ.get("CI"):
+            pytest.fail(f"CI must provide gitleaks {GITLEAKS_VERSION} on PATH")
+        pytest.skip(f"gitleaks {GITLEAKS_VERSION} not installed (other versions differ)")
     result = subprocess.run(  # noqa: S603 - our own script
         [sys.executable, str(SCRIPT), "--per-rule", "3"],
         capture_output=True,

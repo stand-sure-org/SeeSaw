@@ -6,6 +6,7 @@ import plistlib
 import re
 from pathlib import Path
 
+from seesaw.gate.app import FLUSH_TIMEOUT_S
 from seesaw.gate.config import MAX_SHUTDOWN_S
 
 TEMPLATE = (
@@ -50,8 +51,9 @@ def test_loopback_url_by_address():
 
 
 def test_launchd_waits_longer_than_the_gate_shutdown():
-    """launchd SIGKILLs after ExitTimeOut; the gate's graceful shutdown must fit inside it."""
-    assert render()["ExitTimeOut"] > MAX_SHUTDOWN_S
+    """launchd SIGKILLs after ExitTimeOut; the whole stop (loop shutdown, then the flush in
+    ``close``) must fit inside it."""
+    assert render()["ExitTimeOut"] > MAX_SHUTDOWN_S + FLUSH_TIMEOUT_S
 
 
 def test_restarts_only_after_a_failure():

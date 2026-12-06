@@ -15,8 +15,9 @@
   SEESAW_GATE_FETCH_BATCH, SEESAW_GATE_SHUTDOWN_S, SEESAW_GATE_REQUEST_TIMEOUT_S.
 
   launchd sends SIGTERM on bootout and SIGKILL after ExitTimeOut; the gate's graceful stop
-  is capped at 15 s (SEESAW_GATE_SHUTDOWN_S, default 10 s). KeepAlive restarts it only after
-  a failure (a clean SIGTERM exit stays stopped), at most every ThrottleInterval seconds.
+  is capped at 15 s (SEESAW_GATE_SHUTDOWN_S, default 10 s) plus a 5 s flush. KeepAlive
+  restarts it only after a failure (a clean SIGTERM exit stays stopped), at most every
+  ThrottleInterval seconds.
 -->
 <plist version="1.0">
 <dict>
@@ -45,7 +46,7 @@
   <key>ThrottleInterval</key>
   <integer>10</integer>
   <key>ExitTimeOut</key>
-  <integer>20</integer>
+  <integer>30</integer>
   <key>ProcessType</key>
   <string>Background</string>
   <key>StandardOutPath</key>

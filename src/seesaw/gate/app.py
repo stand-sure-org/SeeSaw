@@ -137,10 +137,12 @@ async def close(nc: Client) -> None:
 
     Never ``drain()`` a connection holding a pull subscription: nats-py's drain waits for a
     pending-queue join that pull subscriptions never complete, so it always runs into its
-    30 s timeout, and meanwhile the still-open connection keeps pull requests alive on the
-    server. Measured in G4: a nak'd event was redelivered into them, never read, until
-    ``max_deliver`` ran out and the server gave up on it: silent loss. Closing promptly ends
-    the pull requests; an unread delivery just waits for ``ack_wait``.
+    30 s timeout. Observed in G4: during that stall a nak'd event was redelivered into the
+    draining subscription and never read; under the scaled test topology (raw ``max_age``
+    20 s) it then aged out of the stream (server advisory "Unacknowledged message was
+    deleted"). With the default 1 h ``max_age`` that is a 30 s stall, past the shutdown
+    bound, rather than a loss. Closing promptly hands any unread delivery back after
+    ``ack_wait``.
     """
     try:
         await asyncio.wait_for(nc.flush(), FLUSH_TIMEOUT_S)

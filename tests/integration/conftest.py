@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+
+# The gate integration tests reuse the in-memory gate fakes (raw events, JPEGs, the oracle).
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "gate"))
+
 from harness import Server, start_server, stop_server
 
 from seesaw.nats.accounts import USERS, User

@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SeeSaw gate LaunchAgent: TEMPLATE ONLY. Installing it (substituting the placeholders, copying
+  to ~/Library/LaunchAgents and `launchctl bootstrap`) is K9's install script.
+
+  Placeholders:
+    @FNOX@     absolute path of fnox (e.g. /opt/homebrew/bin/fnox)
+    @SEESAW@   absolute path of the seesaw console script
+    @LOG_DIR@  directory for the gate log (e.g. ~/Library/Logs/SeeSaw, expanded)
+
+  No secret lives here. fnox resolves SEESAW_NATS_GATE_PASSWORD from the global fnox config
+  into the gate's environment at launch (DESIGN 9.2). The gate needs no TCC grant, so a
+  wrapper process is fine. Optional tuning: SEESAW_GATE_TICK_S, SEESAW_GATE_HEARTBEAT_S,
+  SEESAW_GATE_FETCH_BATCH, SEESAW_GATE_SHUTDOWN_S, SEESAW_GATE_REQUEST_TIMEOUT_S.
+
+  launchd sends SIGTERM on bootout and SIGKILL after ExitTimeOut; the gate's graceful stop
+  is capped at 15 s (SEESAW_GATE_SHUTDOWN_S, default 10 s). KeepAlive restarts it only after
+  a failure (a clean SIGTERM exit stays stopped), at most every ThrottleInterval seconds.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.standsure.seesaw.gate</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@FNOX@</string>
+    <string>exec</string>
+    <string>--</string>
+    <string>@SEESAW@</string>
+    <string>gate</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SEESAW_NATS_URL</key>
+    <string>nats://127.0.0.1:4222</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ExitTimeOut</key>
+  <integer>20</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_DIR@/gate.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_DIR@/gate.log</string>
+</dict>
+</plist>

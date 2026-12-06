@@ -194,6 +194,18 @@ class GateService:
         for release in releases:
             await self._release(release)
 
+    async def abandon_held(self) -> int:
+        """Hand every held event back to the server (nak, no delay) on shutdown.
+
+        The next gate gets them at once instead of after ``ack_wait`` and decides them again
+        (no payload is stored for a held event). Returns how many were handed back.
+        """
+        held, self._held = list(self._held.values()), {}
+        for h in held:
+            self.counters["abandoned"] += 1
+            await self._settle(h.delivery, "nak0", h.event.id)
+        return len(held)
+
     async def _release(self, release: Release) -> None:
         winner = self._held.get(release.winner_id)
         if winner is None:
@@ -356,6 +368,8 @@ async def _settle_op(delivery: Delivery, op: str) -> None:
         await delivery.ack()
     elif op == "nak":
         await delivery.nak(NAK_DELAY_S)
+    elif op == "nak0":
+        await delivery.nak(0)
     else:
         await delivery.term()
 

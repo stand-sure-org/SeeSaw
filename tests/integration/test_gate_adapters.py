@@ -83,8 +83,9 @@ async def test_pull_source_delivers_naks_and_acks(server: Server):
 
 
 async def test_short_fetch_leaves_no_pull_request_waiting(server: Server):
-    """A fetch below nats-py's 100 ms expires deduction would leave a pull request on the
-    server that never expires; the adapter clamps the timeout (review round 1)."""
+    """nats-py 2.17 sends ``expires = timeout - 100 us``, so even a 50 ms fetch expires on the
+    server and leaves no pull request waiting. Pins that behaviour of the locked client; the
+    runner's 150 ms floor guards a client that deducts more (review round 1)."""
     conn = await _gate(server)
     ports = await nats_ports(conn.nc, TOPOLOGY, request_timeout_s=2)
     js = conn.nc.jetstream()

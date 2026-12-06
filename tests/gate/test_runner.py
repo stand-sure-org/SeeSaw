@@ -134,8 +134,9 @@ def itertools_pairwise(xs: list[float]) -> list[tuple[float, float]]:
 
 
 async def test_fetch_timeout_is_floored_above_the_nats_expires_deduction():
-    """nats-py sends ``expires = timeout - 100 ms``; at or below 100 ms the server never
-    expires the pull request (review round 1). The floor also keeps the loop from spinning."""
+    """The fetch timeout is floored at 150 ms. nats-py 2.17 deducts only 100 us for
+    ``expires``; the floor guards a client that deducts up to 100 ms, where a shorter fetch
+    would leave a pull request that never expires (review round 1). It also stops spinning."""
     rig = Rig(config=LoopConfig(tick_interval_s=0.01, heartbeat_interval_s=30.0, fetch_batch=4))
     rig.stop_at_mono(600)
     await rig.runner.run()

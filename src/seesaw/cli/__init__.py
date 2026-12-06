@@ -1,4 +1,4 @@
-"""``seesaw`` command line: provision | account-config (DESIGN 9)."""
+"""``seesaw`` command line: provision | account-config | gate (DESIGN 8, 9)."""
 
 from __future__ import annotations
 
@@ -43,6 +43,41 @@ async def _provision(url: str) -> int:
     return 0
 
 
+def _gate(url: str | None) -> int:
+    import logging
+
+    from seesaw.gate.app import serve
+    from seesaw.gate.config import ConfigError, GateConfig
+    from seesaw.gate.nats_ports import GateNotProvisionedError
+    from seesaw.log import JsonFormatter
+
+    try:
+        config = GateConfig.from_env(os.environ, url=url)
+    except ConfigError as e:
+        print(f"seesaw gate: {e}", file=sys.stderr)
+        return 2
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(JsonFormatter())
+    logger = logging.getLogger("seesaw")
+    logger.addHandler(handler)
+    previous = logger.level
+    logger.setLevel(logging.INFO)
+    try:
+        return asyncio.run(serve(config))
+    except ConfigError as e:
+        print(f"seesaw gate: {e}", file=sys.stderr)
+        return 2
+    except GateNotProvisionedError as e:
+        print(f"seesaw gate: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:  # connection refused, auth, a corrupt scrubber rule file, ...
+        print(f"seesaw gate: cannot start ({type(e).__name__})", file=sys.stderr)
+        return 1
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous)
+
+
 def _account_config() -> int:
     from seesaw.nats.accounts import USERS, render_accounts
 
@@ -56,7 +91,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = sub.add_parser("provision", help="create or update the SEESAW streams, KV, Object Store")
     p.add_argument("--url", default=os.environ.get("SEESAW_NATS_URL", DEFAULT_URL))
     sub.add_parser("account-config", help="print the SEESAW account block for nats-server.conf")
+    g = sub.add_parser("gate", help="run the gate (raw events -> payloads + memos) until SIGTERM")
+    g.add_argument("--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL)")
     args = parser.parse_args(argv)
     if args.command == "provision":
         return asyncio.run(_provision(args.url))
+    if args.command == "gate":
+        return _gate(args.url)
     return _account_config()

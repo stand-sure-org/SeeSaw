@@ -62,11 +62,22 @@ def start_server(tmp: Path, users: tuple[User, ...] = USERS) -> Server:
         if os.environ.get("CI"):
             pytest.fail("nats-server is not installed in CI")
         pytest.skip("nats-server not on PATH")
-    port, http = _free_port(), _free_port()
     passwords = {u.name: secrets.token_urlsafe(18) for u in users}
+    # _free_port releases the port before nats-server binds it, so another process can take it
+    # in between (seen in CI). Retry with fresh ports when the server exits on a bind error.
+    for _ in range(4):
+        server = _start(tmp, users, passwords)
+        if server is not None:
+            return server
+    pytest.fail("nats-server did not start: ports kept being taken")
+
+
+def _start(tmp: Path, users: tuple[User, ...], passwords: dict[str, str]) -> Server | None:
+    port, http = _free_port(), _free_port()
     store = tmp / "js"
     conf = tmp / "nats.conf"
     log = tmp / "nats.log"
+    log.unlink(missing_ok=True)
     conf.write_text(
         f'host: 127.0.0.1\nport: {port}\nhttp: "127.0.0.1:{http}"\n'
         f"jetstream {{ store_dir: {str(store)!r}, max_file_store: 4GB, max_memory_store: 64MB }}\n"
@@ -88,6 +99,9 @@ def start_server(tmp: Path, users: tuple[User, ...] = USERS) -> Server:
             pass
         if proc.poll() is not None or time.monotonic() > deadline:
             proc.kill()
+            proc.wait()
+            if log.exists() and "address already in use" in log.read_text():
+                return None
             pytest.fail(f"nats-server did not start:\n{log.read_text() if log.exists() else ''}")
         time.sleep(0.05)
     return Server(port=port, passwords=passwords, proc=proc, log=log)

@@ -237,6 +237,28 @@ def event(n: int, **kw: Any) -> RawEvent:
     return RawEvent.model_validate(raw_event(n, **kw))
 
 
+def jpeg_bytes(
+    width: int = 800, height: int = 600, *, sof: int = 0xC0, body: int = 4096, app0: bool = True
+) -> bytes:
+    """A minimal baseline JPEG: SOI, optional APP0 (JFIF), SOFn with the dimensions, SOS, EOI.
+
+    Only the header is meaningful; the scan data is filler (a fake crop for the gate).
+    """
+
+    def segment(marker: int, payload: bytes) -> bytes:
+        return bytes([0xFF, marker]) + (len(payload) + 2).to_bytes(2, "big") + payload
+
+    out = b"\xff\xd8"
+    if app0:
+        out += segment(0xE0, b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00")
+    comps = b"\x01\x22\x00\x02\x11\x01\x03\x11\x01"
+    out += segment(
+        sof, bytes([8]) + height.to_bytes(2, "big") + width.to_bytes(2, "big") + b"\x03" + comps
+    )
+    out += segment(0xDA, b"\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00")
+    return out + bytes(body) + b"\xff\xd9"
+
+
 def assert_ordered(journal: Journal) -> None:
     """For every id: payload stored before its memo, memo before its ack."""
     seen: dict[str, list[str]] = {}

@@ -6,6 +6,7 @@ requires-python = ">=3.13"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
+    "google-re2>=1.1.20251105",
     "nats-py>=2.17,<3",
     "pydantic>=2.14,<3",
 ]

@@ -1,8 +1,15 @@
 # SeeSaw contracts v1
 
 The contract pack for consumers of SeeSaw (first of all ypka): JSON Schemas (draft
-2020-12) and golden fixtures. Design reference: `.specify/features/capture-gate/DESIGN.md`
-section 7.
+2020-12), golden fixtures, a sample consumer, and the subjects and permissions a consumer
+gets. Design reference: `.specify/features/capture-gate/DESIGN.md` sections 7 (contracts),
+8 (the gate) and 9 (NATS).
+
+| Path | What it is |
+|------|------------|
+| `*.v1.schema.json` | the open consumer schemas (below) |
+| `fixtures/` | coherent raw/payload/memo triples, plus forward-compat memos |
+| `consumer/sample_consumer.py` | a runnable consumer (nats-py only): fetch, hydrate, read a crop, settle |
 
 | Contract | Schema | Where it travels |
 |----------|--------|------------------|
@@ -33,6 +40,29 @@ the default `$JS.API` prefix and the default `_INBOX` both fail. What the user m
 
 Nothing else: no access to `SEESAW_RAW`, no writes anywhere.
 
+## Subjects and permissions
+
+What `seesaw-consumer` may publish, in the form the client sends it (the `JS.SEESAW.API.*`
+subjects are imported from SeeSaw's `$JS.API.*`; DESIGN 9.2 has the account blocks). This
+table is checked against `src/seesaw/nats/accounts.py` by `tests/contract/test_sample_consumer.py`.
+
+| Subject | Used by | For |
+|---------|---------|-----|
+| `JS.SEESAW.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.ypka` | `sub.fetch` | pull the next memos from the durable `ypka` |
+| `$JS.ACK.SEESAW_MEMOS.ypka.>` | `ack_sync`, `nak`, `in_progress`, `term` | settle a memo |
+| `JS.SEESAW.API.STREAM.INFO.KV_ax_contexts` | `js.key_value("ax_contexts")` | open the payload bucket |
+| `JS.SEESAW.API.DIRECT.GET.KV_ax_contexts.>` | `kv.get(key)` | read a payload |
+| `JS.SEESAW.API.DIRECT.GET.OBJ_SEESAW_CROPS` | `read_crop` (meta, last by subject) | read a crop's meta |
+| `JS.SEESAW.API.DIRECT.GET.OBJ_SEESAW_CROPS.>` | `read_crop` (chunks, next by subject) | read a crop's chunks |
+
+Subscribe: only `_INBOX_seesaw_consumer.>` (replies to the requests above).
+
+The memos themselves are published on `seesaw.memo.v1.<event_type>.<app_slug>` (stream
+`SEESAW_MEMOS`, 24 h). The consumer cannot subscribe to those subjects or create a filtered
+consumer: it gets every memo through the one durable, so **filter by `event_type` or `app`
+in your code**. The durable is `ypka`, pull, explicit ack, `ack_wait` 30 s, `max_deliver` 5,
+`max_ack_pending` 64, deliver all.
+
 ## Consuming a memo
 
 1. Validate against `memo.v1.schema.json` (or don't; it is open, see below).
@@ -45,6 +75,60 @@ Nothing else: no access to `SEESAW_RAW`, no writes anywhere.
    normal**: payloads expire after 24 h (`expires_at_ms`).
 5. `related_id`, when non-null (visual memos only), names another published memo/payload;
    a not-found on it also means expiry, not a broken link.
+
+### Expiry
+
+- `expires_at_ms` (on the memo and the payload, always equal) is capture time + 24 h.
+- The KV entry's TTL (24 h) runs from the gate's put, a little after capture, so a payload
+  can still be found shortly after `expires_at_ms`. Use it if it is there.
+- A payload can also go **before** `expires_at_ms`: the bucket is capped at 512 MiB and drops
+  the oldest entries when full. The sample reports not-found as `expired` (at or after
+  `expires_at_ms`) or `missing` (before it). Both are normal: work from the memo alone.
+- Crops (`crop.ref`) expire the same way (Object Store TTL 24 h); `read_crop` returns None.
+
+### Ack, redelivery and shutdown
+
+- **Ack after handling**, including when the payload is not found (retrying cannot bring it
+  back). The sample uses `ack_sync`, so a lost ack raises instead of passing silently.
+- **Redelivery happens.** A memo not acked within `ack_wait` (30 s), nak'd, or in flight when
+  your process died comes back with `msg.metadata.num_delivered` > 1. Make the handler
+  idempotent on the memo `id`. SeeSaw itself publishes each id at most once (`Nats-Msg-Id`
+  within a 1 h duplicate window).
+- **Long work:** call `msg.in_progress()` before `ack_wait` runs out.
+- **Failures:** nak with a delay (the sample uses 5 s). After 5 deliveries the server stops
+  redelivering; the sample terms the last one and logs the loss. A message that is not a
+  JSON object, or a v1 memo without a usable `payload_ref`, is a poison message: `term` it,
+  never nak it into a loop. Memos you skip (another major, unknown `event_type`) are acked.
+- **Shutdown: flush, then close. Never `drain()`** a connection holding a pull subscription.
+  nats-py's drain waits for a join that pull subscriptions never complete, so it always runs
+  into its 30 s timeout, and deliveries made during that stall are never read (DESIGN 8,
+  "Gate service as built"). An unread delivery after a prompt close simply comes back after
+  `ack_wait`.
+
+## Sample consumer
+
+`consumer/sample_consumer.py` depends on nats-py only, so it can be copied as is. Run it
+against a provisioned server:
+
+```bash
+fnox exec -- python contracts/consumer/sample_consumer.py   # SEESAW_NATS_URL optional
+```
+
+| Function | Does |
+|----------|------|
+| `connect(url, password, **options)` | connects as `seesaw-consumer` with its inbox prefix |
+| `open_memos(nc)` | API prefix `JS.SEESAW.API`, binds the durable `ypka`, opens `ax_contexts` |
+| `hydrate(kv, memo)` | the payload by `payload_ref` plus `expires_at_ms`; status `ok` / `expired` / `missing` |
+| `process(msg, kv, handler)` | decode, filter (`should_handle`), hydrate, call the handler, settle |
+| `run(memos, handler, stop=...)` | fetch and process until `stop` is set |
+| `read_crop(js, ref)` | a crop by direct gets, size and SHA-256 checked; None when expired |
+| `close(nc)` | flush and close, never drain |
+
+It restates SeeSaw's names and the v1 policy (`should_handle`, `label`) instead of importing
+`seesaw`; SeeSaw's tests check them against the source of truth, and
+`tests/integration/test_h1_handoff.py` runs it against a real gate on an ephemeral
+nats-server: raw events in, memo received, payload and expiry hydrated, crop read, every memo
+acked; plus TTL eviction, deleted payloads, nak/abandon redelivery and poison messages.
 
 `seesaw.contracts.policy` implements steps 2 and 3 as a reference (`should_handle`,
 `label`, `normalise`).

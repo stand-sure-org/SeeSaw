@@ -37,7 +37,7 @@ import signal
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from typing import Any, Literal, Protocol
 
@@ -67,6 +67,10 @@ MAX_CROP_BYTES = 16 * 1024 * 1024
 
 RETRY_DELAY_S = 5.0
 """Nak delay after a failed handler or KV read: well inside the 24 h retention."""
+
+DEFAULT_BATCH = 4
+"""Memos per fetch. ``ack_wait`` starts for the whole batch when the fetch returns; ``run``
+refreshes the waiting ones before each memo, so a batch only has to beat one handler's time."""
 
 # --- v1 consumer policy (DESIGN 7.4; the same answers as seesaw.contracts.policy) ------------
 
@@ -158,6 +162,10 @@ async def close(nc: Client) -> None:
 Status = Literal["ok", "expired", "missing"]
 
 
+async def _no_progress() -> None:
+    """``progress`` for a memo hydrated outside a delivery: nothing to extend."""
+
+
 @dataclass(frozen=True, slots=True)
 class Hydrated:
     memo: dict[str, Any]
@@ -170,6 +178,9 @@ class Hydrated:
     """Capture time + 24 h, from the memo (the payload carries the same value)."""
     now_ms: int
     num_delivered: int = 1
+    progress: Callable[[], Awaitable[None]] = _no_progress
+    """Extend the ack deadline (the delivery's ``in_progress``). Call it at least every
+    ``ACK_WAIT_S`` (30 s) during long work, or the memo is redelivered while still in hand."""
 
     @property
     def expires_in_ms(self) -> int:
@@ -229,7 +240,8 @@ def _well_formed(memo: Mapping[str, Any]) -> bool:
     return (
         bucket == KV_BUCKET
         and isinstance(memo.get("id"), str)
-        and isinstance(memo.get("expires_at_ms"), int)
+        and isinstance(expires := memo.get("expires_at_ms"), int)
+        and not isinstance(expires, bool)  # bool is an int; true is not a timestamp
     )
 
 
@@ -266,7 +278,10 @@ async def process(
         return "poison"
     delivered = msg.metadata.num_delivered
     try:
-        hydrated = await hydrate(kv, memo, now_ms=now_ms, num_delivered=delivered)
+        hydrated = replace(
+            await hydrate(kv, memo, now_ms=now_ms, num_delivered=delivered),
+            progress=msg.in_progress,
+        )
         await handler(hydrated)
     except Exception as exc:
         if delivered >= MAX_DELIVER:
@@ -290,14 +305,16 @@ async def run(
     handler: Handler,
     *,
     stop: asyncio.Event,
-    batch: int = 16,
+    batch: int = DEFAULT_BATCH,
     fetch_timeout_s: float = 1.0,
     retry_delay_s: float = RETRY_DELAY_S,
 ) -> Counter[str]:
     """Fetch and process until ``stop`` is set; returns a count of outcomes.
 
-    Work that may outlast ``ACK_WAIT_S`` (30 s) should call ``msg.in_progress()`` to extend
-    it; otherwise the memo is redelivered while still being handled."""
+    ``ack_wait`` (30 s) starts for every memo of a batch when the fetch returns. So before
+    each memo is handled, the memos still waiting behind it get ``in_progress``: a batch
+    then only has to beat one handler's time, not the sum. A handler whose own work may
+    outlast ``ACK_WAIT_S`` calls ``h.progress()`` (see ``Hydrated.progress``)."""
     outcomes: Counter[str] = Counter()
     while not stop.is_set():
         try:
@@ -308,8 +325,10 @@ async def run(
             log.warning("fetch failed (%s); retrying in 1 s", type(exc).__name__)
             await asyncio.sleep(1.0)
             continue
-        for msg in msgs:
+        for i, msg in enumerate(msgs):
             try:
+                for waiting in msgs[i:]:  # this one and those behind it
+                    await waiting.in_progress()
                 outcomes[await process(msg, memos.kv, handler, retry_delay_s=retry_delay_s)] += 1
             except (NatsError, TimeoutError) as exc:  # the ack itself failed: redelivered later
                 log.warning("settle failed (%s)", type(exc).__name__)

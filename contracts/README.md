@@ -96,7 +96,12 @@ in your code**. The durable is `ypka`, pull, explicit ack, `ack_wait` 30 s, `max
   within a 1 h duplicate window). That does not dedupe content: if the gate crashes right
   after an aggregate's memo, the rest of the burst can come back as a second memo under
   another id (a known gap, DESIGN 8 "Still open" (1), pinned by a test).
-- **Long work:** call `msg.in_progress()` before `ack_wait` runs out.
+- **Long work:** `ack_wait` (30 s) runs from the fetch, for every memo in the batch. The
+  sample's `run` sends `in_progress` to each memo still waiting in a batch before the next
+  one is handled, so a batch only has to beat one handler's time (the default batch is 4).
+  A handler whose own work may outlast 30 s calls `await h.progress()` (the delivery's
+  `in_progress`) at least every 30 s. Otherwise the memo is redelivered while still in
+  hand, possibly to another worker, and each lapse uses one of the 5 deliveries.
 - **Failures:** nak with a delay (the sample uses 5 s). After 5 deliveries the server stops
   redelivering; the sample terms the last one and logs the loss. A message that is not a
   JSON object, or a v1 memo without a usable `payload_ref`, is a poison message: `term` it,
@@ -120,9 +125,9 @@ fnox exec -- python contracts/consumer/sample_consumer.py   # SEESAW_NATS_URL op
 |----------|------|
 | `connect(url, password, **options)` | connects as `seesaw-consumer` with its inbox prefix |
 | `open_memos(nc)` | API prefix `JS.SEESAW.API`, binds the durable `ypka`, opens `ax_contexts` |
-| `hydrate(kv, memo)` | the payload by `payload_ref` plus `expires_at_ms`; status `ok` / `expired` / `missing` |
+| `hydrate(kv, memo)` | the payload by `payload_ref` plus `expires_at_ms`; status `ok` / `expired` / `missing`; `h.progress()` extends the ack deadline |
 | `process(msg, kv, handler)` | decode, filter (`should_handle`), hydrate, call the handler, settle |
-| `run(memos, handler, stop=...)` | fetch and process until `stop` is set |
+| `run(memos, handler, stop=...)` | fetch (4 at a time) and process until `stop` is set, keeping waiting memos alive |
 | `read_crop(js, ref)` | a crop by direct gets, size and SHA-256 checked; None when expired |
 | `close(nc)` | flush and close, never drain |
 

@@ -13,18 +13,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.util
 import json
-import sys
 import time
 from collections import Counter
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any
 
 import pytest
 from gate_fakes import jpeg_bytes, raw_event, ulid
-from harness import Conn, Server, connect
+from harness import SAMPLE_PATH, Conn, Server, connect, load_sample
 from nats.js.errors import NotFoundError
 
 from seesaw.contracts.models import Memo, Payload
@@ -39,20 +36,7 @@ from seesaw.nats.provision import provision
 from seesaw.nats.topology import TOPOLOGY, Topology
 from seesaw.privacy.scrubber import GitleaksScrubber
 
-SAMPLE_PATH = Path(__file__).resolve().parents[2] / "contracts" / "consumer" / "sample_consumer.py"
-
-
-def _load_sample() -> Any:
-    spec = importlib.util.spec_from_file_location("sample_consumer", SAMPLE_PATH)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-sc = _load_sample()
+sc = load_sample()
 
 H1 = replace(TOPOLOGY, gate=replace(TOPOLOGY.gate, ack_wait_s=6.0))
 MODEL = ModelConfig(window_ms=1000, park_ms=2000)
@@ -460,3 +444,61 @@ async def test_redelivery_nak_in_progress_and_term_under_the_consumer_permission
     assert seen == {failing["id"]: 2, abandoned["id"]: 2}
     assert violations(errors1) == violations(errors2) == []
     assert await gate_view(server, fast) == (3, 0, 0)
+
+
+async def test_slow_handler_on_a_batch_is_not_redelivered(server: Server):
+    """PR #19 review: ``ack_wait`` (2 s here) starts for a whole batch when the fetch returns.
+    Three memos in one batch are handled in 1.2 s each (3.6 s in all), and a fourth works for
+    3 s calling ``h.progress()`` half way. A second worker polls the same durable all along
+    (a ypka restart overlap, or two workers): a memo whose deadline lapsed while waiting
+    would be redelivered to it. Every memo is handled once, by the first worker."""
+    fast = replace(TOPOLOGY, ypka=replace(TOPOLOGY.ypka, ack_wait_s=2.0))
+    await provision_as_gate(server, fast)
+    gate = await connect(server, GATE)
+    js = gate.nc.jetstream(timeout=2)
+    future = now_ms() + 3_600_000
+    pairs = [fixture_pair(n, future) for n in range(1, 5)]
+    for memo, payload in pairs:
+        await publish_memo(js, memo, payload)
+    await gate.nc.close()
+    long_id = pairs[-1][0]["id"]
+
+    nc, errors = await connect_sample(server)
+    memos = await sc.open_memos(nc)
+    seen: list[tuple[str, int]] = []
+
+    async def slow(h: Any) -> None:
+        if h.memo["id"] == long_id:
+            await asyncio.sleep(1.5)
+            await h.progress()
+            await asyncio.sleep(1.5)
+        else:
+            await asyncio.sleep(1.2)
+        seen.append((h.memo["id"], h.num_delivered))
+
+    # the second worker starts once the first holds the batch
+    first = asyncio.create_task(
+        run_sample_until(memos, slow, lambda: len(seen) == 4, timeout=30, batch=4)
+    )
+    await asyncio.sleep(0.3)
+    nc2, errors2 = await connect_sample(server)
+    other = await sc.open_memos(nc2)
+    stolen: list[tuple[str, int]] = []
+
+    async def record(h: Any) -> None:
+        stolen.append((h.memo["id"], h.num_delivered))
+
+    stop2 = asyncio.Event()
+    second = asyncio.create_task(sc.run(other, record, stop=stop2, fetch_timeout_s=0.3))
+    outcomes = await first
+    await asyncio.sleep(fast.ypka.ack_wait_s + 0.5)  # a lapsed memo would be back by now
+    stop2.set()
+    await asyncio.wait_for(second, 5)
+    for c in (nc, nc2):
+        await sc.close(c)
+
+    assert stolen == []
+    assert outcomes == Counter(handled=4)
+    assert sorted(seen) == sorted((m["id"], 1) for m, _ in pairs)
+    assert violations(errors) == violations(errors2) == []
+    assert await gate_view(server, fast) == (4, 0, 0)

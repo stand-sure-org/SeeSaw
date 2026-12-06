@@ -8,6 +8,7 @@ that restatement in step with the source of truth, and pin how each delivery is 
 from __future__ import annotations
 
 import ast
+import asyncio
 import importlib.util
 import json
 import re
@@ -230,6 +231,9 @@ class FakeMsg:
     async def term(self) -> None:
         self.settled.append("term")
 
+    async def in_progress(self) -> None:
+        self.settled.append("in_progress")
+
 
 def msg_for(memo: dict[str, Any], **kw: Any) -> FakeMsg:
     return FakeMsg(json.dumps(memo).encode(), **kw)
@@ -317,6 +321,92 @@ async def test_handled_memo_with_a_malformed_payload_ref_is_poison():
     msg = msg_for(memo)
     assert await sc.process(msg, FakeKv(), handler) == "poison"
     assert msg.settled == ["term"]
+
+
+@pytest.mark.parametrize("value", [True, False, "1796376400000", 1.5, None])
+async def test_memo_with_a_non_integer_expiry_is_poison(value: Any):
+    """``bool`` is an ``int`` in Python; ``true`` must not read as 1 ms after the epoch."""
+    memo = {**memo_fixture(), "expires_at_ms": value}
+
+    async def handler(h: Any) -> None:
+        raise AssertionError("never called")
+
+    msg = msg_for(memo)
+    assert await sc.process(msg, FakeKv(), handler) == "poison"
+    assert msg.settled == ["term"]
+
+
+async def test_handler_can_extend_the_ack_deadline_with_progress():
+    """Long work (LLM prep) calls ``h.progress()``, which is the delivery's ``in_progress``."""
+    memo, payload = memo_fixture(), payload_fixture()
+    kv = FakeKv({memo["id"]: json.dumps(payload).encode()})
+    msg = msg_for(memo)
+
+    async def handler(h: Any) -> None:
+        await h.progress()
+        await h.progress()
+
+    assert await sc.process(msg, kv, handler) == "handled"
+    assert msg.settled == ["in_progress", "in_progress", "ack"]
+
+
+async def test_hydrate_without_a_delivery_has_a_harmless_progress():
+    memo, payload = memo_fixture(), payload_fixture()
+    kv = FakeKv({memo["id"]: json.dumps(payload).encode()})
+    h = await sc.hydrate(kv, memo, now_ms=0)
+    await h.progress()
+
+
+@dataclass
+class FakeSub:
+    batches: list[list[FakeMsg]]
+    stop: Any
+    sizes: list[int] = field(default_factory=list)
+
+    async def fetch(self, batch: int, timeout: float) -> list[FakeMsg]:
+        self.sizes.append(batch)
+        if not self.batches:
+            self.stop.set()
+            raise TimeoutError
+        return self.batches.pop(0)
+
+
+async def test_run_keeps_the_waiting_memos_of_a_batch_alive():
+    """``ack_wait`` starts for a whole batch when the fetch returns. Before each memo is
+    handled, every memo still waiting in the batch gets ``in_progress``, so a slow handler
+    never lets the ones behind it time out and be redelivered."""
+    memo, payload = memo_fixture(), payload_fixture()
+    kv = FakeKv({memo["id"]: json.dumps(payload).encode()})
+    msgs = [msg_for(memo) for _ in range(3)]
+    trace: list[tuple[int, list[str]]] = []
+
+    async def handler(h: Any) -> None:
+        trace.append((len(trace), [list(m.settled) for m in msgs]))
+
+    stop = asyncio.Event()
+    sub = FakeSub([msgs], stop)
+    memos = sc.Memos(nc=None, js=None, sub=sub, kv=kv)
+    outcomes = await sc.run(memos, handler, stop=stop, batch=3)
+
+    assert outcomes == {"handled": 3}
+    # when handler k starts, memos k.. have each been refreshed once per earlier step + this one
+    assert [t[1] for t in trace] == [
+        [["in_progress"], ["in_progress"], ["in_progress"]],
+        [["in_progress", "ack"], ["in_progress", "in_progress"], ["in_progress", "in_progress"]],
+        [
+            ["in_progress", "ack"],
+            ["in_progress", "in_progress", "ack"],
+            ["in_progress", "in_progress", "in_progress"],
+        ],
+    ]
+
+
+async def test_run_fetches_small_batches_by_default():
+    stop = asyncio.Event()
+    sub = FakeSub([], stop)
+    await sc.run(sc.Memos(nc=None, js=None, sub=sub, kv=FakeKv()), None, stop=stop)
+    assert sub.sizes == [sc.DEFAULT_BATCH]
+    assert sc.DEFAULT_BATCH <= 4
 
 
 async def test_handler_failure_naks_with_a_delay_for_redelivery():

@@ -298,3 +298,101 @@ def test_contract_fixtures_are_unchanged_by_the_real_scrubber() -> None:
                 assert SCRUBBER.scrub(value) == (value, {}), raw_file.parent.name
                 checked += 1
     assert checked >= 10
+
+
+# --- review round 1 (PR #16) -------------------------------------------------------------------
+
+
+def test_finding_overlapping_a_marker_is_clipped_not_dropped() -> None:
+    block = PLANTERS["private-key"](rng())
+    cut = block[: len(block) // 2]  # no END line: the block runs to the end of the text
+    body = cut.split("\n")[1]
+    once, counts = SCRUBBER.scrub(f"{cut}\n$ make\nlog: [REDACTED:github-pat] done")
+    assert body not in once
+    assert "[REDACTED:github-pat]" in once
+    assert counts.get("seesaw-private-key-block", 0) >= 1
+    assert SCRUBBER.scrub(once) == (once, {})
+
+
+def test_marker_with_an_unknown_id_is_not_protected() -> None:
+    token = github_pat(rng())
+    once, counts = SCRUBBER.scrub("[REDACTED:" + token + "]")
+    assert token not in once
+    assert counts
+    assert SCRUBBER.scrub(once) == (once, {})
+
+
+def test_url_userinfo_runs_to_the_last_at_sign() -> None:
+    value = "clone https://bob:" + "p@ss1234" + "@host.example/x"
+    once, counts = SCRUBBER.scrub(value)
+    assert once == "clone https://host.example/x"
+    assert counts == {"url-userinfo": 1}
+    assert SCRUBBER.scrub(once) == (once, {})
+
+
+def test_sanitize_url_userinfo_runs_to_the_last_at_sign() -> None:
+    assert sanitize_url("https://bob:" + "p@ss1234" + "@host/x") == "https://host/x"
+
+
+@pytest.mark.parametrize(
+    ("template", "words"),
+    [
+        ('pass{}word = "correct horse battery staple"', ["correct", "horse", "battery", "staple"]),
+        ("export PGPASS{}WORD='my db pass'", ["my db pass", " db ", "pass'"]),
+        ('pass{}word = "unterminated value runs on', ["unterminated", "value", "runs"]),
+    ],
+)
+def test_quoted_assignment_with_spaces_loses_every_word(template: str, words: list[str]) -> None:
+    once, counts = SCRUBBER.scrub(template.format(""))
+    for word in words:
+        assert word not in once
+    assert counts.get("seesaw-secret-assignment") == 1
+    assert SCRUBBER.scrub(once) == (once, {})
+
+
+class _Clock:
+    """A fake monotonic clock: every reading is one second after the last."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        self.now += 1.0
+        return self.now
+
+
+def test_budget_is_checked_after_the_rule_loop() -> None:
+    # One reading sets the deadline, then one per rule: budget == rule_count seconds lets
+    # every in-loop check pass, so only a check after the loop can raise.
+    n = SCRUBBER.rule_count
+    scrubber = GitleaksScrubber(budget_ms=n * 1000.0, clock=_Clock())
+    with pytest.raises(ScrubBudgetExceeded):
+        scrubber.scrub("nothing secret here")
+
+
+def test_budget_is_checked_after_merging() -> None:
+    n = SCRUBBER.rule_count
+    scrubber = GitleaksScrubber(budget_ms=(n + 1) * 1000.0, clock=_Clock())
+    with pytest.raises(ScrubBudgetExceeded):
+        scrubber.scrub(github_pat(rng()))
+    assert GitleaksScrubber(budget_ms=(n + 2) * 1000.0, clock=_Clock()).scrub("x") == ("x", {})
+
+
+@settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(
+    kind=st.sampled_from(sorted(PLANTERS)),
+    marker=st.sampled_from(["github-pat", "seesaw-high-entropy", "url-userinfo", "x"]),
+    sep=st.sampled_from(["", " ", "\n", "=", ":"]),
+    marker_first=st.booleans(),
+    seed=st.integers(0, 10_000),
+)
+def test_secrets_next_to_markers_never_survive(
+    kind: str, marker: str, sep: str, marker_first: bool, seed: int
+) -> None:
+    planted = PLANTERS[kind](seeded(seed))
+    parts = [f"[REDACTED:{marker}]", planted]
+    if not marker_first:
+        parts.reverse()
+    once, _ = SCRUBBER.scrub(f"a {sep.join(parts)} b")
+    assert secret_part(kind, planted) not in once
+    assert SCRUBBER.scrub(once) == (once, {})

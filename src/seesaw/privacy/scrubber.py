@@ -8,10 +8,14 @@ Redaction replaces each finding with ``[REDACTED:<rule_id>]``: the whole match f
 rules (trimmed of quotes and whitespace), the secret group for SeeSaw's. Overlapping spans
 are merged into one region, named after the finding that starts first, then the longest, then
 a gitleaks rule over a SeeSaw one, and counted once.
-URL userinfo (``scheme://user:pass@host``) is removed outright, not replaced by a marker, so a
-URL stays parseable. Scrubbing is idempotent: findings that overlap an existing marker are
-ignored, so ``scrub(scrub(x)[0])`` returns the same text and no counts (the gate re-scrubs
-capture's output and merges both counts).
+URL userinfo (``scheme://user:pass@host``, up to the last ``@`` before the path) is removed
+outright, not replaced by a marker, so a URL stays parseable.
+
+Scrubbing is idempotent: an existing marker (``[REDACTED:<id>]`` with an id this scrubber can
+emit) is copied through. A finding whose secret lies wholly inside markers is ignored; one that
+only overlaps a marker is clipped to the text around it, so nothing outside the marker leaks.
+``scrub(scrub(x)[0])`` returns the same text and no counts (the gate re-scrubs capture's output
+and merges both counts).
 """
 
 from __future__ import annotations
@@ -35,8 +39,9 @@ from seesaw.privacy.rules import (
 DEFAULT_BUDGET_MS = 200.0
 """Hard ceiling per call (the target is <= 25 ms per 8 KiB); exceeding it drops the frame."""
 
-MARKER_RE = re2.compile(r"\[REDACTED:[A-Za-z0-9_.-]+\]")
-USERINFO_RE = re2.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^\s/?#@\[\]]+@)")
+# Greedy and "@" allowed inside, so userinfo runs to the last "@" before "/", "?" or "#"
+# (WHATWG): "https://u:p@ss@host" loses "u:p@ss@", not just "u:p@".
+USERINFO_RE = re2.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)([^\s/?#\[\]]+@)")
 USERINFO_RULE = "url-userinfo"
 
 
@@ -102,7 +107,10 @@ SEESAW_RULES: tuple[tuple[Rule, Callable[[str], bool] | None], ...] = (
     _seesaw_rule(
         "seesaw-secret-assignment",
         r"(?i)\b[A-Za-z0-9_.-]*(?:secret|token|passwd|password|apikey|api_key)"
-        r"[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*[\"']?([^\s\"',;]{3,})",
+        r"[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*"
+        # A quoted value is taken whole, spaces included, up to its closing quote or the end
+        # of the line (a cut-off value); otherwise the bare value up to a delimiter.
+        r"(?:\"([^\"\n]{3,})\"?|'([^'\n]{3,})'?|([^\s\"',;]{3,}))",
         ("secret", "token", "passwd", "password", "apikey", "api_key"),
     ),
     _seesaw_rule(
@@ -137,7 +145,12 @@ SEESAW_ALLOWLIST = Allowlist(
 class GitleaksScrubber:
     """Thread-safe after construction (compiled patterns are immutable)."""
 
-    def __init__(self, rules: RuleSet | None = None, budget_ms: float = DEFAULT_BUDGET_MS):
+    def __init__(
+        self,
+        rules: RuleSet | None = None,
+        budget_ms: float = DEFAULT_BUDGET_MS,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         base = rules or load_rules()
         self._rules: tuple[Rule, ...] = base.rules + tuple(r for r, _ in SEESAW_RULES)
         self._checks: dict[str, Callable[[str], bool]] = {
@@ -145,7 +158,14 @@ class GitleaksScrubber:
         }
         self._allowlist = base.allowlist
         self._budget_s = budget_ms / 1000.0
+        self._clock = clock
         self._version = base.version
+        # Only markers this scrubber can emit are protected: "[REDACTED:<token>]" in captured
+        # text is not a marker, so the token inside it is still found.
+        ids = sorted({r.id for r in self._rules} | {USERINFO_RULE}, key=len, reverse=True)
+        self._marker_re = compile_re(
+            r"\[REDACTED:(?:" + "|".join(re2.escape(i) for i in ids) + r")\]"
+        )
 
     @property
     def version(self) -> str:
@@ -155,33 +175,23 @@ class GitleaksScrubber:
     def rule_count(self) -> int:
         return len(self._rules)
 
+    @property
+    def marker_re(self) -> Any:
+        """Matches the markers this scrubber emits (and protects on re-scrub)."""
+        return self._marker_re
+
+    def _check_budget(self, deadline: float) -> None:
+        if self._clock() > deadline:
+            raise ScrubBudgetExceeded(f"over {self._budget_s * 1000:.0f} ms")
+
     def scrub(self, value: str) -> tuple[str, Mapping[str, int]]:
-        value.encode("utf-8")  # a lone surrogate raises here: fail closed
-        deadline = time.monotonic() + self._budget_s
+        text, spans, userinfo = self.redaction_spans(value)
         counts: Counter[str] = Counter()
-
-        text, n = USERINFO_RE.subn(r"\1", value)
-        if n:
-            counts[USERINFO_RULE] += n
-
-        markers = [m.span() for m in MARKER_RE.finditer(text)]
-        lowered = text.lower()
-        findings: list[tuple[int, int, str]] = []
-        for rule in self._rules:
-            if time.monotonic() > deadline:
-                raise ScrubBudgetExceeded(f"over {self._budget_s * 1000:.0f} ms")
-            if rule.keywords and not any(k in lowered for k in rule.keywords):
-                continue
-            for m in rule.regex.finditer(text):
-                span = self._finding(rule, m, text, markers)
-                if span is not None:
-                    findings.append((*span, rule.id))
-
-        if not findings:
-            return text, dict(counts)
+        if userinfo:
+            counts[USERINFO_RULE] += userinfo
         out = []
         cursor = 0
-        for start, end, rid in _merge(findings):
+        for start, end, rid in spans:
             out.append(text[cursor:start])
             out.append(f"[REDACTED:{rid}]")
             counts[rid] += 1
@@ -189,9 +199,36 @@ class GitleaksScrubber:
         out.append(text[cursor:])
         return "".join(out), dict(counts)
 
+    def redaction_spans(self, value: str) -> tuple[str, list[tuple[int, int, str]], int]:
+        """What ``scrub`` replaces: the text after URL userinfo removal, the merged
+        ``(start, end, rule_id)`` spans in it, and how many userinfo parts were removed.
+        Raises as ``scrub`` does (the cross-check uses the spans to check every character).
+        """
+        value.encode("utf-8")  # a lone surrogate raises here: fail closed
+        deadline = self._clock() + self._budget_s
+        text, userinfo = USERINFO_RE.subn(r"\1", value)
+
+        markers = [m.span() for m in self._marker_re.finditer(text)]
+        lowered = text.lower()
+        findings: list[tuple[int, int, str]] = []
+        for rule in self._rules:
+            self._check_budget(deadline)
+            if rule.keywords and not any(k in lowered for k in rule.keywords):
+                continue
+            for m in rule.regex.finditer(text):
+                findings += [(s, e, rule.id) for s, e in self._finding(rule, m, text, markers)]
+        self._check_budget(deadline)
+        if not findings:
+            return text, [], userinfo
+        merged = _merge(findings)
+        self._check_budget(deadline)
+        return text, merged, userinfo
+
     def _finding(
         self, rule: Rule, m: Any, text: str, markers: list[tuple[int, int]]
-    ) -> tuple[int, int] | None:
+    ) -> list[tuple[int, int]]:
+        """The spans to redact for one regex match: none, one, or several when the redacted
+        region overlaps existing markers (the markers themselves are kept)."""
         m_start, m_end = m.span()
         # gitleaks trims newlines around the match
         while m_start < m_end and text[m_start] == "\n":
@@ -199,7 +236,7 @@ class GitleaksScrubber:
         while m_end > m_start and text[m_end - 1] == "\n":
             m_end -= 1
         if m_start == m_end:
-            return None
+            return []
         start, end = m_start, m_end
         groups = len(m.groups())
         if rule.secret_group and rule.secret_group <= groups:
@@ -211,34 +248,58 @@ class GitleaksScrubber:
                     start, end = s, e
                     break
         if start < 0 or end <= start:
-            return None
+            return []
         secret = text[start:end]
         if rule.entropy and shannon_entropy(secret) <= rule.entropy:
-            return None
+            return []
         check = self._checks.get(rule.id)
         if check is not None and not check(secret):
-            return None
-        if any(s < end and start < e for s, e in markers):
-            return None  # already redacted (idempotent re-scrub)
+            return []
+        if not _outside(start, end, markers, text):
+            return []  # the secret is already redacted (idempotent re-scrub)
         match = text[m_start:m_end]
         line_start = text.rfind("\n", 0, m_start) + 1
         line_end = text.find("\n", m_end)
         line = text[line_start : len(text) if line_end < 0 else line_end]
         if rule.id.startswith("seesaw-"):
             if SEESAW_ALLOWLIST.allows(secret, match, line):
-                return None
+                return []
         elif self._allowlist is not None and self._allowlist.allows(secret, match, line):
-            return None
+            return []
         if any(a.allows(secret, match, line) for a in rule.allowlists):
-            return None
+            return []
         if rule.redact_group:
-            return start, end
+            return _outside(start, end, markers, text)
         # Whole match, without the delimiters some rules consume around the value.
-        while m_start < m_end and text[m_start] in _DELIMITERS:
-            m_start += 1
-        while m_end > m_start and text[m_end - 1] in _DELIMITERS:
-            m_end -= 1
-        return (m_start, m_end) if m_end > m_start else (start, end)
+        return _outside(m_start, m_end, markers, text) or _outside(start, end, markers, text)
+
+
+def _outside(
+    start: int, end: int, markers: list[tuple[int, int]], text: str | None = None
+) -> list[tuple[int, int]]:
+    """``[start, end)`` minus the marker spans. With ``text``, each piece is trimmed of
+    delimiters and empty pieces dropped; without, any non-empty piece counts."""
+    pieces: list[tuple[int, int]] = []
+    cursor = start
+    for s, e in markers:
+        if e <= cursor or s >= end:
+            continue
+        if s > cursor:
+            pieces.append((cursor, s))
+        cursor = max(cursor, e)
+    if cursor < end:
+        pieces.append((cursor, end))
+    if text is None:
+        return pieces
+    trimmed = []
+    for s, e in pieces:
+        while s < e and text[s] in _DELIMITERS:
+            s += 1
+        while e > s and text[e - 1] in _DELIMITERS:
+            e -= 1
+        if e > s:
+            trimmed.append((s, e))
+    return trimmed
 
 
 def _merge(findings: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:

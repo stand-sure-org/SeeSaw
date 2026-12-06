@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 from gate_fakes import jpeg_bytes, raw_event, ulid
 from harness import Conn, Server, connect
+from nats.js.errors import NotFoundError
 
 from seesaw.contracts.models import Memo, Payload
 from seesaw.gate.app import close
@@ -167,6 +168,24 @@ async def wait_for_memos(server: Server, topology: Topology, n: int, timeout: fl
     while (await gate_view(server, topology))[0] < n:
         assert time.monotonic() < deadline, "the gate did not publish the memos in time"
         await asyncio.sleep(0.1)
+
+
+async def wait_evicted(server: Server, keys: list[str], timeout: float = 15) -> None:
+    """Poll as the gate until every payload key reads as not found (the server's TTL timer)."""
+    conn = await connect(server, GATE)
+    try:
+        kv = await conn.nc.jetstream(timeout=2).key_value("ax_contexts")
+        deadline = time.monotonic() + timeout
+        for key in keys:
+            while True:
+                try:
+                    await kv.get(key)
+                except NotFoundError:
+                    break
+                assert time.monotonic() < deadline, f"payload {key} was not evicted in time"
+                await asyncio.sleep(0.1)
+    finally:
+        await conn.nc.close()
 
 
 async def connect_sample(server: Server) -> tuple[Any, list[str]]:
@@ -313,7 +332,7 @@ async def test_payload_evicted_by_its_ttl_is_not_found_and_the_memo_still_acked(
     gate = await start_gate(server, short)
     await wait_for_memos(server, short, 2)
     await gate.stop()
-    await asyncio.sleep(3.0)  # past the 2 s payload TTL
+    await wait_evicted(server, [fresh["id"], old["id"]])  # past the 2 s payload TTL
 
     nc, errors = await connect_sample(server)
     memos = await sc.open_memos(nc)

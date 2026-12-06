@@ -93,7 +93,9 @@ in your code**. The durable is `ypka`, pull, explicit ack, `ack_wait` 30 s, `max
 - **Redelivery happens.** A memo not acked within `ack_wait` (30 s), nak'd, or in flight when
   your process died comes back with `msg.metadata.num_delivered` > 1. Make the handler
   idempotent on the memo `id`. SeeSaw itself publishes each id at most once (`Nats-Msg-Id`
-  within a 1 h duplicate window).
+  within a 1 h duplicate window). That does not dedupe content: if the gate crashes right
+  after an aggregate's memo, the rest of the burst can come back as a second memo under
+  another id (a known gap, DESIGN 8 "Still open" (1), pinned by a test).
 - **Long work:** call `msg.in_progress()` before `ack_wait` runs out.
 - **Failures:** nak with a delay (the sample uses 5 s). After 5 deliveries the server stops
   redelivering; the sample terms the last one and logs the loss. A message that is not a

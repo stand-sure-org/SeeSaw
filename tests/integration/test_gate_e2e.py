@@ -52,16 +52,18 @@ E2E = replace(
     TOPOLOGY,
     raw=replace(TOPOLOGY.raw, max_age_s=20.0, duplicate_window_s=2.0),
     memos=replace(TOPOLOGY.memos, duplicate_window_s=20.0),
-    gate=replace(TOPOLOGY.gate, ack_wait_s=3.5),
+    gate=replace(TOPOLOGY.gate, ack_wait_s=6.0),
 )
 MODEL = ModelConfig(window_ms=1000, park_ms=2000)
 LOOP = LoopConfig(
     tick_interval_s=0.05, heartbeat_interval_s=30.0, fetch_batch=16, error_backoff_s=0.1
 )
-OLD_MEMO_DUP_WINDOW_S = 4.0
+OLD_MEMO_DUP_WINDOW_S = 7.0
 """DESIGN v1.2's memo duplicate_window (2 min), scaled: shorter than the outage below."""
-DOWNTIME_S = 5.0
+DOWNTIME_S = 8.0
 CROP_W, CROP_H = 800, 600
+REQUEST_TIMEOUT_S = 0.5
+"""A local server answers in ms; small enough that the scaled ack_wait covers a stall."""
 
 SCRUBBER = GitleaksScrubber(budget_ms=5000)
 """The real scrubber; a generous budget so a slow CI runner never turns into scrub_failure."""
@@ -72,7 +74,7 @@ def test_scaled_timing_chain():
     assert E2E.raw.max_age_s <= E2E.memos.duplicate_window_s <= E2E.memos.max_age_s
     assert E2E.raw.duplicate_window_s <= E2E.raw.max_age_s  # the server refuses otherwise
     assert E2E.gate.max_deliver == MAX_DELIVER  # the gate reads it from the default topology
-    check_timing(LOOP.tick_interval_s, E2E, MODEL)
+    check_timing(LOOP.tick_interval_s, REQUEST_TIMEOUT_S, E2E, MODEL)
 
 
 # --- the 100 raw events ----------------------------------------------------------------
@@ -268,7 +270,7 @@ async def start_gate(
     server: Server, wrap: Callable[[MemoPublisher], MemoPublisher] | None = None
 ) -> Gate:
     conn = await connect(server, GATE)
-    ports = await nats_ports(conn.nc, E2E, request_timeout_s=2)
+    ports = await nats_ports(conn.nc, E2E, request_timeout_s=REQUEST_TIMEOUT_S)
     clock = SystemClock()
     service = GateService(
         model=heuristic_model(MODEL),
@@ -454,7 +456,7 @@ async def test_restart_control_short_memo_duplicate_window_duplicates(server: Se
 
     async def run(wrap: Callable[[MemoPublisher], MemoPublisher] | None) -> Gate:
         conn = await connect(server, GATE)
-        ports = await nats_ports(conn.nc, short, request_timeout_s=2)
+        ports = await nats_ports(conn.nc, short, request_timeout_s=REQUEST_TIMEOUT_S)
         service = GateService(
             model=heuristic_model(MODEL),
             store=ports.store,

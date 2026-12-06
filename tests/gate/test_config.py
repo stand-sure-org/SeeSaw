@@ -7,7 +7,13 @@ from dataclasses import replace
 
 import pytest
 
-from seesaw.gate.config import ConfigError, GateConfig, check_timing
+from seesaw.gate.config import (
+    HANDLE_BLOCKING_CALLS,
+    HOLD_MARGIN_MS,
+    ConfigError,
+    GateConfig,
+    check_timing,
+)
 from seesaw.gate.model import ModelConfig
 from seesaw.nats.topology import TOPOLOGY
 
@@ -77,6 +83,7 @@ def test_password_never_in_repr_or_errors():
         ("SEESAW_GATE_SHUTDOWN_S", "0"),
         ("SEESAW_GATE_SHUTDOWN_S", "16"),  # must stay under the LaunchAgent ExitTimeOut
         ("SEESAW_GATE_REQUEST_TIMEOUT_S", "0"),
+        ("SEESAW_GATE_REQUEST_TIMEOUT_S", "6"),  # over the cap: ack_wait could not hold
     ],
 )
 def test_invalid_values_name_the_variable(var: str, value: str):
@@ -85,7 +92,17 @@ def test_invalid_values_name_the_variable(var: str, value: str):
 
 
 def test_default_timing_fits_inside_ack_wait():
-    check_timing(GateConfig.from_env(_env()).tick_interval_s, TOPOLOGY, ModelConfig())
+    cfg = GateConfig.from_env(_env())
+    check_timing(cfg.tick_interval_s, cfg.request_timeout_s, TOPOLOGY, ModelConfig())
+
+
+def test_blocking_calls_of_one_handle_count_against_ack_wait():
+    """The tick can slip by one handle, which blocks on up to HANDLE_BLOCKING_CALLS requests
+    (KV get, KV create, memo publish, ack) of ``request_timeout_s`` each (review round 1)."""
+    with pytest.raises(ConfigError, match="ack_wait"):
+        check_timing(0.25, 30.0, TOPOLOGY, ModelConfig())
+    longest = max(5000, 6000) + 250 + HANDLE_BLOCKING_CALLS * 5000 + HOLD_MARGIN_MS
+    assert longest <= TOPOLOGY.gate.ack_wait_s * 1000  # the 5 s cap still fits the defaults
 
 
 def test_hold_longer_than_ack_wait_is_refused():
@@ -94,4 +111,4 @@ def test_hold_longer_than_ack_wait_is_refused():
     cfg = GateConfig.from_env(_env())
     slow = replace(TOPOLOGY, gate=replace(TOPOLOGY.gate, ack_wait_s=6.0))
     with pytest.raises(ConfigError, match="ack_wait"):
-        check_timing(cfg.tick_interval_s, slow, ModelConfig())
+        check_timing(cfg.tick_interval_s, cfg.request_timeout_s, slow, ModelConfig())

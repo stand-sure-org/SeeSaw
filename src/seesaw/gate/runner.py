@@ -2,8 +2,9 @@
 
 ``GateService`` must see ``handle`` and ``tick`` one call at a time (DESIGN 8), so the tick
 does not get its own task: the loop fetches with a timeout no longer than the time to the next
-tick, handles what arrived, then ticks and heartbeats when they are due. A bucket therefore
-closes at most one tick interval late.
+tick, handles what arrived (ticking between messages when one is due), then ticks and
+heartbeats when they are due. A bucket therefore closes at most one tick interval plus one
+``handle`` late.
 
 The runner defines the two ports it consumes beyond the gate's own: ``RawSource`` (the durable
 pull consumer) and ``HealthSink`` (core NATS heartbeats).
@@ -66,8 +67,10 @@ class LoopConfig:
     tick_interval_s: float
     heartbeat_interval_s: float
     fetch_batch: int
-    min_fetch_s: float = 0.05
-    """Floor on the fetch timeout, so a due tick can never make the loop spin."""
+    min_fetch_s: float = 0.15
+    """Floor on the fetch timeout, so a due tick can never make the loop spin. Above 100 ms
+    so a pull request's ``expires`` (the timeout less nats-py's deduction: 100 us in 2.17,
+    100 ms in some clients) always stays positive and the server expires it."""
     error_backoff_s: float = 1.0
     """Pause after a failed fetch (e.g. while reconnecting)."""
 
@@ -134,7 +137,11 @@ class GateRunner:
             for delivery in batch:  # the whole batch, even if stop arrived meanwhile
                 started = self._clock.monotonic_ms()
                 await self._gate.handle(delivery)
-                self._observe(self._clock.monotonic_ms() - started)
+                done = self._clock.monotonic_ms()
+                self._observe(done - started)
+                if done >= next_tick:  # a slow batch delays the tick by one handle, not all
+                    await self._gate.tick()
+                    next_tick = done + tick_ms
         await self._shutdown()
 
     async def _shutdown(self) -> None:

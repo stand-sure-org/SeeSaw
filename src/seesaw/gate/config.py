@@ -24,7 +24,17 @@ MAX_SHUTDOWN_S = 15.0
 """Upper bound for the graceful shutdown; the LaunchAgent's ExitTimeOut is longer."""
 
 HOLD_MARGIN_MS = 1000
-"""Slack between the longest hold and ``ack_wait`` (handling time, a slow tick)."""
+"""Slack between the longest hold and ``ack_wait``."""
+
+HANDLE_BLOCKING_CALLS = 4
+"""Requests one ``handle`` can block on, each up to ``request_timeout_s``: KV get, KV
+create, memo publish, ack. The runner ticks between messages, so a stalled NATS delays a tick
+by at most one handle. (A ``visual`` event also reads its crop: a few direct gets of a ~200 KB
+JPEG; covered by ``HOLD_MARGIN_MS`` only while NATS answers.)"""
+
+MAX_REQUEST_TIMEOUT_S = 5.0
+"""Cap so that, with the defaults, window/park + tick + 4 x 5 s + margin (27.25 s) still fits
+inside the 30 s ``ack_wait``."""
 
 URL_ENV = "SEESAW_NATS_URL"
 TICK_ENV = "SEESAW_GATE_TICK_S"
@@ -65,7 +75,9 @@ class GateConfig:
                 env, FETCH_BATCH_ENV, int, 16, lo=1, hi=TOPOLOGY.gate.max_ack_pending
             ),
             shutdown_timeout_s=_read(env, SHUTDOWN_ENV, float, 10.0, lo=0.5, hi=MAX_SHUTDOWN_S),
-            request_timeout_s=_read(env, REQUEST_TIMEOUT_ENV, float, 5.0, lo=0.1, hi=60.0),
+            request_timeout_s=_read(
+                env, REQUEST_TIMEOUT_ENV, float, 5.0, lo=0.1, hi=MAX_REQUEST_TIMEOUT_S
+            ),
         )
 
 
@@ -89,18 +101,27 @@ def _read[N: (int, float)](
     return value
 
 
-def check_timing(tick_interval_s: float, topology: Topology, model: ModelConfig) -> None:
+def check_timing(
+    tick_interval_s: float, request_timeout_s: float, topology: Topology, model: ModelConfig
+) -> None:
     """Every hold must end well inside ``ack_wait``.
 
     A text event is held until its bucket closes (``window_ms``), a ``visual`` event at most
-    ``park_ms``; either is released on the first tick after that. If a hold outlives
+    ``park_ms``; either is released on the first tick after that, which can slip by one tick
+    interval plus one ``handle`` (``HANDLE_BLOCKING_CALLS`` requests of up to
+    ``request_timeout_s`` each when NATS stalls). If a hold outlives
     ``ack_wait`` the server redelivers the held event (``held_redelivered``) and, worse, a
     second gate instance could decide it again.
     """
-    longest = max(model.window_ms, model.park_ms) + tick_interval_s * 1000 + HOLD_MARGIN_MS
+    longest = (
+        max(model.window_ms, model.park_ms)
+        + tick_interval_s * 1000
+        + HANDLE_BLOCKING_CALLS * request_timeout_s * 1000
+        + HOLD_MARGIN_MS
+    )
     ack_wait_ms = topology.gate.ack_wait_s * 1000
     if longest > ack_wait_ms:
         raise ConfigError(
-            f"longest hold {longest:.0f} ms (window/park + tick + margin) exceeds the "
+            f"longest hold {longest:.0f} ms (window/park + tick + one handle + margin) exceeds the "
             f"consumer ack_wait {ack_wait_ms:.0f} ms"
         )

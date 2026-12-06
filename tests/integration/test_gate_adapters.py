@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import pytest
@@ -78,6 +79,26 @@ async def test_pull_source_delivers_naks_and_acks(server: Server):
     assert await ports.source.fetch(4, 0.2) == []
     info = await conn.nc.jetstream().consumer_info(TOPOLOGY.gate.stream, TOPOLOGY.gate.durable)
     assert info.num_ack_pending == 0
+    await conn.nc.close()
+
+
+async def test_short_fetch_leaves_no_pull_request_waiting(server: Server):
+    """A fetch below nats-py's 100 ms expires deduction would leave a pull request on the
+    server that never expires; the adapter clamps the timeout (review round 1)."""
+    conn = await _gate(server)
+    ports = await nats_ports(conn.nc, TOPOLOGY, request_timeout_s=2)
+    js = conn.nc.jetstream()
+    assert await ports.source.fetch(16, 0.05) == []
+    cap = await connect(server, CAPTURE)
+    cjs = cap.nc.jetstream(prefix=CAPTURE.api_prefix, timeout=2)
+    await cjs.publish("seesaw.raw.v1.content", b"raw-1", stream="SEESAW_RAW")
+    await cap.nc.close()
+    got = await ports.source.fetch(16, 0.25)
+    assert [d.data for d in got] == [b"raw-1"]
+    await got[0].ack()
+    await asyncio.sleep(0.3)  # let every pull request reach its expiry
+    info = await js.consumer_info(TOPOLOGY.gate.stream, TOPOLOGY.gate.durable)
+    assert info.num_waiting == 0
     await conn.nc.close()
 
 

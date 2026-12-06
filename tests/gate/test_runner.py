@@ -133,11 +133,34 @@ def itertools_pairwise(xs: list[float]) -> list[tuple[float, float]]:
     return list(itertools.pairwise(xs))
 
 
-async def test_fetch_timeout_is_floored_so_the_loop_never_spins():
+async def test_fetch_timeout_is_floored_above_the_nats_expires_deduction():
+    """nats-py sends ``expires = timeout - 100 ms``; at or below 100 ms the server never
+    expires the pull request (review round 1). The floor also keeps the loop from spinning."""
     rig = Rig(config=LoopConfig(tick_interval_s=0.01, heartbeat_interval_s=30.0, fetch_batch=4))
-    rig.stop_at_mono(200)
+    rig.stop_at_mono(600)
     await rig.runner.run()
-    assert min(rig.source.timeouts) >= 0.05
+    assert LoopConfig(0.25, 30.0, 16).min_fetch_s >= 0.15
+    assert min(rig.source.timeouts) >= 0.15
+
+
+async def test_a_slow_batch_still_ticks_between_messages():
+    """Each handle blocks 1 s (a stalled KV): the tick may slip by one handle, never by a
+    whole batch, so held events are not left past ack_wait (review round 1)."""
+    rig = Rig(Publish(classification()))
+    slow_get = rig.store.get
+
+    async def stalled_get(key: str) -> bytes | None:
+        rig.clock.mono += 1000
+        return await slow_get(key)
+
+    rig.store.get = stalled_get  # type: ignore[method-assign]
+    rig.source.batches = [[delivery(rig.journal, raw_event(n), seq=n) for n in range(1, 17)]]
+    rig.source.on_fetch = lambda n: rig.runner.stop() if n == 1 else None
+    await rig.runner.run()
+    assert len(rig.publisher.memos()) == 16
+    gaps = [b - a for a, b in itertools_pairwise(rig.ticks)]
+    assert len(rig.ticks) >= 16
+    assert max(gaps) <= 250 + 1000 + 10  # one tick interval plus one handle
 
 
 async def test_held_events_are_released_by_a_later_tick_in_order():

@@ -93,7 +93,7 @@ async def serve(
     stop overran. Setup errors raise: ``ConfigError``, ``GateNotProvisionedError``, connection
     and scrubber-load errors (the CLI maps them to exit codes)."""
     model_config = model_config or ModelConfig()
-    check_timing(config.tick_interval_s, topology, model_config)
+    check_timing(config.tick_interval_s, config.request_timeout_s, topology, model_config)
     if scrubber is None:
         from seesaw.privacy.scrubber import GitleaksScrubber
 

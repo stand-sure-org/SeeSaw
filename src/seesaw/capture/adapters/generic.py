@@ -20,8 +20,8 @@ TEXT_CASCADE: tuple[tuple[str, TextSource], ...] = (
 )
 
 
-def _is_focused(node: AxNode) -> bool:
-    return node.attr("AXFocused") is True
+def _is_focused(node: AxNode, probe: Probe) -> bool:
+    return probe.attr(node, "AXFocused") is True
 
 
 class GenericAdapter:

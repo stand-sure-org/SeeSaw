@@ -18,7 +18,7 @@ import random
 import sys
 
 import pytest
-from ax_fakes import FakeAxReader, FakeNode, Many, chain, cyclic, text_area, window
+from ax_fakes import TIMEOUTS_SERVED, FakeAxReader, FakeNode, Many, chain, cyclic, text_area, window
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from planted import github_pat, seeded
@@ -184,6 +184,29 @@ def test_children_timeout_during_walk_is_partial() -> None:
     assert "children_timeout" in ex.reasons
 
 
+def test_focused_attribute_timeout_during_the_walk_is_partial_and_stops_the_walk() -> None:
+    hung = [FakeNode(role="AXGroup", timeouts=frozenset({"AXFocused"})) for _ in range(10)]
+    ex = extract(FakeAxReader(window=window("Electron", kids=hung)))
+    assert ex.health == "partial"
+    assert "attr_timeout" in ex.reasons
+    assert sum(1 for node in hung if node.reads) == 1  # a hung app is not walked further
+    assert ex.nodes_visited == 2
+
+
+def test_focused_attribute_timeout_without_title_is_timeout() -> None:
+    hung = FakeNode(role="AXGroup", timeouts=frozenset({"AXFocused"}))
+    ex = extract(FakeAxReader(window=window(title=None, kids=[hung])))
+    assert ex.health == "timeout"
+
+
+def test_children_timeout_stops_the_walk() -> None:
+    later = FakeNode(role="AXGroup", kids=[focused_leaf()])
+    root = window(kids=[FakeNode(role="AXGroup", kids=TIMED_OUT), later])
+    ex = extract(FakeAxReader(window=root))
+    assert later.child_limits == []
+    assert ex.text is None
+
+
 # --- the bounded walk (never recurse AXChildren unbounded) -----------------------------------
 
 
@@ -323,7 +346,10 @@ def hostile_tree(rng: random.Random, depth: int = 0) -> AxNode | object:
 @given(seed=st.integers(0, 2**32 - 1))
 def test_any_hostile_tree_gives_a_valid_bounded_extraction(seed: int) -> None:
     rng = seeded(seed)
-    reader = FakeAxReader(window=hostile_tree(rng), element=hostile_tree(rng))  # type: ignore[arg-type]
+    TIMEOUTS_SERVED.clear()
+    win = hostile_tree(rng)
+    element = hostile_tree(rng) if rng.random() < 0.5 else None  # half the time: walk
+    reader = FakeAxReader(window=win, element=element)  # type: ignore[arg-type]
     ex = extract(reader)
     assert ex.nodes_visited <= LIMITS.max_nodes + 2
     assert len(set(ex.reasons)) == len(ex.reasons)
@@ -331,3 +357,5 @@ def test_any_hostile_tree_gives_a_valid_bounded_extraction(seed: int) -> None:
         assert value is None or (isinstance(value, str) and value.strip())
     assert ex.text is None or len(ex.text) <= LIMITS.max_text_chars
     assert (ex.text is None) == (ex.text_source == "none")
+    if TIMEOUTS_SERVED:  # no path may swallow a timeout: it must reach ax_health
+        assert ex.health in ("partial", "timeout")

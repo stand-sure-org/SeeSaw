@@ -14,6 +14,9 @@ from typing import overload
 
 from seesaw.capture.ports import TIMED_OUT, AxNode, TimedOut
 
+TIMEOUTS_SERVED: list[str] = []
+"""Every ``TIMED_OUT`` any fake handed out (tests clear it), to prove none is swallowed."""
+
 
 @dataclass(eq=False)
 class FakeNode:
@@ -34,6 +37,7 @@ class FakeNode:
     def attr(self, name: str) -> object | TimedOut | None:
         self.reads.append(name)
         if name in self.timeouts:
+            TIMEOUTS_SERVED.append(name)
             return TIMED_OUT
         return self.attrs.get(name)
 
@@ -41,6 +45,7 @@ class FakeNode:
         self.child_limits.append(limit)
         kids = self.kids
         if kids is TIMED_OUT:
+            TIMEOUTS_SERVED.append("children")
             return TIMED_OUT
         if callable(kids):
             return kids()
@@ -106,10 +111,14 @@ class FakeAxReader:
 
     def focused_window(self, pid: int) -> AxNode | TimedOut | None:
         self.calls.append("focused_window")
+        if self.window is TIMED_OUT:
+            TIMEOUTS_SERVED.append("focused_window")
         return self.window
 
     def focused_element(self, pid: int) -> AxNode | TimedOut | None:
         self.calls.append("focused_element")
+        if self.element is TIMED_OUT:
+            TIMEOUTS_SERVED.append("focused_element")
         return self.element
 
     def set_attr(self, node: AxNode, name: str, value: object) -> bool:

@@ -66,13 +66,18 @@ class Probe:
         self.limited = True
         self.note(reason)
 
-    def text(self, node: AxNode, name: str) -> str | None:
-        """A non-blank ``str`` attribute, else None. Anything else (numbers, bools, bytes,
-        raw AX objects) is ignored so it can never leave the adapter (FR-005)."""
+    def attr(self, node: AxNode, name: str) -> object | None:
+        """Every attribute read goes through here, so a timeout always reaches ax_health."""
         value = node.attr(name)
         if value is TIMED_OUT:
             self.timeout("attr_timeout")
             return None
+        return value
+
+    def text(self, node: AxNode, name: str) -> str | None:
+        """A non-blank ``str`` attribute, else None. Anything else (numbers, bools, bytes,
+        raw AX objects) is ignored so it can never leave the adapter (FR-005)."""
+        value = self.attr(node, name)
         if isinstance(value, str) and value.strip():
             return value
         return None
@@ -84,12 +89,13 @@ def is_secure(node: AxNode) -> bool:
 
 
 def walk(
-    root: AxNode, match: Callable[[AxNode], bool], limits: WalkLimits, probe: Probe
+    root: AxNode, match: Callable[[AxNode, Probe], bool], limits: WalkLimits, probe: Probe
 ) -> AxNode | None:
     """Breadth-first search below ``root`` (``root`` itself is not visited) for the first node
     that ``match`` accepts, within ``limits``. Hitting a cap notes ``node_budget``,
-    ``depth_limit`` or ``fanout_limit``; a child list that times out notes
-    ``children_timeout``."""
+    ``depth_limit`` or ``fanout_limit``. The first timeout (a child list, or any read
+    ``match`` makes through ``probe``) stops the walk: the app is not answering, and each
+    further read could cost another messaging timeout."""
     queue: deque[tuple[AxNode, int]] = deque([(root, 0)])
     visited = 0
     while queue:
@@ -100,7 +106,7 @@ def walk(
         kids = node.children(limits.max_children + 1)
         if kids is TIMED_OUT:
             probe.timeout("children_timeout")
-            continue
+            return None
         taken = list(islice(kids, limits.max_children + 1))  # the reader may ignore limit
         if len(taken) > limits.max_children:
             probe.limit("fanout_limit")
@@ -111,8 +117,10 @@ def walk(
                 return None
             visited += 1
             probe.nodes_visited += 1
-            if match(child):
+            if match(child, probe):
                 return child
+            if probe.timed_out:
+                return None
             queue.append((child, depth + 1))
     return None
 

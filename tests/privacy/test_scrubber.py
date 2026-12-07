@@ -109,6 +109,27 @@ def test_truncated_private_key_block_is_redacted_to_the_end() -> None:
     assert sum(counts.values()) >= 1
 
 
+def test_private_key_block_without_its_begin_line_is_redacted_from_the_start() -> None:
+    """PR #22: a terminal tail keeps the END line and loses BEGIN; the body must still go."""
+    block = PLANTERS["private-key"](rng(), lines=20)
+    body = block.split("\n")[1:-1]
+    orphan = "\n".join(body[5:]) + "\n" + block.rsplit("\n", 1)[1]
+    text, counts = SCRUBBER.scrub(orphan + "\n$ git status\nclean")
+    assert text.endswith("\n$ git status\nclean")
+    assert not any(line[i : i + 16] in text for line in body for i in range(0, 49))
+    assert counts.get("seesaw-private-key-tail") == 1
+
+
+def test_whole_private_key_block_keeps_the_text_before_it() -> None:
+    """The BEGIN-less rule must not swallow the prompt before a complete block."""
+    block = PLANTERS["private-key"](rng())
+    text, counts = SCRUBBER.scrub("$ cat id_rsa\n" + block + "\n$ ls")
+    assert text.startswith("$ cat id_rsa\n[REDACTED:")
+    assert text.endswith("]\n$ ls")
+    assert block.split("\n")[1] not in text
+    assert "seesaw-private-key-tail" not in counts
+
+
 def test_url_userinfo_is_removed_not_marked() -> None:
     text, counts = SCRUBBER.scrub("clone https://bob:" + "hunter2x@git.example.com/repo.git")
     assert text == "clone https://git.example.com/repo.git"

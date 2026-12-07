@@ -158,21 +158,63 @@ def clip_text(value: str, limit: int, probe: Probe) -> tuple[str | None, bool]:
     return kept, True
 
 
+PEM_KEY_MARKER = re.compile(r"-----(BEGIN|END)[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----")
+KEY_LOOKBACK_CHARS = 64 * 1024
+"""How far before a tail's start to look for an open private-key block (PR #22). A PEM or
+OpenSSH key is a few KiB; a block longer than this could still be missed by the adapter,
+and the scrubber's ``seesaw-private-key-tail`` rule is the second line."""
+
+
+def _outside_key_block(before: str, text: str, probe: Probe) -> str | None:
+    """Fail closed when a tail starts inside a private-key block (review round 1, PR #22).
+
+    Cutting a buffer from the front can drop a key's BEGIN line and keep its body, which no
+    scrubber rule anchored on BEGIN can match. If the text ``before`` the cut leaves a block
+    open, or the kept text's first marker is an END line, everything up to and including
+    that END line goes; an open block with no END in the kept text drops the whole text."""
+    last = None
+    for m in PEM_KEY_MARKER.finditer(before):
+        last = m.group(1)
+    open_block = last == "BEGIN"
+    while True:
+        first = PEM_KEY_MARKER.search(text)
+        if first is None:
+            if open_block:
+                probe.note("private_key_cut")
+                return None
+            return text
+        if first.group(1) == "BEGIN":
+            if open_block:  # body of a block with no END, then a new block
+                probe.note("private_key_cut")
+                text = text[first.start() :]
+            return text
+        probe.note("private_key_cut")
+        newline = text.find("\n", first.end())
+        if newline < 0:
+            return None
+        text = text[newline + 1 :]
+        open_block = False
+        if not text.strip():
+            return None
+
+
 def clip_tail(value: str, limits: TailLimits, probe: Probe) -> tuple[str | None, bool]:
     """The newest text of a terminal buffer (AC2.2), keeping the END: trailing blank rows are
     trimmed, then at most ``max_lines`` lines and ``max_bytes`` UTF-8 bytes. Whole leading
     lines go first; if the newest line alone is over the cap it is cut at whitespace (a token
     is never cut in two), and with no whitespace to cut at it is dropped (fail closed,
     ``text_unbounded``). Only a window of ``2 * (max_bytes + 1)`` characters is ever split,
-    so a huge scrollback is never split whole. Returns (text, truncated); trimming the
-    blank rows is not truncation."""
+    so a huge scrollback is never split whole. A tail that would start inside a private-key
+    block loses the block's remainder, or everything (``private_key_cut``). Returns (text,
+    truncated); trimming the blank rows is not truncation."""
     value = value.rstrip()
     if not value:
         return None, False
     # A char is >= 1 byte and CRLF -> LF at most halves the window, so after normalising the
     # window still holds more than max_bytes whenever anything was left out before it.
     lo = max(0, len(value) - 2 * (limits.max_bytes + 1))
-    rows = value[lo:].replace("\r\n", "\n").split("\n")
+    window = value[lo:].replace("\r\n", "\n")
+    rows = window.split("\n")
     truncated = lo > 0
     partial = False  # whether the kept text may start in the middle of a token
     if len(rows) > limits.max_lines:
@@ -184,7 +226,10 @@ def clip_tail(value: str, limits: TailLimits, probe: Probe) -> tuple[str | None,
         kept = raw[-limits.max_bytes :]
         text = kept.decode("utf-8", "ignore")
         whole_chars = len(text.encode("utf-8")) == len(kept)
-        partial = not (whole_chars and raw[-limits.max_bytes - 1 : -limits.max_bytes].isspace())
+        before_space = raw[-limits.max_bytes - 1 : -limits.max_bytes].isspace()
+        partial = not ((whole_chars and before_space) or text[:1].isspace())
+        if not partial:
+            text = text.lstrip()  # the cut fell on whitespace: keep the line, not the blank
         truncated = True
     if partial:
         newline = text.find("\n")
@@ -196,9 +241,16 @@ def clip_tail(value: str, limits: TailLimits, probe: Probe) -> tuple[str | None,
                 probe.note("text_unbounded")
                 return None, False
             text = text[space.end() :]
+    # ``text`` is a suffix of ``window``; everything before it is what the cut left out.
+    before = value[max(0, lo - KEY_LOOKBACK_CHARS) : lo] + window[: len(window) - len(text)]
+    guarded = _outside_key_block(before, text, probe)
+    if guarded is None:
+        return None, False
+    if len(guarded) != len(text):
+        truncated = True
     if truncated:
         probe.note("text_clipped")
-    return text, truncated
+    return guarded, truncated
 
 
 @dataclass(slots=True)

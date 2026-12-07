@@ -27,7 +27,7 @@ from ax_fakes import (
 from capture_fakes import FakePublisher, rig
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from planted import github_pat, seeded
+from planted import github_pat, private_key_block, seeded
 
 from seesaw.capture.adapters.base import Probe, TailLimits, WalkLimits, clip_tail
 from seesaw.capture.adapters.generic import GenericAdapter
@@ -35,6 +35,7 @@ from seesaw.capture.adapters.registry import default_registry
 from seesaw.capture.adapters.terminal import TERMINAL_BUNDLE_IDS, TerminalAdapter
 from seesaw.capture.ports import TIMED_OUT, AppInfo, Extraction
 from seesaw.contracts.models import Ax, RawEvent
+from seesaw.privacy.scrubber import GitleaksScrubber
 
 PID = 91
 TAIL = TailLimits()
@@ -392,3 +393,118 @@ def test_capture_service_publishes_a_terminal_tail_event() -> None:
     assert event.text.value == lines(60, start=140)
     assert doc["text"]["truncated"] is True
     assert doc["ax"]["health"] == "ok"
+
+
+# --- review round 1 (PR #22): a tail that starts inside a private key ------------------------
+
+KEY_LINES = 80
+
+
+def key_session(
+    seed: int, after: int, algo: str = "RSA ", end: bool = True, key_lines: int = KEY_LINES
+) -> tuple[str, list[str]]:
+    """``cat id_rsa`` of an 80-line key, then ``after`` command lines. Returns the buffer and
+    the key's body lines (built from fragments, never a literal)."""
+    block = private_key_block(seeded(seed), lines=key_lines, algo=algo)
+    rows = block.split("\n")
+    if not end:
+        rows = rows[:-1]
+    commands = [f"$ make step{i}" for i in range(after)]
+    return "\n".join(["$ cat ~/.ssh/id_rsa", *rows, *commands]) + "\n", rows[1 : key_lines + 1]
+
+
+def leaks(text: str | None, body: list[str]) -> list[str]:
+    """Any 16-char run of a key body line that survived."""
+    if not text:
+        return []
+    return [line[i : i + 16] for line in body for i in range(49) if line[i : i + 16] in text]
+
+
+def test_tail_starting_inside_a_key_drops_the_body_through_the_end_line() -> None:
+    value, body = key_session(1, after=10)
+    text, truncated, reasons = tail(value)
+    assert text == "\n".join(f"$ make step{i}" for i in range(10))
+    assert truncated
+    assert "private_key_cut" in reasons
+    assert leaks(text, body) == []
+
+
+def test_tail_inside_a_key_with_no_end_line_yet_is_dropped_whole() -> None:
+    value, _ = key_session(2, after=0, end=False)
+    assert tail(value) == (None, False, ("private_key_cut",))
+
+
+def test_begin_line_before_the_split_window_is_still_seen() -> None:
+    """A 26 KB key body with no END yet: BEGIN lies before the 16 KiB window, in the lookback."""
+    value, _ = key_session(6, after=0, end=False, key_lines=400)
+    assert value.index("BEGIN") < len(value) - 2 * (TAIL.max_bytes + 1)
+    assert tail(value) == (None, False, ("private_key_cut",))
+
+
+def test_orphan_end_line_at_the_buffer_start_drops_the_body() -> None:
+    """Scrollback already evicted the BEGIN line: nothing was cut, the guard still applies."""
+    value, body = key_session(3, after=3)
+    orphan = value.split("\n", 2)[2]  # no "$ cat" line, no BEGIN line
+    text, truncated, reasons = tail(orphan)
+    assert text == "$ make step0\n$ make step1\n$ make step2"
+    assert truncated
+    assert "private_key_cut" in reasons
+    assert leaks(text, body) == []
+
+
+def test_complete_key_inside_the_tail_is_left_for_the_scrubber() -> None:
+    whole = "$ cat k\n" + private_key_block(seeded(4)) + "\n$ ls"
+    assert tail(whole) == (whole, False, ())
+
+
+def test_key_after_the_cut_is_closed_by_an_earlier_end() -> None:
+    """A block that ended before the cut does not make the tail look open."""
+    old, _ = key_session(5, after=200)
+    text, truncated, reasons = tail(old)
+    assert text == "\n".join(f"$ make step{i}" for i in range(140, 200))
+    assert truncated
+    assert "private_key_cut" not in reasons
+
+
+@settings(max_examples=40, deadline=None)
+@given(
+    after=st.integers(0, 70),
+    seed=st.integers(0, 2**16),
+    algo=st.sampled_from(["RSA ", "OPENSSH ", "EC ", ""]),
+    end=st.booleans(),
+)
+def test_no_key_body_reaches_the_published_event(
+    after: int, seed: int, algo: str, end: bool
+) -> None:
+    """End to end with the real scrubber: wherever the 60-line window starts in the key, no
+    16-char run of a body line is published."""
+    value, body = key_session(seed, after, algo, end)
+    reader = FakeAxReader(window=window("zsh"), element=text_area(value=value))
+    r = rig(reader=reader, resolver=default_registry(), scrubber=GitleaksScrubber())
+    app = AppInfo(pid=4242, bundle_id="com.mitchellh.ghostty", name="Ghostty")
+    r.service.on_launch(app)
+    r.service.signal(app.pid, "AXValueChanged")
+    r.clock.advance(1000)
+    r.service.step()
+    pub = FakePublisher()
+    asyncio.run(r.service.flush(pub))
+    for _, data, _ in pub.sent:
+        event = RawEvent.model_validate_json(data)
+        assert leaks(event.text.value if event.text else None, body) == []
+
+
+# --- review round 1 (PR #22) nit: a byte cut on a whitespace boundary keeps the line ---------
+
+
+def test_byte_cut_landing_before_whitespace_keeps_the_newest_line() -> None:
+    newest = " tail " + "w " * 40 + "\nend"
+    value = "older\n" + "x" * 30 + newest
+    text, truncated, _ = tail(value, TailLimits(max_bytes=len(newest)))
+    assert text == newest.lstrip()
+    assert truncated
+
+
+def test_byte_cut_landing_on_a_newline_keeps_the_rest() -> None:
+    value = "oldline" + "\nnew one\nnewest"
+    text, _, _ = tail(value, TailLimits(max_bytes=len("\nnew one\nnewest")))
+    assert text == "new one\nnewest"

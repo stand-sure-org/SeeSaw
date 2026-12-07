@@ -68,10 +68,12 @@ def jwt(rng: random.Random) -> str:
     return f"{head}.{body}.{_rand(rng, ALNUM + '_-', 43)}"
 
 
-def private_key_block(rng: random.Random) -> str:
+def private_key_block(rng: random.Random, lines: int = 6, algo: str = "RSA ") -> str:
+    """A PEM-shaped block built from fragments; ``lines`` 64-char body lines, ``algo`` e.g.
+    ``"RSA "``, ``"OPENSSH "``, ``"EC "`` or ``""``."""
     dash = "-" * 5
-    body = "\n".join(_rand(rng, ALNUM + "+/", 64) for _ in range(6))
-    kind = "RSA " + "PRIVATE KEY"
+    body = "\n".join(_rand(rng, ALNUM + "+/", 64) for _ in range(lines))
+    kind = algo + "PRIVATE KEY"
     return f"{dash}BEGIN {kind}{dash}\n{body}\n{dash}END {kind}{dash}"
 
 

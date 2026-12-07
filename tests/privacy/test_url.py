@@ -343,8 +343,17 @@ def test_sanitize_urls_in_text_is_idempotent(words: list[str]) -> None:
 
 @pytest.mark.parametrize(
     "hostile",
-    ["a." * 40_000, "a.a/" * 20_000, "https://" * 10_000, "data:" * 20_000, "%25" * 30_000],
-    ids=["dots", "dotted-paths", "schemes", "data", "encoded"],
+    [
+        "a." * 40_000,
+        "a.a/" * 20_000,
+        "https://" * 10_000,
+        "data:" * 20_000,
+        "%25" * 30_000,
+        "[" + ":" * 60_000 + "/",
+        "[" + "0:" * 30_000 + "/x",
+        "u:" + "@" * 30_000 + "[" + ":" * 30_000 + "/",
+    ],
+    ids=["dots", "dotted-paths", "schemes", "data", "encoded", "ipv6", "ipv6-hex", "userinfo"],
 )
 def test_hostile_titles_and_urls_stay_linear(hostile: str) -> None:
     """Word by word with anchored matches: no quadratic backtracking on a 64 KiB title."""

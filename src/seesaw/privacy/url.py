@@ -209,9 +209,10 @@ _OPAQUE_START = re.compile(
 )
 _HOST_PREFIX = re.compile(
     # A dotted name, localhost, IPv4, or a bracketed IPv6 address (with a ":" in it, so "[1]"
-    # is not one), and a port. Bare IPv6 is not taken: it would swallow "10:30".
+    # is not one), and a port. Bare IPv6 is not taken: it would swallow "10:30". The first
+    # class has no ":", so the two runs cannot trade characters (no quadratic backtracking).
     r"(?:(?:[\w-]+\.)+[A-Za-z]{2,}|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}"
-    r"|\[[0-9A-Fa-f:.]*:[^\]\s/?#]*\])(?::\d{1,5})?"
+    r"|\[[0-9A-Fa-f.]*:[^\]\s/?#]*\])(?::\d{1,5})?"
 )
 
 

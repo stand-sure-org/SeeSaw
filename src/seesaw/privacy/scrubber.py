@@ -65,14 +65,31 @@ def _key_shaped(secret: str) -> bool:
 
 AWS_SECRET_LEN = 40
 BASE64_MIN_ENTROPY = 4.3
-"""Above every 40-char path tried (3.9-4.2); random base64 of 40 chars is 4.4 and up."""
+"""Random base64 of 40 chars scores 4.38 and up (2,000 samples); the 40-char paths tried 3.9-4.3."""
 PADDED_MIN_ENTROPY = 4.0
+MAX_WORDY = 0.45
+"""Paths are words: the share of characters in runs of 3+ lowercase letters. 0 of 242 real
+40-char path runs (700,000 paths on the owner's disk) were under it, and 0.4% of random keys
+over it (DESIGN 5.1)."""
+_WORD_RUN = compile_re(r"[a-z]{3,}")
+_NUMBER_SEGMENT = compile_re(r"\A[0-9]{2,}\z")
+"""A path segment that is a number (``14``, ``2018``, ``000001``): rare inside a random key."""
+_WORD_SEGMENT = compile_re(r"\A[A-Z]?[a-z]{4,}\z")
+"""A path segment that is a word (``share``, ``Support``); about 1% of random keys have one,
+so it is only held against a window glued to more text, where paths are the common case."""
 
 
-def _base64_shaped(secret: str) -> bool:
-    """A bare standard-base64 secret: exactly 40 chars (the AWS secret access key shape), or
-    ``=``-padded and 32+ chars. Either way upper, lower and a digit or "+", high entropy and few
-    slashes, so file paths (many slashes, repeated letters, low entropy) are left alone."""
+def _wordy(body: str) -> float:
+    return sum(len(w) for w in _WORD_RUN.findall(body)) / len(body)
+
+
+def _base64_shaped(secret: str, *, glued: bool = False) -> bool:
+    """A bare standard-base64 secret: exactly 40 chars with a "/" or "+" (the AWS secret access
+    key shape), or ``=``-padded and 32+ chars. Either way: upper, lower and a digit or "+"; few
+    slashes; high entropy; not made of words (``_wordy``); no segment that is a number. When it
+    is only part of a longer run (``glued`` by "/" to more text), no segment may be a word: that is
+    what keeps windows of paths such as ``…/include/llvm/Support/UnicodeCharRanges`` and
+    ``thanos/<ulid>/chunks`` out."""
     body = secret.rstrip("=")
     padded = body != secret
     if not padded and (len(secret) != AWS_SECRET_LEN or not any(c in "/+" for c in secret)):
@@ -82,10 +99,50 @@ def _base64_shaped(secret: str) -> bool:
     upper = any(c.isupper() for c in body)
     lower = any(c.islower() for c in body)
     other = any(c.isdigit() or c == "+" for c in body)
-    slashes = body.count("/")
-    if not (upper and lower and other) or slashes > max(4, len(body) // 16) or "//" in body:
+    if not (upper and lower and other):
+        return False
+    if body.count("/") > (2 + len(body) // 32 if padded else 4):
+        return False
+    if _wordy(body) >= MAX_WORDY:
+        return False
+    segments = body.split("/")
+    if any(_NUMBER_SEGMENT.search(g) for g in segments):
+        return False
+    if glued and any(_WORD_SEGMENT.search(g) for g in segments):
         return False
     return shannon_entropy(body) > (PADDED_MIN_ENTROPY if padded else BASE64_MIN_ENTROPY)
+
+
+PADDED_TAILS = 6
+"""Padded candidates tried in a run, longest first: the whole run, then from after each of its
+last slashes (so a path in front of a base64 file name is not taken with it)."""
+
+
+def _base64_windows(run: str) -> list[tuple[int, int]]:
+    """The secret-shaped spans in a base64 run, which can be glued by "/" to a path or another
+    token: 40-char windows that start at the run's start or after a "/" and end at its end or
+    before a "/", and the longest padded tail that passes. Linear: one 40-char check per slash
+    and a bounded number of tail checks."""
+    starts = [0] + [i + 1 for i, c in enumerate(run) if c == "/"]
+    found: list[tuple[int, int]] = []
+    if run.endswith("="):
+        for s in dict.fromkeys([0, *starts[-PADDED_TAILS:]]):
+            if _base64_shaped(run[s:], glued=s > 0):
+                found.append((s, len(run)))
+                break
+    for s in starts:
+        e = s + AWS_SECRET_LEN
+        bounded = e <= len(run) and (e == len(run) or run[e] == "/")
+        if bounded and _base64_shaped(run[s:e], glued=not (s == 0 and e == len(run))):
+            found.append((s, e))
+    return found
+
+
+SEESAW_LOCATORS: Mapping[str, Callable[[str], list[tuple[int, int]]]] = {
+    "seesaw-base64-secret": _base64_windows,
+}
+"""Rules whose match is only a candidate region: the locator returns the spans (relative to the
+secret) to redact, each held to the same marker and allowlist checks as a whole secret."""
 
 
 def _seesaw_rule(
@@ -199,9 +256,9 @@ SEESAW_RULES: tuple[tuple[Rule, Callable[[str], bool] | None], ...] = (
     _seesaw_rule(
         "seesaw-base64-secret",
         # Standard base64 with "/" or "+", which the high-entropy rule splits at "/" and so
-        # redacts only in pieces. Narrow on purpose (DESIGN 5.1): see _base64_shaped.
+        # redacts only in pieces. Narrow on purpose (DESIGN 5.1): the run is only a candidate;
+        # _base64_windows picks the secret-shaped parts of it (see _base64_shaped).
         r"[A-Za-z0-9/+]{32,}={0,2}",
-        check=_base64_shaped,
     ),
     _seesaw_rule(
         "seesaw-high-entropy",
@@ -345,6 +402,14 @@ class GitleaksScrubber:
         check = self._checks.get(rule.id)
         if check is not None and not check(secret):
             return []
+        locate = SEESAW_LOCATORS.get(rule.id)
+        if locate is not None:
+            pieces: list[tuple[int, int]] = []
+            for s, e in locate(secret):
+                part = text[start + s : start + e]
+                if not SEESAW_ALLOWLIST.allows(part, part, part):
+                    pieces += _outside(start + s, start + e, markers, text)
+            return pieces
         if not _outside(start, end, markers, text):
             return []  # the secret is already redacted (idempotent re-scrub)
         match = text[m_start:m_end]

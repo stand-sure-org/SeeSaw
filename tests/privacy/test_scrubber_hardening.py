@@ -256,3 +256,34 @@ def test_glued_flags_each_lose_their_value() -> None:
 def test_flag_in_a_url_path_loses_its_value() -> None:
     secret = value(33)
     assert_gone("https://example.test/run/--to" + f"ken%20{secret}/x", secret)
+
+
+@pytest.mark.parametrize("seed", range(30))
+@pytest.mark.parametrize("where", ["{k}/rest/of/path", "some/path/{k}", "a/{k}/b", "{k}/{k2}"])
+def test_base64_glued_by_slashes_is_redacted_whole(seed: int, where: str) -> None:
+    """The run is only a candidate: 40-char windows on "/" boundaries are checked one by one."""
+    key, key2 = aws_shaped(seed), aws_shaped(seed + 100)
+    assert_gone("x " + where.format(k=key, k2=key2) + " y", key, *([key2] if "k2" in where else []))
+
+
+def test_padded_base64_file_name_keeps_its_directory() -> None:
+    name = padded(41)
+    out, _ = SCRUBBER.scrub(f"/opt/data/chunks/{name}")
+    assert out == "/opt/data/chunks/[REDACTED:seesaw-base64-secret]"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # 40-char windows on "/" boundaries, found on a real disk, that are not secrets
+        "/opt/homebrew/Cellar/llvm/23.1.7/include/llvm/Support/UnicodeCharRanges.h",
+        "/opt/homebrew/lib/node_modules/es-abstract/2018/EnumerableOwnPropertyNames.js",
+        "/opt/homebrew/Cellar/libx11/1.8.14/share/man/man3/XkbGetKeyVirtualModMap.3",
+        "/opt/homebrew/var/minio/thanos/01JSSQQPG4Y063KV6XAB90JXHR/chunks/000001",
+        "/opt/homebrew/Cellar/cmake/4.5.1/share/cmake/Modules/CMakeFindEclipseCDT4.cmake",
+        "/opt/homebrew/lib/node_modules/@pnp/cli-microsoft365/dist/auth/MsalNetworkClient.js",
+    ],
+)
+def test_real_paths_with_base64_shaped_windows_are_kept(path: str) -> None:
+    out, _ = SCRUBBER.scrub(path)
+    assert "seesaw-base64" not in out, out

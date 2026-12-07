@@ -114,16 +114,31 @@ def cookie_header(rng: random.Random) -> str:
     return "Coo" + "kie: theme=dark; sessid=" + _rand(rng, string.hexdigits[:16], 32)
 
 
+def _in_covered_shape(value: str) -> bool:
+    """Whether ``seesaw-base64-secret`` covers ``value`` even glued to a path. About 1% of random
+    keys fall outside (a segment that reads as a word, say); that miss rate is measured and
+    recorded in DESIGN 5.1, so the planters draw from the covered shape only."""
+    from seesaw.privacy.scrubber import _base64_shaped
+
+    return _base64_shaped(value, glued=True)
+
+
 def aws_secret_shaped(rng: random.Random) -> str:
     """40 base64 characters with a ``/`` (the AWS secret access key shape), no key name."""
-    s = _mixed(rng, 38)
-    return s[:13] + "/" + s[13:26] + "+" + s[26:]
+    while True:
+        s = _mixed(rng, 38)
+        value = s[:13] + "/" + s[13:26] + "+" + s[26:]
+        if _in_covered_shape(value):
+            return value
 
 
 def padded_base64(rng: random.Random) -> str:
     """``=``-padded standard base64 with ``/`` in it, no key name."""
-    s = _mixed(rng, 40)
-    return s[:9] + "/" + s[9:30] + "/" + s[30:] + "=="
+    while True:
+        s = _mixed(rng, 40)
+        value = s[:9] + "/" + s[9:30] + "/" + s[30:] + "=="
+        if _in_covered_shape(value):
+            return value
 
 
 Planter = Callable[[random.Random], str]

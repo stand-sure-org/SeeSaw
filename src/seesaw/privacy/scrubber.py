@@ -69,8 +69,8 @@ BASE64_MIN_ENTROPY = 4.3
 PADDED_MIN_ENTROPY = 4.0
 MAX_WORDY = 0.45
 """Paths are words: the share of characters in runs of 3+ lowercase letters. 0 of 242 real
-40-char path runs (700,000 paths on the owner's disk) were under it, and 0.4% of random keys
-over it (DESIGN 5.1)."""
+40-char path runs (about 700,000 real paths from system and developer directories) were
+under it, and 0.4% of random keys over it (DESIGN 5.1)."""
 _WORD_RUN = compile_re(r"[a-z]{3,}")
 _NUMBER_SEGMENT = compile_re(r"\A[0-9]{2,}\z")
 """A path segment that is a number (``14``, ``2018``, ``000001``): rare inside a random key."""
@@ -89,7 +89,7 @@ def _base64_shaped(secret: str, *, glued: bool = False) -> bool:
     slashes; high entropy; not made of words (``_wordy``); no segment that is a number. When it
     is only part of a longer run (``glued`` by "/" to more text), no segment may be a word: that is
     what keeps windows of paths such as ``…/include/llvm/Support/UnicodeCharRanges`` and
-    ``thanos/<ulid>/chunks`` out."""
+    ``backup/<ulid>/chunks`` out."""
     body = secret.rstrip("=")
     padded = body != secret
     if not padded and (len(secret) != AWS_SECRET_LEN or not any(c in "/+" for c in secret)):

@@ -211,12 +211,12 @@ def test_slash_heavy_base64_is_redacted_whole() -> None:
     [
         "/usr/local/bin/python3.13 -m seesaw",
         "/opt/homebrew/Cellar/python@3.13/3.13.1/Frameworks",
-        "/Volumes/Repos/SeeSaw/src/seesaw/privacy/scrubber.py",
+        "/Users/someone/Code/SeeSaw/src/seesaw/privacy/scrubber.py",
         "/Users/someone/Library/Application Support/SeeSaw/Logs",
         "src/seesaw/capture/adapters/browser.py:120",
         # 40 chars, upper, lower and digits, no dots: path-shaped, low entropy
         "/Users/Alice2/Repos/SeeSaw/Src/Capture42",
-        "Volumes/Repos/SeeSaw/Tests/Privacy/Case1",
+        "Projects/Code/SeeSaw/Tests/Privacy/Case1",
         "github.com/stand-sure-org/SeeSaw/pull/23/files",
         "image/png;base64,iVBOR",
         "and/or this/that either/or",
@@ -230,7 +230,7 @@ def test_paths_are_not_mangled(text: str) -> None:
 def test_forty_char_paths_with_mixed_classes_are_kept() -> None:
     for path in (
         "/Users/Alice2/Repos/SeeSaw/Src/Capture42",  # 6 slashes
-        "Volumes/Repos/SeeSaw/Tests/Privacy/Case1",  # 5 slashes
+        "Projects/Code/SeeSaw/Tests/Privacy/Case1",  # 5 slashes
         "/Users/Alice2/Development/SeeSawCapture7",  # 4 slashes, entropy 4.17
         "Documents/Projects2026/OnItPlanningNotes",  # 2 slashes, entropy 4.28
     ):
@@ -275,11 +275,11 @@ def test_padded_base64_file_name_keeps_its_directory() -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        # 40-char windows on "/" boundaries, found on a real disk, that are not secrets
+        # 40-char windows on "/" boundaries, shaped like real paths, that are not secrets
         "/opt/homebrew/Cellar/llvm/23.1.7/include/llvm/Support/UnicodeCharRanges.h",
         "/opt/homebrew/lib/node_modules/es-abstract/2018/EnumerableOwnPropertyNames.js",
         "/opt/homebrew/Cellar/libx11/1.8.14/share/man/man3/XkbGetKeyVirtualModMap.3",
-        "/opt/homebrew/var/minio/thanos/01JSSQQPG4Y063KV6XAB90JXHR/chunks/000001",
+        "/srv/data/backup/01JSSQQPG4Y063KV6XAB90JXHR/chunks/000001",
         "/opt/homebrew/Cellar/cmake/4.5.1/share/cmake/Modules/CMakeFindEclipseCDT4.cmake",
         "/opt/homebrew/lib/node_modules/@pnp/cli-microsoft365/dist/auth/MsalNetworkClient.js",
     ],

@@ -1,0 +1,39 @@
+{
+  "description": "The first timeout ends the extraction's AX calls: no fall-through from AXSelectedText to the buffer.",
+  "bundle_id": "com.googlecode.iterm2",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "ssh prod"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXValue": "never read"
+    },
+    "timeouts": [
+      "AXSelectedText"
+    ]
+  },
+  "unread": {
+    "element": [
+      "AXValue",
+      "AXText"
+    ]
+  },
+  "expected": {
+    "title": "ssh prod",
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "partial",
+    "reasons": [
+      "attr_timeout"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

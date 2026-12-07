@@ -1,0 +1,23 @@
+{
+  "description": "AC2.3: no window title and no focused element: still degraded (not empty) for a terminal.",
+  "bundle_id": "com.mitchellh.ghostty",
+  "window": {
+    "role": "AXWindow"
+  },
+  "element": null,
+  "expected": {
+    "title": null,
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "degraded",
+    "reasons": [
+      "no_focus",
+      "no_text"
+    ],
+    "nodes_visited": 1,
+    "private": false
+  }
+}

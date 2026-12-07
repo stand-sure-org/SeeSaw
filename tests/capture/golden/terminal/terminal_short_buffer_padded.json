@@ -1,0 +1,37 @@
+{
+  "description": "A short buffer padded with blank screen rows below the prompt: the rows are trimmed, nothing is clipped.",
+  "bundle_id": "com.apple.Terminal",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "zsh — 80×24",
+      "AXDocument": "file:///Users/me/src/"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXValue": [
+        "$ git status\nOn branch main\nnothing to commit, working tree clean\n$ ",
+        {
+          "repeat": [
+            "\n",
+            40
+          ]
+        }
+      ]
+    }
+  },
+  "expected": {
+    "title": "zsh — 80×24",
+    "document": "file:///Users/me/src/",
+    "url": null,
+    "text": "$ git status\nOn branch main\nnothing to commit, working tree clean\n$",
+    "text_source": "terminal_tail",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

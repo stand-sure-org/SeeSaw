@@ -1,0 +1,40 @@
+{
+  "description": "FR-021: a secure element is never read, even by a terminal adapter.",
+  "bundle_id": "com.apple.Terminal",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "sudo"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXValue": "never read",
+      "AXSelectedText": "never read"
+    },
+    "secure": true
+  },
+  "unread": {
+    "element": [
+      "AXSelectedText",
+      "AXValue",
+      "AXText"
+    ]
+  },
+  "expected": {
+    "title": "sudo",
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "degraded",
+    "reasons": [
+      "secure_field",
+      "no_text"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

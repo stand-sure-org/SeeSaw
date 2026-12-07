@@ -1,6 +1,6 @@
 """Bundle id -> adapter, with a fallback (FR-004, DESIGN 4). An ``AdapterResolver``.
 
-Built-in routes come from the adapters (K3 terminal, K4 browser add theirs); ``overrides``
+Built-in routes come from the adapters (K3 terminal; K4 browser adds its own); ``overrides``
 come from owner config and map a bundle id to an adapter id, which lets a new Chromium
 browser use the browser adapter, or opt a bundle out to the fallback. Overrides win.
 Lookups are case-insensitive, like the denylist. Bad configuration fails at build time.
@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 
 from seesaw.capture.adapters.generic import GenericAdapter
+from seesaw.capture.adapters.terminal import TERMINAL_BUNDLE_IDS, TerminalAdapter
 from seesaw.capture.ports import AppAdapter
 from seesaw.log import EVENTS
 
@@ -80,5 +81,8 @@ class AdapterRegistry:
 
 
 def default_registry(overrides: Mapping[str, str] | None = None) -> AdapterRegistry:
-    """The registry capture runs with. K3/K4 add the terminal and browser routes here."""
-    return AdapterRegistry(GenericAdapter(), overrides=overrides)
+    """The registry capture runs with: the terminals (K3) share one ``TerminalAdapter``.
+    K4 adds the browser routes here."""
+    terminal = TerminalAdapter()
+    routes = dict.fromkeys(TERMINAL_BUNDLE_IDS, terminal)
+    return AdapterRegistry(GenericAdapter(), routes=routes, overrides=overrides)

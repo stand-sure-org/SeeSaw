@@ -1,0 +1,31 @@
+{
+  "description": "A non-string AXValue never leaves the adapter: degraded.",
+  "bundle_id": "com.googlecode.iterm2",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "htop"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXValue": 42,
+      "AXText": true
+    }
+  },
+  "expected": {
+    "title": "htop",
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "degraded",
+    "reasons": [
+      "no_text"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

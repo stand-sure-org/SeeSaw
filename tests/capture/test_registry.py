@@ -95,7 +95,11 @@ def test_default_registry_falls_back_to_generic() -> None:
     r = default_registry()
     adapter = r("com.apple.TextEdit")
     assert isinstance(adapter, GenericAdapter)
-    assert r.routes == {}
+    assert r.routes == {
+        "com.mitchellh.ghostty": "terminal",
+        "com.googlecode.iterm2": "terminal",
+        "com.apple.terminal": "terminal",
+    }
 
 
 def test_registry_is_an_adapter_resolver() -> None:

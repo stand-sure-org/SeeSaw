@@ -1,0 +1,43 @@
+{
+  "description": "AC2.2: 10,000 lines of scrollback give the newest 60 lines, truncated.",
+  "bundle_id": "com.googlecode.iterm2",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "cargo build"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXSelectedText": "",
+      "AXValue": {
+        "lines": {
+          "count": 10000,
+          "format": "[{i:05d}] Compiling module_{i} v0.1.0"
+        }
+      }
+    }
+  },
+  "expected": {
+    "title": "cargo build",
+    "document": null,
+    "url": null,
+    "text": {
+      "lines": {
+        "start": 9940,
+        "count": 60,
+        "format": "[{i:05d}] Compiling module_{i} v0.1.0",
+        "trailing_newline": false
+      }
+    },
+    "text_source": "terminal_tail",
+    "truncated": true,
+    "health": "ok",
+    "reasons": [
+      "text_clipped"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

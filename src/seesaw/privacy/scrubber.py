@@ -83,15 +83,26 @@ def _seesaw_rule(
     return rule, check
 
 
+_PRIVATE_KEY_BEGIN = compile_re(r"-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----")
+
 # DESIGN 5.1 "additional deterministic rules". Ids are prefixed so they never collide with
 # gitleaks ids. The global gitleaks allowlist applies to them too (true/false/null, $VAR, ...).
 SEESAW_RULES: tuple[tuple[Rule, Callable[[str], bool] | None], ...] = (
     _seesaw_rule(
         "seesaw-private-key-block",
-        # Whole PEM/OpenSSH block, also when the END line was cut off (terminal tail).
+        # Whole PEM/OpenSSH block, also when the END line was cut off (a head clip).
         r"-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----(?s:.)*?"
         r"(?:-----END[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----|\z)",
         ("-----begin",),
+    ),
+    _seesaw_rule(
+        "seesaw-private-key-tail",
+        # The mirror case (PR #22): a terminal tail kept the END line and lost BEGIN, so the
+        # body runs from the start of the text. RE2 has no lookahead: the check rejects a
+        # match that contains a BEGIN line, which the block rule above already covers.
+        r"\A(?s:.)*?-----END[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----",
+        ("-----end",),
+        check=lambda secret: _PRIVATE_KEY_BEGIN.search(secret) is None,
     ),
     _seesaw_rule(
         "seesaw-jwt",

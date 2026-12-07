@@ -1,0 +1,37 @@
+{
+  "description": "No focused element reported: the bounded walk finds the focused text area under the scroll area.",
+  "bundle_id": "com.apple.Terminal",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "bash"
+    },
+    "kids": [
+      {
+        "role": "AXScrollArea",
+        "kids": [
+          {
+            "role": "AXTextArea",
+            "attrs": {
+              "AXFocused": true,
+              "AXValue": "$ echo hi\nhi\n$ "
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": "bash",
+    "document": null,
+    "url": null,
+    "text": "$ echo hi\nhi\n$",
+    "text_source": "terminal_tail",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 3,
+    "private": false
+  }
+}

@@ -332,6 +332,23 @@ async def test_text_is_clipped_to_8_kib_and_marked_truncated() -> None:
     assert event.text.chars == 4096
 
 
+@pytest.mark.parametrize(
+    ("source", "kept"),
+    [("terminal_tail", "new"), ("focused_value", "old"), ("selected_text", "old")],
+)
+async def test_clip_keeps_the_newest_end_of_a_terminal_tail(source: str, kept: str) -> None:
+    """K3: a tail that scrubbing pushed past 8 KiB keeps its newest bytes; other text its head."""
+    text = ("old " * 1500 + "new " * 1500).rstrip()  # 11999 bytes, each half under 8 KiB
+    r = rig(adapter=FakeAdapter(result=extraction(text=text, text_source=source)))
+    one_event(r)
+    [(_, data, _)] = await published(r)
+    event = RawEvent.model_validate_json(data)
+    assert event.text is not None
+    assert len(event.text.value.encode()) == 8192
+    assert event.text.truncated is True
+    assert event.text.value.split().count(kept) == 1500
+
+
 async def test_url_query_values_and_fragment_are_removed() -> None:
     url = "https://user:pw@example.test/a/b?q=private+words&page=2#frag"
     r = rig(adapter=FakeAdapter(result=extraction(url=url)))

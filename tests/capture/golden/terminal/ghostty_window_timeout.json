@@ -1,0 +1,32 @@
+{
+  "description": "A hung app: the focused window times out and nothing else is asked.",
+  "bundle_id": "com.mitchellh.ghostty",
+  "window": "TIMED_OUT",
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXValue": "never read"
+    }
+  },
+  "unread": {
+    "element": [
+      "AXSelectedText",
+      "AXValue",
+      "AXText"
+    ]
+  },
+  "expected": {
+    "title": null,
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "timeout",
+    "reasons": [
+      "window_timeout"
+    ],
+    "nodes_visited": 0,
+    "private": false
+  }
+}

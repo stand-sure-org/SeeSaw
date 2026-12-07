@@ -1,0 +1,84 @@
+"""Bundle id -> adapter, with a fallback (FR-004, DESIGN 4). An ``AdapterResolver``.
+
+Built-in routes come from the adapters (K3 terminal, K4 browser add theirs); ``overrides``
+come from owner config and map a bundle id to an adapter id, which lets a new Chromium
+browser use the browser adapter, or opt a bundle out to the fallback. Overrides win.
+Lookups are case-insensitive, like the denylist. Bad configuration fails at build time.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Mapping
+from types import MappingProxyType
+
+from seesaw.capture.adapters.generic import GenericAdapter
+from seesaw.capture.ports import AppAdapter
+from seesaw.log import EVENTS
+
+log = logging.getLogger(__name__)
+
+REGISTERED = EVENTS.define(
+    4006,
+    "capture_adapters_registered",
+    logging.INFO,
+    "{routes} bundle ids routed ({overrides} from config); fallback {fallback}",
+)
+
+
+def _key(bundle_id: str) -> str:
+    return bundle_id.strip().casefold()
+
+
+class AdapterRegistry:
+    def __init__(
+        self,
+        fallback: AppAdapter,
+        *,
+        routes: Mapping[str, AppAdapter] | None = None,
+        overrides: Mapping[str, str] | None = None,
+    ) -> None:
+        self._fallback = fallback
+        by_id: dict[str, AppAdapter] = {fallback.adapter_id: fallback}
+        table: dict[str, AppAdapter] = {}
+        for bundle_id, adapter in (routes or {}).items():
+            known = by_id.setdefault(adapter.adapter_id, adapter)
+            if known is not adapter:
+                raise ValueError(f"adapter id {adapter.adapter_id!r} used by two adapters")
+            key = _key(bundle_id)
+            if not key:
+                raise ValueError("empty bundle id in adapter routes")
+            if key in table:
+                raise ValueError(f"duplicate bundle id {bundle_id!r} in adapter routes")
+            table[key] = adapter
+        seen: set[str] = set()
+        for bundle_id, adapter_id in (overrides or {}).items():
+            key = _key(bundle_id)
+            if not key:
+                raise ValueError("empty bundle id in adapter overrides")
+            if key in seen:
+                raise ValueError(f"duplicate bundle id {bundle_id!r} in adapter overrides")
+            seen.add(key)
+            if adapter_id not in by_id:
+                raise ValueError(f"override for {bundle_id!r} names unknown adapter {adapter_id!r}")
+            table[key] = by_id[adapter_id]
+        self._table = table
+        REGISTERED(
+            log,
+            routes=len(table),
+            overrides=len(seen),
+            fallback=fallback.adapter_id,
+        )
+
+    def __call__(self, bundle_id: str) -> AppAdapter:
+        return self._table.get(_key(bundle_id), self._fallback)
+
+    @property
+    def routes(self) -> Mapping[str, str]:
+        """Casefolded bundle id -> adapter id (for ``seesaw doctor``), read-only."""
+        return MappingProxyType({k: a.adapter_id for k, a in self._table.items()})
+
+
+def default_registry(overrides: Mapping[str, str] | None = None) -> AdapterRegistry:
+    """The registry capture runs with. K3/K4 add the terminal and browser routes here."""
+    return AdapterRegistry(GenericAdapter(), overrides=overrides)

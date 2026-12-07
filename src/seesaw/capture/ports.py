@@ -8,9 +8,10 @@ consumer owns its own view (ISP), so neither side's change ripples into the othe
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 from seesaw.contracts.models import AxHealth, TextSource
 
@@ -24,11 +25,30 @@ class AppInfo:
     name: str
 
 
+class _TimedOut(enum.Enum):
+    TIMED_OUT = "timed_out"
+
+
+TIMED_OUT = _TimedOut.TIMED_OUT
+"""Returned instead of a value when an AX call hit its messaging timeout (K2).
+
+``None`` means "absent or unsupported"; only this sentinel tells an adapter the app did not
+answer, which it needs to report ``ax_health`` ``timeout``/``partial`` (FR-010). A sentinel,
+not a shared counter on the reader, so two workers sharing one reader cannot mix up
+each other's timeouts. K5's real reader must return it for ``kAXErrorCannotComplete`` and
+messaging-timeout errors on every IPC call below.
+"""
+
+TimedOut = Literal[_TimedOut.TIMED_OUT]
+
+
 class AxNode(Protocol):
     """Read-only, bounded, timeout-aware view of one AX element (DESIGN 4).
 
-    ``attr`` returns None on timeout or unsupported attributes and never raises; a node with
-    ``is_secure`` set never returns its ``AXValue`` (enforced by the real reader, K5).
+    ``attr`` returns None for unsupported or absent attributes and ``TIMED_OUT`` when the
+    app did not answer; it never raises. ``children`` returns at most ``limit`` nodes (callers
+    still slice) or ``TIMED_OUT``. A node with ``is_secure`` set never returns its ``AXValue``
+    (enforced by the real reader, K5; adapters check it too).
     """
 
     @property
@@ -38,16 +58,20 @@ class AxNode(Protocol):
     @property
     def is_secure(self) -> bool: ...
 
-    def attr(self, name: str) -> object | None: ...
-    def children(self, limit: int) -> Sequence[AxNode]: ...
+    def attr(self, name: str) -> object | TimedOut | None: ...
+    def children(self, limit: int) -> Sequence[AxNode] | TimedOut: ...
 
 
 class AxReader(Protocol):
-    """What adapters (and the secure-field guard) may ask of the AX tree. K5 adds budgets."""
+    """What adapters (and the secure-field guard) may ask of the AX tree.
+
+    ``focused_window``/``focused_element`` return ``TIMED_OUT`` when the app did not answer
+    (a hung app shows up here first). The extraction-wide node budget and deadline are K5's.
+    """
 
     def app(self, pid: int) -> AxNode: ...
-    def focused_window(self, pid: int) -> AxNode | None: ...
-    def focused_element(self, pid: int) -> AxNode | None: ...
+    def focused_window(self, pid: int) -> AxNode | TimedOut | None: ...
+    def focused_element(self, pid: int) -> AxNode | TimedOut | None: ...
     def set_attr(self, node: AxNode, name: str, value: object) -> bool: ...
 
 

@@ -216,7 +216,8 @@ Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers
      A match is reason `private_marker`. A marker attribute that times out with the title in hand is `private_unknown` ("on uncertainty prefer suppress"). Either way the extraction is `private=True` with no title, URL, text or document, and nothing more is read: no `focused_element`, no URL, no walk. The service drops it as `private_window`, before any crop.
   4. **Focused element, then the `AXWebArea`.** The focused element is used if it is the web area. Otherwise the bounded BFS `walk` below the window finds it (the shallowest one is the top document). With none, the reason is `no_web_area`.
   5. **URL.** The web area's `AXURL`, else the window's `AXDocument` (Safari), through `display_url`; an unparseable one is dropped (`url_dropped`). `document` is always None: a browser's `AXDocument` is the page URL and would bypass URL sanitising. A generic-routed browser's `AXDocument` is covered by the builder pass below.
-  6. **Text.** A secure focused element gives no text at all, not even an excerpt (`secure_field`; the K1 guard drops the frame). Otherwise `AXSelectedText` of the focused element, then of the web area, kept by its head with the 64 KiB `clip_text` rule (`selected_text`). A timeout does not fall through. Otherwise the excerpt (`web_excerpt`).
+  6. **Text.** A secure focused element gives no text at all, not even an excerpt (`secure_field`; the K1 guard drops the frame). Otherwise `AXSelectedText` of the focused element, then of the web area, kept by its head with the 64 KiB `clip_text` rule (`selected_text`). A timeout does not fall through. Otherwise the excerpt (`web_excerpt`). A focused field's `AXValue` is never read.
+  7. **URLs in the text (advisor review).** URL-shaped words in the selection and the excerpt go through `sanitize_urls_in_text` too. Cmd-L focuses the address field with the whole URL selected (with `?code=`, `#access_token=`, userinfo), and focusing it is a capture trigger. Settings pages show webhook URLs. The builder only scrubs body text, so without this a short OAuth code or a lowercase token would have been published.
 - **Excerpt (AC3.2).**
   - **Walk.** An iterative depth-first walk of the web area in document order (no recursion; `WalkLimits` caps: 200 nodes, depth 32, 64 children). It reads `AXValue` of `AXStaticText` nodes only and does not descend into them. Editable roles (`AXTextField`, `AXTextArea`, `AXComboBox`, `AXSearchField`) and secure nodes are skipped unread, leaving one line break: typed values are the user's, not the page's.
   - **Joining.** Pieces are joined with nothing between them. Chrome's text runs carry their own spaces, and a token that markup split over two nodes is whole again for the scrubber. A newline join would break `KEY=value` and gitleaks rules. The cost is that block boundaries run together ("RoutingThe App Router").
@@ -253,13 +254,14 @@ Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers
   - **Wake.** One write on the app element; the outcome is logged; through `CaptureService`, three bursts give one write and a relaunch gives a second; Safari gets none.
   - **Private.** Reader calls are exactly `focused_window` and `AXTitle` (plus the marker attribute) and nothing else; end to end, no event is published and `private_window` is counted.
   - **URL tokens end to end.** Every planter in `planted.PLANTERS` is placed in seven URL positions (query, fragment, bare query, userinfo, `;param`, `data:` body, `view-source:`), as both the URL and the title. It runs through `CaptureService` with the real `GitleaksScrubber`, and no 12-char run of the secret, raw, percent-encoded or JSON-escaped, may appear in the event. Path tokens (GitHub PAT, high-entropy, JWT, hex), raw and fully percent-encoded, publish as `{token}`.
-  - **Keys.** End to end: a key split across two nodes at every offset of its BEGIN marker (property), one node per key line, a key longer than 8 KiB, and a fan-out cap landing mid-key. No 16-char run of a body line is published.
+  - **Keys.** End to end: a key split across two nodes at every offset of its BEGIN marker (property), one node per key line, a key longer than 8 KiB, a fan-out cap landing mid-key, and a BEGIN line hidden in a skipped field (orphan END). No 16-char run of a body line is published. A unit test pins the orphan-END branch.
+  - **Address bar.** Every planter is placed in a selected URL in a Chrome or Safari address field: query, fragment, userinfo, scheme-less, and a path token. It runs end to end with the real scrubber, and no 12-char run may be published; the field's `AXValue` is never read. Prose around a URL in an excerpt or a selection is kept.
   - **Properties.** The excerpt is a whole-word prefix of the page in document order (random trees with random caps) and never contains a field's value. The K2 hostile-tree property runs with web areas, static text and fields: bounded (at most 2 x 200 + 2 nodes), never raises, at most one `TIMED_OUT` served, a timeout always surfaces as `partial`/`timeout`, a private extraction carries nothing, and no URL keeps a fragment or userinfo. `display_url` and `sanitize_urls_in_text` are idempotent.
-  - **Mutation checks.** Each of these fails a test (28 in all):
+  - **Mutation checks.** Each of these fails a test (31 in all):
     - Private check: reading the URL before the private check; a marker timeout not counting as private; no title marker.
     - `display_url`: an unknown scheme keeping its contents; userinfo stopping at the first `@`; no decoded `?`/`#` cut; no decode bound; one decode round; dropping either `;param` strip; no opaque-segment rule; keeping format characters; loose query keys; a loose `data:` media type; nested userinfo kept.
     - Builder: no title/document pass; no `display_url` on the URL.
-    - Adapter: no title pass; the excerpt skipping ahead after a cap; keeping the cut word; no key guard; reading fields; reading a secure element; falling through after a selection timeout; publishing `AXDocument` as the document; no byte cap (multibyte page).
+    - Adapter: no title pass; no URL pass on the selection or on the excerpt; the excerpt skipping ahead after a cap; keeping the cut word; no key guard; keeping the text before an orphan END; reading fields; reading a secure element; falling through after a selection timeout; publishing `AXDocument` as the document; no byte cap (multibyte page).
     - Wake: waking twice; writing `AXEnhancedUserInterface`.
 - **Owner decisions (K4 choices to confirm).**
   1. Two ids, `browser` (Chromium, wakes) and `safari`.
@@ -270,11 +272,14 @@ Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers
   6. A page showing a private key loses everything from the BEGIN marker on.
   7. A failed wake is not retried.
   8. The builder rewrites URL-shaped words in every adapter's title and document.
+  9. URL-shaped words in a browser's selection and excerpt are reduced too (a selected URL keeps no query values).
+  10. **K8 crops.** Browser frames are often `degraded` (an asleep tree or a failed wake, or a page with no text), so they are crop candidates. Pixels cannot be scrubbed and private-window detection is unverified until E1. Recommendation: K8 skips crops for the `browser` and `safari` adapters until E1 confirms the markers.
 - **Known limits.**
   - A token shaped like a UUID, or in a host label (tunnel hostnames), survives `display_url`; the scrubber may still catch it.
   - URLs inside body text (selection, excerpt) are only scrubbed, not reduced.
   - A key body shown without its markers is left to the scrubber's high-entropy rule.
   - Browsers without a route (Edge, Brave, Firefox) fall to the generic adapter, with no private-window detection. The owner should add overrides for installed Chromium browsers.
+  - A contenteditable region exposed with a role outside `FIELD_ROLES` (an `AXGroup` compose body, say) has its typed text read into the excerpt.
 - **Deferred.**
   - The per-host query allowlist (AC3.1 "may") and loading markers, overrides and limits from config: K9.
   - Wake retry or backoff: K6 (quarantine).
@@ -283,7 +288,8 @@ Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers
     - which title and attribute markers Chrome and Safari actually expose for private windows (Safari may expose none);
     - that `AXURL` and `AXSelectedText` are exposed on the web area;
     - that `AXManualAccessibility` wakes Chrome 158 without side effects;
-    - that the 200-node walk reaches the web area past a large tab strip.
+    - that the 200-node walk reaches the web area past a large tab strip;
+    - which roles Chrome and Safari expose for editable regions, contenteditable included.
 
 ## 5. Privacy pipeline (capture; deterministic; D7)
 

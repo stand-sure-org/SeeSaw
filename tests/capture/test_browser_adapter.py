@@ -717,3 +717,78 @@ def test_capture_service_publishes_a_browser_event() -> None:
     assert doc["text"]["source"] == "web_excerpt"
     assert doc["text"]["value"] == "The App Router."
     assert doc["ax"]["health"] == "ok"
+
+
+# --- advisor review: a selected URL in the address bar ----------------------------------------
+
+_SELECTED_URLS = {
+    "query": "https://accounts.example.com/cb?code={enc}&state=x",
+    "fragment": "https://app.example.com/#access_token={enc}",
+    "userinfo": "https://u:{enc}@example.com/",
+    "scheme-less": "app.example.com/cb?code={enc}",
+    "path": "https://example.com/reset/{token}",
+}
+
+
+@pytest.mark.parametrize("app", [CHROME, SAFARI], ids=["chrome", "safari"])
+@pytest.mark.parametrize("form", sorted(_SELECTED_URLS))
+@pytest.mark.parametrize("name", sorted(PLANTERS))
+def test_selected_url_in_the_address_bar_loses_its_tokens(
+    app: AppInfo, form: str, name: str
+) -> None:
+    """Cmd-L focuses the address field with the whole URL selected: the selection is text, not
+    the URL, so it must get the same URL reduction before the scrubber."""
+    planted = PLANTERS[name](seeded(29))
+    secret = secret_part(name, planted)
+    token = high_entropy(seeded(30)) if form == "path" else planted
+    selected = _SELECTED_URLS[form].format(enc=quote(planted, safe=""), token=token)
+    omnibox = FakeNode(role="AXTextField", attrs={"AXSelectedText": selected, "AXValue": selected})
+    web = web_area("https://example.com/", [static("page")])
+    reader = FakeAxReader(window=window("Example", kids=[web]), element=omnibox)
+    [data] = publish(app, reader)
+    body = data.decode()
+    pieces = [token] if form == "path" else [secret, quote(planted, safe="")]
+    for piece in pieces:
+        runs = {piece[i : i + 12] for i in range(max(1, len(piece) - 11))}
+        assert not [run for run in runs if run in body], (form, name)
+    assert "AXValue" not in omnibox.reads
+
+
+def test_selected_and_excerpt_urls_are_reduced_but_prose_is_kept() -> None:
+    web = web_area(
+        "https://example.com/",
+        [static("Webhook: https://hooks.example.com/in/abc?secret=xyz then more text.")],
+    )
+    ex = extract(FakeAxReader(window=window("Settings", kids=[web]), element=web))
+    assert ex.text == "Webhook: https://hooks.example.com/in/abc?secret= then more text."
+    sel = FakeNode(role="AXTextField", attrs={"AXSelectedText": "see x.example.com/a#tok ok"})
+    ex = extract(FakeAxReader(window=window("t", kids=[web]), element=sel))
+    assert ex.text == "see x.example.com/a ok"
+
+
+# --- advisor review: an orphan END marker (BEGIN in a skipped field) ---------------------------
+
+
+def test_orphan_end_marker_drops_everything_before_it() -> None:
+    from seesaw.capture.adapters.base import Probe
+    from seesaw.capture.adapters.browser import _before_key
+
+    key, _ = key_page(8)
+    rows = key.split("\n")
+    probe = Probe()
+    text = "\n".join(rows[1:]) + "\nafter the key"
+    assert _before_key(text, probe) == "\nafter the key"
+    assert "private_key_cut" in probe.reasons
+
+
+def test_key_begin_hidden_in_a_skipped_field_publishes_no_body() -> None:
+    key, body = key_page(9)
+    rows = key.split("\n")
+    nodes = [
+        FakeNode(role="AXTextArea", attrs={"AXValue": rows[0]}, kids=[static(rows[0])]),
+        *(static(row) for row in rows[1:]),
+        static(" thanks for reading"),
+    ]
+    assert leaks(published_text(nodes), body) == []
+    reader = FakeAxReader(window=window("Key", kids=[web_area("https://x.example/k", nodes)]))
+    assert extract(reader).text == "thanks for reading"

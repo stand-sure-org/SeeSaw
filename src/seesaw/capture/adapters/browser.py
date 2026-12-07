@@ -14,7 +14,9 @@ Order of reads, each one a step further into the page, and the first timeout end
 4. The URL: the web area's ``AXURL``, else the window's ``AXDocument`` (Safari), through
    ``display_url``. ``AXDocument`` is never published as the document: it is the page URL.
 5. Text: none if the focused element is secure. Else ``AXSelectedText`` of the focused
-   element, then of the web area (AC3.2); else an excerpt of the page.
+   element, then of the web area (AC3.2); else an excerpt of the page. URL-shaped words in
+   either go through ``display_url`` too: Cmd-L leaves the whole URL selected in the address
+   field, and settings pages show webhook URLs.
 
 The excerpt is the web area's rendered text (``AXStaticText`` values) in document order, by
 an iterative depth-first walk within the node, depth and fan-out caps, at most 8 KiB. Form
@@ -258,7 +260,8 @@ class BrowserAdapter:
                 clipped, truncated = clip_text(selected, self.limits.max_text_chars, probe)
                 if clipped is None:
                     return None, "none", False
-                return clipped, "selected_text", truncated
+                # Cmd-L selects the whole URL in the address field: reduce it like the URL.
+                return sanitize_urls_in_text(clipped), "selected_text", truncated
         if web is None:
             return None, "none", False
         excerpt, truncated = self._excerpt(web, probe)
@@ -283,7 +286,7 @@ class BrowserAdapter:
                 probe.note("text_unbounded")
                 return None, False
             text = text[:cut]
-        text = _before_key(text, probe).strip()
+        text = sanitize_urls_in_text(_before_key(text, probe)).strip()
         if truncated:
             probe.note("text_clipped")
         return (text or None), truncated and bool(text)

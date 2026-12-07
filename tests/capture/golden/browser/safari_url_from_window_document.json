@@ -1,0 +1,54 @@
+{
+  "description": "Safari: no AXURL on the web area, so the window's AXDocument is the URL fallback. It goes through URL sanitising and is never published as the document.",
+  "bundle_id": "com.apple.Safari",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Messages API",
+      "AXDocument": [
+        "https://bob:",
+        {
+          "planted": "password",
+          "seed": 3
+        },
+        "@docs.example.com/en/api/messages?session=",
+        {
+          "planted": "high-entropy",
+          "seed": 4
+        },
+        "#auth=",
+        {
+          "planted": "jwt",
+          "seed": 5
+        }
+      ]
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {},
+        "kids": [
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "Send a structured list of input messages."
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": "Messages API",
+    "document": null,
+    "url": "https://docs.example.com/en/api/messages?session=",
+    "text": "Send a structured list of input messages.",
+    "text_source": "web_excerpt",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 3,
+    "private": false
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "description": "A data: URL keeps only its media type; the body never leaves the adapter.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "data:text/html;base64,PGgxPg=="
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": [
+            "data:text/html;base64,",
+            {
+              "planted": "high-entropy",
+              "seed": 8
+            }
+          ]
+        },
+        "kids": [
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "hello"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": "data:text/html",
+    "document": null,
+    "url": "data:text/html",
+    "text": "hello",
+    "text_source": "web_excerpt",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 3,
+    "private": false
+  }
+}

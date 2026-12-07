@@ -1,0 +1,72 @@
+{
+  "description": "The excerpt is rendered page text only: form fields (typed values) and secure fields are skipped, never read, and leave a line break.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Checkout"
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": "https://shop.example/checkout"
+        },
+        "kids": [
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "Card number"
+            }
+          },
+          {
+            "role": "AXTextField",
+            "attrs": {
+              "AXValue": "4111 1111 1111 1111"
+            },
+            "kids": [
+              {
+                "role": "AXStaticText",
+                "attrs": {
+                  "AXValue": "4111 1111 1111 1111"
+                }
+              }
+            ]
+          },
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "Password"
+            }
+          },
+          {
+            "role": "AXTextField",
+            "subrole": "AXSecureTextField",
+            "attrs": {
+              "AXValue": "x"
+            }
+          },
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "Pay now"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": "Checkout",
+    "document": null,
+    "url": "https://shop.example/checkout",
+    "text": "Card number\nPassword\nPay now",
+    "text_source": "web_excerpt",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 7,
+    "private": false
+  }
+}

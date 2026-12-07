@@ -1,4 +1,9 @@
-"""Raw event builder: extraction -> sanitise URL -> scrub -> clip -> ``seesaw.raw/1`` bytes.
+"""Raw event builder: extraction -> sanitise URLs -> scrub -> clip -> ``seesaw.raw/1`` bytes.
+
+Every adapter's output passes here, so URL handling sits here too (K4): the ``url`` goes
+through ``display_url`` and ``sanitize_url``; URL-shaped words in the title and document go
+through ``display_url`` as well, because an untitled page is titled with its URL and a browser
+without its own adapter publishes the page URL as ``AXDocument``.
 
 Order matters. Scrubbing runs before clipping: clipping first could cut a secret so no rule
 matches it any more and leave its prefix behind. The scrubber fails closed (any exception,
@@ -17,7 +22,7 @@ from typing import Any
 from seesaw import __version__
 from seesaw.capture.ports import AppAdapter, AppInfo, Extraction, Scrubber
 from seesaw.contracts.models import EventType, RawEvent
-from seesaw.privacy.url import sanitize_url
+from seesaw.privacy.url import display_url, sanitize_url, sanitize_urls_in_text
 
 RAW_SUBJECT = "seesaw.raw.v1.{event_type}"
 
@@ -47,10 +52,19 @@ class Built:
     data: bytes
 
 
-def _scrub(scrubber: Scrubber, value: str, counts: Counter[str], *, url: bool = False) -> str:
+def _scrub(scrubber: Scrubber, value: str, counts: Counter[str], *, kind: str) -> str | None:
+    """Sanitise URLs (``url``: the whole value; ``meta``: URL-shaped words in a title or
+    document; ``text``: none, rewriting URLs in code or prose would change it), then scrub.
+    Returns None only for a ``url`` that does not parse, which is then left out."""
     try:
-        if url:  # query values, fragment and userinfo go first (DESIGN 5 stage 5)
-            value = sanitize_url(value)
+        value.encode("utf-8")  # strict: a lone surrogate fails the frame, not just a field
+        if kind == "url":  # userinfo, query values and fragment go first (DESIGN 5 stage 5)
+            shown = display_url(value)
+            if shown is None:
+                return None
+            value = sanitize_url(shown)
+        elif kind == "meta":
+            value = sanitize_urls_in_text(value)
         out, found = scrubber.scrub(value)
         out.encode("utf-8")  # strict: a lone surrogate never leaves capture
     except Exception as exc:
@@ -85,19 +99,23 @@ def build_raw_event(
     ex = extraction
     counts: Counter[str] = Counter()
 
-    def field(value: str | None, limit: int, *, url: bool = False) -> str | None:
+    def field(value: str | None, limit: int, *, kind: str = "meta") -> str | None:
         if value is None:
             return None
-        return _scrub(scrubber, value, counts, url=url)[:limit]
+        out = _scrub(scrubber, value, counts, kind=kind)
+        return None if out is None else out[:limit]
 
     title = field(ex.title, limits.title_chars)
     document = field(ex.document, limits.document_chars)
-    url = field(ex.url, limits.url_chars, url=True)
+    url = field(ex.url, limits.url_chars, kind="url")
 
     text: dict[str, Any] | None = None
     if ex.text and ex.text_source != "none":
+        scrubbed = _scrub(scrubber, ex.text, counts, kind="text")
+        if scrubbed is None:  # unreachable: only a url can be left out
+            raise ScrubFailed("text")
         value, clipped = _clip_bytes(
-            _scrub(scrubber, ex.text, counts),
+            scrubbed,
             limits.text_bytes,
             keep_end=ex.text_source == "terminal_tail",
         )

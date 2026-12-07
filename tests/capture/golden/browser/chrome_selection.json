@@ -1,0 +1,67 @@
+{
+  "description": "AC3.2: selected text wins; the page is not walked for an excerpt. The focused element is the web area, so no walk is needed to find it.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Pull requests - seesaw"
+    },
+    "kids": [
+      {
+        "role": "AXToolbar",
+        "kids": [
+          {
+            "role": "AXTextField",
+            "attrs": {
+              "AXValue": "omnibox text"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": {
+    "role": "AXWebArea",
+    "attrs": {
+      "AXSelectedText": "fix the debounce window",
+      "AXURL": [
+        "https://github.com/stand-sure-org/SeeSaw/pulls?q=",
+        {
+          "repeat": [
+            "is%3Aopen",
+            1
+          ]
+        },
+        "#top"
+      ]
+    },
+    "kids": [
+      {
+        "role": "AXStaticText",
+        "attrs": {
+          "AXValue": "never read"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "title": "Pull requests - seesaw",
+    "document": null,
+    "url": "https://github.com/stand-sure-org/SeeSaw/pulls?q=",
+    "text": "fix the debounce window",
+    "text_source": "selected_text",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 2,
+    "private": false
+  },
+  "unread": {
+    "element": [
+      "AXValue"
+    ],
+    "window": [
+      "AXDocument"
+    ]
+  }
+}

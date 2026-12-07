@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import overload
 
-from planted import seeded
+from planted import PLANTERS, seeded
 
 from seesaw.capture.ports import TIMED_OUT, AxNode, TimedOut
 
@@ -107,6 +107,9 @@ class FakeAxReader:
     element: AxNode | TimedOut | None = None
     app_node: FakeNode = field(default_factory=lambda: FakeNode(role="AXApplication"))
     calls: list[str] = field(default_factory=list)
+    set_result: bool | TimedOut = True
+    """What ``set_attr`` answers (K4: the Chromium wake can be refused or time out)."""
+    writes: list[tuple[AxNode, str, object]] = field(default_factory=list)
 
     def app(self, pid: int) -> AxNode:
         self.calls.append("app")
@@ -124,9 +127,12 @@ class FakeAxReader:
             TIMEOUTS_SERVED.append("focused_element")
         return self.element
 
-    def set_attr(self, node: AxNode, name: str, value: object) -> bool:
+    def set_attr(self, node: AxNode, name: str, value: object) -> bool | TimedOut:
         self.calls.append("set_attr")
-        return False
+        self.writes.append((node, name, value))
+        if self.set_result is TIMED_OUT:
+            TIMEOUTS_SERVED.append("set_attr")
+        return self.set_result
 
 
 def window(title: str | None = "Notes", document: str | None = None, **kw: object) -> FakeNode:
@@ -152,8 +158,12 @@ def text_area(value: object = None, selected: object = None, **kw: object) -> Fa
 
 def spec_value(spec: object) -> object:
     """A fixture attribute value. Plain JSON values pass through; big buffers are generated:
-    a list concatenates its parts, ``{"repeat": [s, n]}`` is ``s * n``, and
-    ``{"lines": {"count", "format", "start"=0, "trailing_newline"=true}}`` formats ``{i}``."""
+    a list concatenates its parts, ``{"repeat": [s, n]}`` is ``s * n``,
+    ``{"lines": {"count", "format", "start"=0, "trailing_newline"=true}}`` formats ``{i}``, and
+    ``{"planted": name, "seed": n}`` is a secret-shaped value built at runtime (K4), so a
+    fixture never holds a token literal (the repo is public and scanned)."""
+    if isinstance(spec, dict) and "planted" in spec:
+        return PLANTERS[spec["planted"]](seeded(spec["seed"]))
     if isinstance(spec, list):
         return "".join(str(spec_value(part)) for part in spec)
     if isinstance(spec, dict) and "repeat" in spec:
@@ -188,9 +198,20 @@ def spec_node(spec: object) -> FakeNode | TimedOut | None:
 # --- hostile trees for the property tests (K2, shared with K3) -------------------------------
 
 
-def hostile_tree(rng: random.Random, depth: int = 0, junk: Sequence[object] = ()) -> object:
+HOSTILE_ROLES: tuple[str | None, ...] = ("AXGroup", "AXTextArea", None)
+
+
+def hostile_tree(
+    rng: random.Random,
+    depth: int = 0,
+    junk: Sequence[object] = (),
+    roles: Sequence[str | None] = HOSTILE_ROLES,
+    extra_names: Sequence[str] = (),
+) -> object:
     """A seeded random tree: timeouts, None, junk values, secure nodes, 10**6-wide fan-outs.
-    Returns a ``FakeNode``, ``TIMED_OUT`` or None (the reader may answer any of them)."""
+    Returns a ``FakeNode``, ``TIMED_OUT`` or None (the reader may answer any of them).
+    ``roles`` and ``extra_names`` widen it for an adapter (K4: web areas, ``AXURL``); the
+    defaults draw exactly the K2/K3 trees."""
     roll = rng.random()
     if roll < 0.08:
         return TIMED_OUT
@@ -199,20 +220,21 @@ def hostile_tree(rng: random.Random, depth: int = 0, junk: Sequence[object] = ()
     values: list[object] = ["text", "", "  ", 7, True, b"x", None, TIMED_OUT, "y" * 70_000]
     values += junk
     names = ("AXTitle", "AXDocument", "AXSelectedText", "AXValue", "AXText", "AXFocused")
+    names += tuple(extra_names)
     attrs = {name: rng.choice([*values, True, False]) for name in names if rng.random() < 0.6}
     timeouts = frozenset(name for name in names if rng.random() < 0.1)
     fanout = rng.choice([0, 1, 3, 10**6])
     branch_seed = rng.getrandbits(32)
 
     def make(i: int) -> AxNode:
-        child = hostile_tree(seeded(branch_seed + i), depth + 1, junk)
+        child = hostile_tree(seeded(branch_seed + i), depth + 1, junk, roles, extra_names)
         return child if isinstance(child, FakeNode) else FakeNode(role="AXGroup")
 
     def kids() -> Many:
         return Many(fanout if depth < 40 else 0, make)
 
     return FakeNode(
-        role=rng.choice(["AXGroup", "AXTextArea", None]),
+        role=rng.choice(list(roles)),
         subrole=rng.choice([None, None, "AXSecureTextField"]),
         secure=rng.random() < 0.05,
         attrs=attrs,

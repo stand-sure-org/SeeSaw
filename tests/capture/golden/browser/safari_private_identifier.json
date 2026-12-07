@@ -1,0 +1,35 @@
+{
+  "description": "FR-024: a private marker in a configured window attribute (AXIdentifier), not the title. Unverified until E1.",
+  "bundle_id": "com.apple.Safari",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Search results",
+      "AXIdentifier": "SafariWindow-PrivateBrowsing"
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": "https://duckduckgo.com/?q="
+        },
+        "kids": []
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": null,
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "empty",
+    "reasons": [
+      "private_marker"
+    ],
+    "nodes_visited": 1,
+    "private": true
+  }
+}

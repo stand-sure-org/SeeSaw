@@ -4,11 +4,19 @@ String-based on purpose: ``urllib.parse`` raises on some malformed netlocs (a lo
 sanitiser must never fail on what it is cleaning. Query keys are kept (``?q=&page=``) because
 they say what kind of page it is without carrying the values; bare parts without ``=`` and
 keys that do not look like identifiers are dropped.
+
+``sanitize_url`` (G3) is the builder's last pass. ``display_url`` (K4) is the stricter one a
+browser URL goes through first: it parses the URL the way a browser does (WHATWG: backslashes,
+missing slashes, userinfo to the last ``@``), keeps only the page's shape and fails closed
+(``None``) on anything it cannot parse. ``sanitize_urls_in_text`` applies it to URL-shaped
+words in titles and documents, which is where an untitled page's URL turns up.
 """
 
 from __future__ import annotations
 
 import re
+import unicodedata
+from urllib.parse import quote, unquote
 
 from seesaw.privacy.scrubber import USERINFO_RE
 
@@ -28,3 +36,217 @@ def sanitize_url(url: str) -> str:
         if eq and _QUERY_KEY.fullmatch(key)
     ]
     return f"{path}?{'&'.join(f'{k}=' for k in keys)}" if keys else path
+
+
+# --- display_url (K4) ----------------------------------------------------------------------------
+
+MAX_URL_INPUT = 64 * 1024
+"""A longer URL (other than ``data:``, which is reduced to its media type first) is dropped."""
+
+TOKEN_SEGMENT = "{token}"  # noqa: S105 - a placeholder, not a secret
+"""What replaces a path segment that looks like an opaque token."""
+
+DECODE_ROUNDS = 3
+"""Percent-decoding passes over a path segment; one still encoded after them drops the path."""
+
+MAX_QUERY_KEYS = 16
+
+_SCHEME = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}):")
+_HOST = re.compile(r"(?:[\w-]+(?:\.[\w-]+)*\.?|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?")
+_STRICT_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_.\[\]-]{0,31}")
+_MEDIA_TYPE = re.compile(r"[a-z0-9][a-z0-9.+-]{0,31}/[a-z0-9][a-z0-9.+-]{0,31}")
+_ABOUT = re.compile(r"[a-z0-9-]{1,32}")
+_ENCODED = re.compile(r"%[0-9A-Fa-f]{2}")
+_ALNUM_RUN = re.compile(r"[A-Za-z0-9]{20,}")
+_C0_AND_SPACE = "".join(map(chr, range(0x21)))
+_TAB_NEWLINE = str.maketrans("", "", "\t\n\r")
+
+_HOST_SCHEMES = frozenset({"http", "https"})
+"""Special schemes (WHATWG) that need a host: backslashes are slashes, extra slashes skipped."""
+_PATH_SCHEMES = frozenset({"file", "chrome"})
+
+
+def _opaque(value: str) -> bool:
+    """A run of 20+ letters and digits holding both: the shape of a token, key or session id
+    (base64url, hex digests, Google doc ids). Slugs and numeric ids have shorter runs."""
+    return any(
+        any(c.isdigit() for c in run) and any(c.isalpha() for c in run)
+        for run in _ALNUM_RUN.findall(value)
+    )
+
+
+def _decode(value: str) -> str | None:
+    """Percent-decode until stable, at most ``DECODE_ROUNDS`` times; None if still encoded."""
+    for _ in range(DECODE_ROUNDS):
+        decoded = unquote(value, errors="replace")
+        if decoded == value:
+            return value
+        value = decoded
+    return None if _ENCODED.search(value) else value
+
+
+def _visible(value: str) -> str:
+    """Drop control and format characters (zero-width, bidi) that could split a token in two
+    for the scrubber, and percent-encode whitespace so the URL stays one word."""
+    out: list[str] = []
+    for ch in value:
+        if unicodedata.category(ch) in ("Cc", "Cf"):
+            continue
+        out.append(quote(ch) if ch.isspace() else ch)
+    return "".join(out)
+
+
+def _path(raw: str) -> str:
+    """``;params`` dropped (raw and decoded), each segment decoded and cut at a decoded ``?`` or
+    ``#``, opaque segments replaced, userinfo of nested URLs removed. Fails closed to ``/``."""
+    segments: list[str] = []
+    for seg in raw.split("/"):
+        decoded = _decode(seg.split(";", 1)[0])
+        if decoded is None:
+            return "/"
+        cut = re.split(r"[?#]", decoded, maxsplit=1)
+        decoded = _visible(cut[0].split(";", 1)[0])
+        segments.append(TOKEN_SEGMENT if _opaque(decoded) else decoded)
+        if len(cut) > 1:
+            break
+    path = "/".join(segments)
+    for _ in range(DECODE_ROUNDS):  # "https%3A%2F%2Fbob%3Apw%40evil" decoded in a segment
+        stripped = USERINFO_RE.sub(r"\1", path)
+        if stripped == path:
+            break
+        path = stripped
+    else:
+        return "/"
+    return path or "/"
+
+
+def _query_keys(query: str) -> str:
+    keys: list[str] = []
+    for part in query.split("&"):
+        key, eq, _ = part.partition("=")
+        decoded = _decode(key) if eq else None
+        if decoded and _STRICT_KEY.fullmatch(decoded) and not _opaque(decoded):
+            keys.append(decoded)
+        if len(keys) == MAX_QUERY_KEYS:
+            break
+    return f"?{'&'.join(f'{k}=' for k in keys)}" if keys else ""
+
+
+def _hierarchical(scheme: str, rest: str) -> str | None:
+    if scheme in _HOST_SCHEMES or scheme == "file":
+        rest = rest.replace("\\", "/")
+    if scheme in _HOST_SCHEMES:
+        rest = "//" + rest.lstrip("/")
+    if rest.startswith("//"):
+        end = min((i for i in (rest.find(c, 2) for c in "/?#") if i >= 0), default=len(rest))
+        authority, rest = rest[2:end], rest[end:]
+        host = authority.rpartition("@")[2]  # userinfo runs to the last "@" (WHATWG)
+    elif scheme == "file":
+        host = ""
+    else:
+        return None
+    if host and not _HOST.fullmatch(host):
+        return None
+    if not host and scheme != "file":
+        return None
+    base = rest.split("#", 1)[0]
+    path, _, query = base.partition("?")
+    if path and not path.startswith("/"):
+        path = "/" + path
+    path = _path(path) if path else ("/" if scheme == "file" else "")
+    return f"{scheme}://{host.lower()}{path}{_query_keys(query)}"
+
+
+def display_url(url: str, *, _depth: int = 0) -> str | None:
+    """A browser URL reduced to the page's shape (AC3.1), or None if it cannot be parsed.
+
+    - ``http``/``https``/``file``/``chrome``: scheme, host and port, the path and the query
+      keys. Userinfo (to the last ``@``), query values, the fragment and ``;params`` go. Each
+      path segment is percent-decoded (at most three rounds; still encoded -> the path goes),
+      cut at a decoded ``?`` or ``#``, cleared of control and format characters, and replaced
+      by ``{token}`` if it holds an opaque run (``_opaque``). Only short identifier keys stay.
+    - ``data:`` keeps its media type only, ``blob:`` its http(s) origin, ``view-source:`` the
+      display form of an http(s) URL inside it, ``about:`` a plain page name.
+    - Any other scheme (``javascript:``, ``mailto:``, extensions, ...) keeps the scheme only.
+    """
+    value = url.strip(_C0_AND_SPACE)
+    head = _SCHEME.match(value[:40])
+    if head is None:
+        return None
+    scheme = head.group(1).lower()
+    rest = value[head.end() :]
+    if scheme == "data":
+        header = rest[:80].split(",", 1)[0].split(";", 1)[0].strip().lower()
+        ok = _MEDIA_TYPE.fullmatch(header) and not _opaque(header)
+        return f"data:{header}" if ok else "data:"
+    known = _HOST_SCHEMES | _PATH_SCHEMES | {"blob", "view-source", "about"}
+    if scheme not in known:
+        return f"{scheme}:"
+    if len(value) > MAX_URL_INPUT:
+        return None
+    rest = rest.translate(_TAB_NEWLINE)
+    if scheme == "about":
+        page = re.split(r"[?#]", rest, maxsplit=1)[0]
+        return f"about:{page}" if _ABOUT.fullmatch(page) else "about:"
+    if scheme in ("blob", "view-source"):
+        inner = display_url(rest, _depth=_depth + 1) if _depth == 0 else None
+        if inner is None or not inner.startswith(("http://", "https://")):
+            return f"{scheme}:"
+        if scheme == "blob":
+            inner = "/".join(inner.split("/", 3)[:3]).split("?", 1)[0]
+        return f"{scheme}:{inner}"
+    return _hierarchical(scheme, rest)
+
+
+_WORD = re.compile(r"\S+")
+_LEADING = re.compile(r"[^\w]*")
+_SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+_OPAQUE_START = re.compile(r"(?i)(?<![A-Za-z0-9+.-])(?:data|javascript|blob|view-source):")
+_HOST_PREFIX = re.compile(r"(?:[\w-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?")
+
+
+def _url_start(word: str) -> int | None:
+    """Where a URL with a scheme starts in ``word`` (``(https://...``, ``url=data:...``)."""
+    starts: list[int] = []
+    sep = word.find("://")
+    if sep > 0:
+        i = sep
+        while i > 0 and word[i - 1] in _SCHEME_CHARS:
+            i -= 1
+        while i < sep and not word[i].isalpha():  # a scheme starts with a letter
+            i += 1
+        if i < sep:
+            starts.append(i)
+    m = _OPAQUE_START.search(word)
+    if m is not None:
+        starts.append(m.start())
+    return min(starts, default=None)
+
+
+def _sanitize_word(word: str) -> str:
+    start = _url_start(word)
+    if start is not None:
+        return word[:start] + (display_url(word[start:]) or "")
+    lead = _LEADING.match(word)
+    at = lead.end() if lead else 0
+    # The host ends at the first "/", "?" or "#" (PR #23 review: "example.com?token=x").
+    ends = [i for i in (word.find(c, at) for c in "/?#") if i >= 0]
+    slash = min(ends, default=-1)
+    if word[slash : slash + 1] in ("?", "#") and not any(c.isalnum() for c in word[slash:]):
+        return word  # "Did you try example.com?" is a sentence, not a query
+    if slash > at and _HOST_PREFIX.fullmatch(word, at, slash):
+        # A scheme-less host/path, as Chrome titles an untitled page.
+        shown = display_url("http://" + word[at:])
+        if shown is None:
+            return word[:at]
+        shown = shown[len("http://") :]
+        # Nothing removed (only the host lowercased): keep the word as written.
+        return word if shown.lower() == word[at:].lower() else word[:at] + shown
+    return word
+
+
+def sanitize_urls_in_text(text: str) -> str:
+    """Every URL-shaped word in a title or document goes through ``display_url``; a URL that
+    does not parse is removed. Word by word with anchored matches, so it stays linear on a
+    hostile title. Idempotent; plain prose, paths and email addresses are kept."""
+    return _WORD.sub(lambda m: _sanitize_word(m.group(0)), text)

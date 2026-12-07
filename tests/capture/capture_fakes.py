@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from seesaw.capture.ports import AppInfo, AxNode, AxReader, Extraction
+from seesaw.capture.ports import AdapterResolver, AppInfo, AxNode, AxReader, Extraction
 from seesaw.capture.service import CaptureConfig, CaptureService
 from seesaw.privacy.denylist import Denylist
 
@@ -180,7 +180,7 @@ KEYCHAIN = AppInfo(pid=666, bundle_id="com.apple.keychainaccess", name="Keychain
 class Rig:
     service: CaptureService
     clock: FakeClock
-    reader: FakeReader
+    reader: Any
     adapter: FakeAdapter
     observers: FakeObservers
     secure_input: Guard
@@ -193,16 +193,19 @@ def rig(
     scrubber: Any = None,
     config: CaptureConfig | None = None,
     denylist: Denylist | None = None,
+    reader: AxReader | None = None,
+    resolver: AdapterResolver | None = None,
 ) -> Rig:
+    """``reader`` and ``resolver`` swap in K2's fake AX trees and the real registry."""
     clock = FakeClock()
-    reader = FakeReader()
+    reader = reader or FakeReader()
     adapter = adapter or FakeAdapter()
     observers = FakeObservers()
     secure_input = Guard()
     secure_field = Guard()
     service = CaptureService(
         reader=reader,
-        adapters=lambda bundle_id: adapter,
+        adapters=resolver or (lambda bundle_id: adapter),
         observers=observers,
         scrubber=scrubber or PassScrubber(),
         clock=clock,

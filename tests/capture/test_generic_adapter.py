@@ -1,0 +1,333 @@
+"""K2: the generic adapter over fake AX trees, hostile ones included (FR-004..FR-006, FR-010,
+FR-021, DESIGN 4 and 12.3).
+
+Health table under test (DESIGN 4 "Generic adapter as built"):
+
+| timed out | text | title/document | walk limited | health   |
+|-----------|------|----------------|--------------|----------|
+| yes       | any  | any            | any          | partial if anything came back, else timeout |
+| no        | yes  | any            | any          | ok       |
+| no        | no   | any            | yes          | partial  |
+| no        | no   | yes            | no           | degraded |
+| no        | no   | no             | no           | empty    |
+"""
+
+from __future__ import annotations
+
+import random
+import sys
+
+import pytest
+from ax_fakes import FakeAxReader, FakeNode, Many, chain, cyclic, text_area, window
+from hypothesis import given, settings
+from hypothesis import strategies as st
+from planted import github_pat, seeded
+
+from seesaw.capture.adapters.base import WalkLimits
+from seesaw.capture.adapters.generic import GenericAdapter
+from seesaw.capture.ports import TIMED_OUT, AxNode, Extraction
+from seesaw.contracts.models import Ax
+
+PID = 77
+LIMITS = WalkLimits()
+
+
+def extract(reader: FakeAxReader, adapter: GenericAdapter | None = None) -> Extraction:
+    result = (adapter or GenericAdapter()).extract(reader, PID)
+    assert result is not None
+    Ax(health=result.health, reasons=list(result.reasons), elapsed_ms=0,
+       nodes_visited=result.nodes_visited)  # fmt: skip
+    return result
+
+
+# --- the happy cascade (FR-006) -------------------------------------------------------------
+
+
+def test_selected_text_wins_over_value_and_window_gives_title_and_document() -> None:
+    reader = FakeAxReader(
+        window=window("Report.txt", document="file:///Users/me/Report.txt"),
+        element=text_area(value="the whole document", selected="just this"),
+    )
+    ex = extract(reader)
+    assert (ex.title, ex.document, ex.url) == ("Report.txt", "file:///Users/me/Report.txt", None)
+    assert (ex.text, ex.text_source) == ("just this", "selected_text")
+    assert (ex.health, ex.reasons) == ("ok", ())
+    assert ex.nodes_visited == 2
+    assert not ex.truncated
+    assert not ex.private
+
+
+@pytest.mark.parametrize("selected", ["", "   \n\t"])
+def test_empty_selection_falls_through_to_value(selected: str) -> None:
+    ex = extract(FakeAxReader(window=window(), element=text_area(value="body", selected=selected)))
+    assert (ex.text, ex.text_source, ex.health) == ("body", "focused_value", "ok")
+
+
+def test_value_falls_through_to_ax_text() -> None:
+    element = FakeNode(role="AXGroup", attrs={"AXText": "from AXText"})
+    ex = extract(FakeAxReader(window=window(), element=element))
+    assert (ex.text, ex.text_source) == ("from AXText", "focused_value")
+    assert element.reads == ["AXSelectedText", "AXValue", "AXText"]
+
+
+@pytest.mark.parametrize("value", [42, 3.5, True, b"bytes", ["a"], {"k": "v"}, object()])
+def test_non_string_values_are_ignored(value: object) -> None:
+    reader = FakeAxReader(
+        window=FakeNode(role="AXWindow", attrs={"AXTitle": value, "AXDocument": value}),
+        element=FakeNode(attrs={"AXSelectedText": value, "AXValue": value, "AXText": value}),
+    )
+    ex = extract(reader)
+    assert (ex.title, ex.document, ex.text, ex.text_source) == (None, None, None, "none")
+    assert ex.health == "empty"
+
+
+def test_title_only_is_degraded_with_reason_no_text() -> None:
+    ex = extract(FakeAxReader(window=window("Finder"), element=FakeNode(role="AXList")))
+    assert (ex.health, ex.reasons, ex.text) == ("degraded", ("no_text",), None)
+
+
+def test_nothing_at_all_is_empty() -> None:
+    ex = extract(FakeAxReader())
+    assert (ex.health, ex.title, ex.text) == ("empty", None, None)
+    assert "no_focus" in ex.reasons
+
+
+def test_prepare_makes_no_reader_calls() -> None:
+    reader = FakeAxReader(window=window(), element=text_area("x"))
+    GenericAdapter().prepare(reader, PID)
+    assert reader.calls == []
+
+
+def test_identity() -> None:
+    adapter = GenericAdapter()
+    assert adapter.adapter_id == "generic"
+    assert adapter.version == "1.0.0"
+
+
+# --- secure fields (FR-021): the adapter refuses even if the reader would answer -------------
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        FakeNode(role="AXTextField", secure=True),
+        FakeNode(role="AXTextField", subrole="AXSecureTextField"),
+        FakeNode(role="AXSecureTextField"),
+    ],
+    ids=["is_secure", "subrole", "role"],
+)
+def test_secure_element_value_is_never_read(node: FakeNode) -> None:
+    secret = github_pat(seeded(11))
+    node.attrs.update({"AXValue": secret, "AXSelectedText": secret, "AXText": secret})
+    ex = extract(FakeAxReader(window=window(), element=node))
+    assert node.reads == []
+    assert ex.text is None
+    assert "secure_field" in ex.reasons
+    assert secret not in repr(ex)
+
+
+def test_secure_node_found_by_the_walk_is_not_read() -> None:
+    secret = github_pat(seeded(12))
+    focused = FakeNode(
+        role="AXTextField", secure=True, attrs={"AXFocused": True, "AXValue": secret}
+    )
+    ex = extract(FakeAxReader(window=window(kids=[focused])))
+    assert "AXValue" not in focused.reads
+    assert ex.text is None
+    assert "secure_field" in ex.reasons
+
+
+# --- timeouts -> ax_health ------------------------------------------------------------------
+
+
+def test_focused_element_timeout_with_title_is_partial() -> None:
+    ex = extract(FakeAxReader(window=window("Mail"), element=TIMED_OUT))
+    assert (ex.health, ex.title, ex.text) == ("partial", "Mail", None)
+    assert "focus_timeout" in ex.reasons
+
+
+def test_focus_timeout_does_not_walk_the_hung_app() -> None:
+    kids = Many(10**6, lambda i: FakeNode())
+    ex = extract(FakeAxReader(window=window(kids=kids), element=TIMED_OUT))
+    assert kids.made == 0
+    assert ex.nodes_visited == 1
+
+
+def test_window_and_focus_timeout_is_timeout() -> None:
+    ex = extract(FakeAxReader(window=TIMED_OUT, element=TIMED_OUT))
+    assert ex.health == "timeout"
+    assert set(ex.reasons) >= {"window_timeout", "focus_timeout"}
+    assert (ex.title, ex.document, ex.text) == (None, None, None)
+
+
+def test_selected_text_timeout_falls_through_to_value_as_partial() -> None:
+    element = text_area(value="body", timeouts=frozenset({"AXSelectedText"}))
+    ex = extract(FakeAxReader(window=window(), element=element))
+    assert (ex.text, ex.text_source, ex.health) == ("body", "focused_value", "partial")
+    assert "attr_timeout" in ex.reasons
+
+
+def test_every_attribute_timing_out_is_timeout() -> None:
+    every = frozenset({"AXTitle", "AXDocument", "AXSelectedText", "AXValue", "AXText", "AXRole"})
+    reader = FakeAxReader(
+        window=FakeNode(role="AXWindow", timeouts=every),
+        element=FakeNode(role="AXTextArea", timeouts=every),
+    )
+    ex = extract(reader)
+    assert ex.health == "timeout"
+    assert ex.reasons.count("attr_timeout") == 1  # deduplicated
+
+
+def test_children_timeout_during_walk_is_partial() -> None:
+    ex = extract(FakeAxReader(window=window("Slack", kids=TIMED_OUT)))
+    assert ex.health == "partial"
+    assert "children_timeout" in ex.reasons
+
+
+# --- the bounded walk (never recurse AXChildren unbounded) -----------------------------------
+
+
+def focused_leaf(value: str = "found it") -> FakeNode:
+    return FakeNode(role="AXTextArea", attrs={"AXFocused": True, "AXValue": value})
+
+
+def test_walk_finds_the_focused_descendant_when_focus_is_not_reported() -> None:
+    other = FakeNode(role="AXButton", attrs={"AXFocused": False})
+    root = window("Code", kids=[other, FakeNode(role="AXGroup", kids=[focused_leaf()])])
+    ex = extract(FakeAxReader(window=root))
+    assert (ex.text, ex.text_source, ex.health) == ("found it", "focused_value", "ok")
+    assert ex.nodes_visited == 4  # window + button + group + leaf
+
+
+def test_very_deep_tree_stops_at_the_depth_limit_without_recursion() -> None:
+    depth = sys.getrecursionlimit() * 10
+    ex = extract(FakeAxReader(window=window(kids=lambda: [chain(depth, focused_leaf())])))
+    assert ex.text is None
+    assert ex.health == "partial"
+    assert "depth_limit" in ex.reasons
+    assert ex.nodes_visited <= LIMITS.max_depth + 2
+
+
+def test_shallow_chain_is_walked_to_its_leaf() -> None:
+    ex = extract(FakeAxReader(window=window(kids=lambda: [chain(5, focused_leaf())])))
+    assert ex.text == "found it"
+
+
+def test_huge_fanout_reads_at_most_max_children_per_node() -> None:
+    kids = Many(10**9, lambda i: FakeNode(role="AXCell"))
+    root = window(kids=kids)
+    ex = extract(FakeAxReader(window=root))
+    assert kids.made <= LIMITS.max_children + 1
+    assert all(limit <= LIMITS.max_children + 1 for limit in root.child_limits)
+    assert ex.nodes_visited == 1 + LIMITS.max_children  # the window plus one fan-out
+    assert "fanout_limit" in ex.reasons
+    assert ex.health == "partial"
+
+
+def test_huge_tree_stops_at_the_node_budget() -> None:
+    def wide() -> FakeNode:
+        return FakeNode(role="AXGroup", kids=lambda: Many(10**6, lambda i: wide()))
+
+    ex = extract(FakeAxReader(window=window(kids=lambda: Many(10**6, lambda i: wide()))))
+    assert ex.nodes_visited <= LIMITS.max_nodes + 2
+    assert "node_budget" in ex.reasons
+    assert ex.health == "partial"
+
+
+def test_cyclic_tree_terminates() -> None:
+    ex = extract(FakeAxReader(window=window(kids=lambda: [cyclic()])))
+    assert ex.nodes_visited <= LIMITS.max_nodes + 2
+    assert ex.health == "partial"
+
+
+def test_custom_limits_are_honoured() -> None:
+    small = WalkLimits(max_nodes=3, max_depth=2, max_children=2)
+    kids = Many(50, lambda i: FakeNode(role="AXCell"))
+    ex = extract(FakeAxReader(window=window(kids=kids)), GenericAdapter(limits=small))
+    assert ex.nodes_visited <= small.max_nodes + 2
+    assert kids.made <= small.max_children + 1
+
+
+@pytest.mark.parametrize(
+    "limits",
+    [{"max_nodes": 0}, {"max_depth": 0}, {"max_children": 0}, {"max_text_chars": 0}],
+)
+def test_limits_must_be_positive(limits: dict[str, int]) -> None:
+    with pytest.raises(ValueError, match="must be >= 1"):
+        WalkLimits(**limits)
+
+
+# --- huge text: a generous adapter cap, cut on whitespace, never mid-token -------------------
+
+
+def test_huge_value_is_clipped_on_whitespace_and_marked_truncated() -> None:
+    ex = extract(FakeAxReader(window=window(), element=text_area("word " * 300_000)))
+    assert ex.text is not None
+    assert len(ex.text) <= LIMITS.max_text_chars
+    assert ex.text.endswith("word")
+    assert ex.truncated
+    assert "text_clipped" in ex.reasons
+    assert ex.health == "ok"
+
+
+def test_secret_straddling_the_cut_leaves_no_prefix_behind() -> None:
+    secret = github_pat(seeded(21))
+    head = "a" * (LIMITS.max_text_chars - len(secret) // 2) + " "
+    ex = extract(FakeAxReader(window=window(), element=text_area(head + secret + " tail")))
+    assert ex.text is not None
+    assert secret[:6] not in ex.text
+    assert ex.text == head.rstrip()
+
+
+def test_huge_value_without_whitespace_is_dropped_not_cut() -> None:
+    ex = extract(FakeAxReader(window=window("T"), element=text_area("x" * 200_000)))
+    assert ex.text is None
+    assert ex.text_source == "none"
+    assert "text_unbounded" in ex.reasons
+
+
+# --- property: any hostile tree yields a schema-valid extraction and stays bounded -----------
+
+
+def hostile_tree(rng: random.Random, depth: int = 0) -> AxNode | object:
+    roll = rng.random()
+    if roll < 0.08:
+        return TIMED_OUT
+    if roll < 0.12:
+        return None
+    junk: list[object] = ["text", "", "  ", 7, True, b"x", None, TIMED_OUT, "y" * 70_000]
+    names = ("AXTitle", "AXDocument", "AXSelectedText", "AXValue", "AXText", "AXFocused")
+    attrs = {name: rng.choice([*junk, True, False]) for name in names if rng.random() < 0.6}
+    timeouts = frozenset(name for name in names if rng.random() < 0.1)
+    fanout = rng.choice([0, 1, 3, 10**6])
+    branch_seed = rng.getrandbits(32)
+
+    def make(i: int) -> AxNode:
+        child = hostile_tree(seeded(branch_seed + i), depth + 1)
+        return child if isinstance(child, FakeNode) else FakeNode(role="AXGroup")
+
+    def kids() -> Many:
+        return Many(fanout if depth < 40 else 0, make)
+
+    return FakeNode(
+        role=rng.choice(["AXGroup", "AXTextArea", None]),
+        subrole=rng.choice([None, None, "AXSecureTextField"]),
+        secure=rng.random() < 0.05,
+        attrs=attrs,
+        kids=TIMED_OUT if rng.random() < 0.05 else kids,
+        timeouts=timeouts,
+    )
+
+
+@settings(max_examples=150, deadline=None)
+@given(seed=st.integers(0, 2**32 - 1))
+def test_any_hostile_tree_gives_a_valid_bounded_extraction(seed: int) -> None:
+    rng = seeded(seed)
+    reader = FakeAxReader(window=hostile_tree(rng), element=hostile_tree(rng))  # type: ignore[arg-type]
+    ex = extract(reader)
+    assert ex.nodes_visited <= LIMITS.max_nodes + 2
+    assert len(set(ex.reasons)) == len(ex.reasons)
+    for value in (ex.title, ex.document, ex.text):
+        assert value is None or (isinstance(value, str) and value.strip())
+    assert ex.text is None or len(ex.text) <= LIMITS.max_text_chars
+    assert (ex.text is None) == (ex.text_source == "none")

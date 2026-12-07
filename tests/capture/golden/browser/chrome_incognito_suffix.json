@@ -1,0 +1,39 @@
+{
+  "description": "FR-024: the marker is matched case-insensitively as a word anywhere in the title.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Bank statement - INCOGNITO"
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": "https://bank.example/stmt"
+        },
+        "kids": []
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": null,
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "empty",
+    "reasons": [
+      "private_marker"
+    ],
+    "nodes_visited": 1,
+    "private": true
+  },
+  "unread": {
+    "window": [
+      "AXDocument"
+    ]
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "description": "FR-021: the focused element is a password field: no text is read, not even an excerpt of the page (the K1 guard drops the frame anyway).",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Sign in"
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": "https://accounts.example/signin?continue=x"
+        },
+        "kids": [
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "Sign in"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": {
+    "role": "AXTextField",
+    "subrole": "AXSecureTextField",
+    "attrs": {
+      "AXValue": {
+        "planted": "password",
+        "seed": 6
+      },
+      "AXSelectedText": "x"
+    }
+  },
+  "expected": {
+    "title": "Sign in",
+    "document": null,
+    "url": "https://accounts.example/signin?continue=",
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "degraded",
+    "reasons": [
+      "secure_field",
+      "no_text"
+    ],
+    "nodes_visited": 3,
+    "private": false
+  },
+  "unread": {
+    "element": [
+      "AXValue",
+      "AXSelectedText"
+    ]
+  }
+}

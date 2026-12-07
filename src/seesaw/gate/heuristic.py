@@ -73,6 +73,9 @@ CHAT_BUNDLES = frozenset(
     }
 )
 
+BROWSER_ADAPTERS = frozenset({"browser", "safari"})
+"""Capture adapter ids of browsers (K4: Chromium family, and Safari with no wake)."""
+
 
 @dataclass(frozen=True, slots=True)
 class HeuristicConfig:
@@ -132,7 +135,7 @@ class HeuristicAnswerer:
             if text and ERROR_RE.search(text):
                 return "error_output", 0.9
             return "terminal_output", 0.8
-        browser = ev.adapter.id == "browser" or bool(ev.window.url)
+        browser = ev.adapter.id in BROWSER_ADAPTERS or bool(ev.window.url)
         # A browser title is page prose ("Next.js docs"), and on most sites a URL path ending
         # in .php or .json is a page or an API, so only code hosts' paths name a code file.
         if browser:

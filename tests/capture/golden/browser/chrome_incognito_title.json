@@ -1,0 +1,56 @@
+{
+  "description": "AC3.3 / FR-024: an Incognito title marker makes the window private; nothing more is read (no URL, no text) and the extraction carries no title.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "New Incognito Tab",
+      "AXDocument": "https://example.com/secret-page"
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": "https://example.com/secret-page"
+        },
+        "kids": [
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "private stuff"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": {
+    "role": "AXTextField",
+    "attrs": {
+      "AXSelectedText": "private selection"
+    }
+  },
+  "expected": {
+    "title": null,
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "empty",
+    "reasons": [
+      "private_marker"
+    ],
+    "nodes_visited": 1,
+    "private": true
+  },
+  "unread": {
+    "window": [
+      "AXDocument",
+      "AXIdentifier"
+    ],
+    "element": [
+      "AXSelectedText"
+    ]
+  }
+}

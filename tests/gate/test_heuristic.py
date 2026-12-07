@@ -331,3 +331,17 @@ def test_redacted_or_malformed_url_does_not_raise(url: str) -> None:
         text_source="web_excerpt",
     )
     assert got == "web_page"
+
+
+def test_safari_adapter_events_are_browser_pages_even_without_a_url() -> None:
+    """K4: Safari has its own adapter id (no Chromium wake); it is still a browser."""
+    got = label(
+        bundle_id="com.apple.Safari",
+        app="Safari",
+        adapter="safari",
+        title="Rust Book",
+        url=None,
+        text="Ownership is a set of rules that govern how a Rust program manages memory.",
+        text_source="web_excerpt",
+    )
+    assert got == "web_page"

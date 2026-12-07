@@ -1,0 +1,39 @@
+{
+  "description": "AC3.4 not yet effective (the wake failed or the tree is still asleep): no web area, so title only, degraded (crop candidate). The omnibox's value is never read.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "GitHub"
+    },
+    "kids": [
+      {
+        "role": "AXToolbar",
+        "kids": [
+          {
+            "role": "AXTextField",
+            "attrs": {
+              "AXValue": "omnibox text"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": "GitHub",
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "degraded",
+    "reasons": [
+      "no_web_area",
+      "no_text"
+    ],
+    "nodes_visited": 3,
+    "private": false
+  }
+}

@@ -99,6 +99,8 @@ def test_default_registry_falls_back_to_generic() -> None:
         "com.mitchellh.ghostty": "terminal",
         "com.googlecode.iterm2": "terminal",
         "com.apple.terminal": "terminal",
+        "com.google.chrome": "browser",
+        "com.apple.safari": "safari",
     }
 
 

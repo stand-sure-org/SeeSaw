@@ -1,0 +1,31 @@
+{
+  "description": "A hung Chrome: the window timed out and nothing was read, so this is a plain timeout (not private).",
+  "bundle_id": "com.google.Chrome",
+  "window": "TIMED_OUT",
+  "element": {
+    "role": "AXWebArea",
+    "attrs": {
+      "AXURL": "https://x.example/"
+    }
+  },
+  "expected": {
+    "title": null,
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "timeout",
+    "reasons": [
+      "window_timeout"
+    ],
+    "nodes_visited": 0,
+    "private": false
+  },
+  "unread": {
+    "element": [
+      "AXURL",
+      "AXSelectedText"
+    ]
+  }
+}

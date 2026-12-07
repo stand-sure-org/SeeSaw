@@ -357,6 +357,43 @@ async def test_url_query_values_and_fragment_are_removed() -> None:
     assert RawEvent.model_validate_json(data).window.url == "https://example.test/a/b?q=&page="
 
 
+async def test_url_shaped_title_and_document_lose_tokens_for_any_adapter() -> None:
+    """K4 choke point: a page title or ``AXDocument`` can be a URL (an untitled page, a
+    browser routed to the generic adapter, ``curl https://...`` in a terminal title)."""
+    token = github_pat(seeded(41))
+    title = f"curl https://api.example.test/v1?api_key={token} | jq"
+    document = f"https://u:{token}@example.test/doc#k={token}"
+    r = rig(
+        adapter=FakeAdapter(result=extraction(title=title, document=document)),
+        scrubber=GitleaksScrubber(),
+    )
+    one_event(r)
+    [(_, data, _)] = await published(r)
+    window = RawEvent.model_validate_json(data).window
+    assert window.title == "curl https://api.example.test/v1?api_key= | jq"
+    assert window.document == "https://example.test/doc"
+    assert token[4:16] not in data.decode()
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("data:text/html;base64,{token}", "data:text/html"),
+        ("javascript:fetch('/x?k={token}')", "javascript:"),
+        ("https://example.test/reset/{token}", "https://example.test/reset/{token}"),
+        ("https://example.test/a%3Fk%3D{token}", "https://example.test/a"),
+        ("not a url {token}", None),
+    ],
+)
+async def test_any_adapters_url_goes_through_display_url(url: str, expected: str | None) -> None:
+    token = github_pat(seeded(43))
+    r = rig(adapter=FakeAdapter(result=extraction(url=url.format(token=token))))
+    one_event(r)
+    [(_, data, _)] = await published(r)
+    assert RawEvent.model_validate_json(data).window.url == expected
+    assert token[4:16] not in data.decode()
+
+
 @pytest.mark.parametrize("text", [None, ""])
 async def test_no_text_publishes_null_text(text: str | None) -> None:
     r = rig(adapter=FakeAdapter(result=extraction(text=text, text_source="none")))

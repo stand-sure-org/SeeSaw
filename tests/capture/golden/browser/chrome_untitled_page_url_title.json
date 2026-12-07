@@ -1,0 +1,51 @@
+{
+  "description": "Chrome titles an untitled page with its URL; the URL-shaped title loses its query values like the URL does.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": [
+        "api.example.com/v1/items?api_key=",
+        {
+          "planted": "github-pat",
+          "seed": 9
+        }
+      ]
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": [
+            "https://api.example.com/v1/items?api_key=",
+            {
+              "planted": "github-pat",
+              "seed": 9
+            }
+          ]
+        },
+        "kids": [
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "{\"items\": []}"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": "api.example.com/v1/items?api_key=",
+    "document": null,
+    "url": "https://api.example.com/v1/items?api_key=",
+    "text": "{\"items\": []}",
+    "text_source": "web_excerpt",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 3,
+    "private": false
+  }
+}

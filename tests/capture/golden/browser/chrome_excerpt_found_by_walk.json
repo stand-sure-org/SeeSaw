@@ -1,0 +1,88 @@
+{
+  "description": "AC3.2: no selection, so a bounded excerpt of the web area's static text in document order. No focused element is reported: the walk finds the web area.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Routing - Next.js"
+    },
+    "kids": [
+      {
+        "role": "AXToolbar",
+        "kids": [
+          {
+            "role": "AXTextField",
+            "attrs": {
+              "AXValue": "omnibox text"
+            }
+          }
+        ]
+      },
+      {
+        "role": "AXGroup",
+        "kids": [
+          {
+            "role": "AXWebArea",
+            "attrs": {
+              "AXURL": "https://nextjs.org/docs/routing?utm_source=x#nested"
+            },
+            "kids": [
+              {
+                "role": "AXHeading",
+                "kids": [
+                  {
+                    "role": "AXStaticText",
+                    "attrs": {
+                      "AXValue": "Routing"
+                    }
+                  }
+                ]
+              },
+              {
+                "role": "AXGroup",
+                "kids": [
+                  {
+                    "role": "AXStaticText",
+                    "attrs": {
+                      "AXValue": " The App Router is a "
+                    }
+                  },
+                  {
+                    "role": "AXLink",
+                    "kids": [
+                      {
+                        "role": "AXStaticText",
+                        "attrs": {
+                          "AXValue": "newer router"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "role": "AXStaticText",
+                    "attrs": {
+                      "AXValue": "."
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": "Routing - Next.js",
+    "document": null,
+    "url": "https://nextjs.org/docs/routing?utm_source=",
+    "text": "Routing The App Router is a newer router.",
+    "text_source": "web_excerpt",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 12,
+    "private": false
+  }
+}

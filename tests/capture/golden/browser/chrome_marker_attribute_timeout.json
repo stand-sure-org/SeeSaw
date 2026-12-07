@@ -1,0 +1,43 @@
+{
+  "description": "FR-024 'on uncertainty prefer suppress': the title is in hand but the marker attribute timed out, so the window counts as private and nothing more is read.",
+  "bundle_id": "com.google.Chrome",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Statement"
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": "https://bank.example/stmt"
+        },
+        "kids": []
+      }
+    ],
+    "timeouts": [
+      "AXIdentifier"
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": null,
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "timeout",
+    "reasons": [
+      "attr_timeout",
+      "private_unknown"
+    ],
+    "nodes_visited": 1,
+    "private": true
+  },
+  "unread": {
+    "window": [
+      "AXDocument"
+    ]
+  }
+}

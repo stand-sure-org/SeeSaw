@@ -687,8 +687,87 @@ def test_default_registry_routes_the_browsers() -> None:
 
 
 def test_bundle_ids() -> None:
-    assert CHROMIUM_BUNDLE_IDS == ("com.google.Chrome",)
+    assert CHROMIUM_BUNDLE_IDS == (
+        "com.google.Chrome",
+        "com.microsoft.edgemac",
+        "com.brave.Browser",
+        "com.vivaldi.Vivaldi",
+    )
     assert SAFARI_BUNDLE_IDS == ("com.apple.Safari",)
+    assert "company.thebrowser.browser" not in {b.casefold() for b in CHROMIUM_BUNDLE_IDS}
+
+
+# --- review PR #23: Edge, Brave and Vivaldi by default -----------------------------------------
+
+OTHER_CHROMIUM = {
+    "com.microsoft.edgemac": ("Microsoft Edge", "Bank statement - InPrivate"),
+    "com.brave.Browser": ("Brave Browser", "Bank statement - Private"),
+    "com.vivaldi.Vivaldi": ("Vivaldi", "Bank statement (Private)"),
+}
+
+
+@pytest.mark.parametrize("bundle_id", sorted(OTHER_CHROMIUM))
+def test_other_chromium_browsers_route_to_the_browser_adapter(bundle_id: str) -> None:
+    r = default_registry()
+    assert r(bundle_id) is r("com.google.Chrome")
+    assert r.routes[bundle_id.casefold()] == "browser"
+
+
+@pytest.mark.parametrize("bundle_id", sorted(OTHER_CHROMIUM))
+def test_private_window_in_each_other_chromium_browser_is_suppressed(bundle_id: str) -> None:
+    name, title = OTHER_CHROMIUM[bundle_id]
+    app = AppInfo(pid=6100, bundle_id=bundle_id, name=name)
+    web = web_area("https://bank.example/", [static("balance 1,000")])
+    reader = FakeAxReader(window=window(title, kids=[web]))
+    r = rig(reader=reader, resolver=default_registry())
+    r.service.on_launch(app)
+    r.service.signal(app.pid, "activate")
+    r.clock.advance(1000)
+    r.service.step()
+    pub = FakePublisher()
+    asyncio.run(r.service.flush(pub))
+    assert pub.sent == []
+    assert r.service.counters()["private_window"] == 1
+    assert web.reads == []
+    assert [name for _, name, _ in reader.writes] == ["AXManualAccessibility"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "New InPrivate tab",
+        "Docs - InPrivate",
+        "New Private Tab",
+        "Private Window",
+        "Docs - Private",
+        "Docs — Private",
+        "Docs (Private)",
+        "Docs | Private",
+        "Docs - Incognito",
+    ],
+)
+def test_chromium_private_title_forms(title: str) -> None:
+    win, _ = page("x")
+    win.attrs["AXTitle"] = title
+    assert extract(FakeAxReader(window=win)).private
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Private equity explained",
+        "Private - Members area",
+        "Privately held firms",
+        "Keep it private please",
+        "GitHub - org/private-repo",
+        "Docs - Privates",
+        "Docs - private key rotation",
+    ],
+)
+def test_the_private_marker_does_not_over_trigger(title: str) -> None:
+    win, _ = page("x")
+    win.attrs["AXTitle"] = title
+    assert not extract(FakeAxReader(window=win)).private
 
 
 def test_another_chromium_browser_by_config() -> None:
@@ -792,3 +871,19 @@ def test_key_begin_hidden_in_a_skipped_field_publishes_no_body() -> None:
     assert leaks(published_text(nodes), body) == []
     reader = FakeAxReader(window=window("Key", kids=[web_area("https://x.example/k", nodes)]))
     assert extract(reader).text == "thanks for reading"
+
+
+@pytest.mark.parametrize("where", ["title", "selection", "excerpt"])
+@pytest.mark.parametrize("sep", ["?token=", "#access_token="])
+def test_scheme_less_host_query_with_no_slash_is_reduced_end_to_end(where: str, sep: str) -> None:
+    token = github_pat(seeded(52))
+    word = f"api.example.com{sep}{token}"
+    text = f"try {word} now"
+    web = web_area("https://example.com/", [static(text if where == "excerpt" else "page")])
+    field = FakeNode(role="AXTextField", attrs={"AXSelectedText": text})
+    reader = FakeAxReader(
+        window=window(text if where == "title" else "Page", kids=[web]),
+        element=field if where == "selection" else web,
+    )
+    [data] = publish(CHROME, reader)
+    assert token[4:16] not in data.decode()

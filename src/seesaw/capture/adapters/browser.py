@@ -1,5 +1,5 @@
-"""The browser adapter (FR-008, FR-024, SPEC US3): Chrome and Safari; other Chromium browsers
-by config (an override to the adapter id ``browser``).
+"""The browser adapter (FR-008, FR-024, SPEC US3): Chrome, Edge, Brave, Vivaldi and Safari;
+other Chromium browsers by config (an override to the adapter id ``browser``).
 
 Order of reads, each one a step further into the page, and the first timeout ends them all:
 
@@ -62,7 +62,24 @@ WAKE = EVENTS.define(
     "accessibility wake for pid {pid} ({adapter}): {outcome}",
 )
 
-CHROMIUM_BUNDLE_IDS: tuple[str, ...] = ("com.google.Chrome",)
+CHROMIUM_BUNDLE_IDS: tuple[str, ...] = (
+    "com.google.Chrome",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+    "com.vivaldi.Vivaldi",
+)
+"""Routed to ``browser`` by default (PR #23 review): without a route these fall to the generic
+adapter, which has no private-window check. Arc stays out (DECISION D6)."""
+CHROMIUM_TITLE_MARKERS: tuple[str, ...] = (
+    "incognito",  # Chrome
+    "inprivate",  # Edge
+    "private browsing",
+    "private window",  # Brave, Vivaldi
+    "private tab",
+)
+CHROMIUM_TITLE_SUFFIXES: tuple[str, ...] = ("private",)
+"""Matched only as the title's last word after a separator (``Page - Private``, ``(Private)``),
+so "Private equity" or "private key rotation" in a page title does not trigger it."""
 SAFARI_BUNDLE_IDS: tuple[str, ...] = ("com.apple.Safari",)
 
 WAKE_ATTRIBUTE = "AXManualAccessibility"
@@ -81,6 +98,7 @@ _KEY_MARKER = re.compile(r"(?:BEGIN|END)[A-Z0-9]*PRIVATEKEY")
 @dataclass(frozen=True, slots=True)
 class _Markers:
     title: re.Pattern[str] | None
+    suffix: re.Pattern[str] | None
     attribute: re.Pattern[str] | None
     attributes: tuple[str, ...]
 
@@ -89,6 +107,14 @@ def _words(markers: Sequence[str]) -> re.Pattern[str] | None:
     if not markers:
         return None
     return re.compile(r"(?i)\b(?:" + "|".join(re.escape(m) for m in markers) + r")\b")
+
+
+def _suffix(markers: Sequence[str]) -> re.Pattern[str] | None:
+    """The title's last word, after ``-``, an en or em dash, ``|``, ``:`` or ``(``."""
+    if not markers:
+        return None
+    words = "|".join(re.escape(m) for m in markers)
+    return re.compile(r"(?i)[-\u2013\u2014|:(]\s*(?:" + words + r")\)?\s*$")
 
 
 def _anywhere(markers: Sequence[str]) -> re.Pattern[str] | None:
@@ -121,7 +147,8 @@ class BrowserAdapter:
         adapter_id: str,
         *,
         wake: bool,
-        title_markers: Sequence[str] = ("incognito",),
+        title_markers: Sequence[str] = CHROMIUM_TITLE_MARKERS,
+        title_suffixes: Sequence[str] = CHROMIUM_TITLE_SUFFIXES,
         attribute_markers: Sequence[str] = ("incognito", "private"),
         marker_attributes: Sequence[str] = ("AXIdentifier",),
         limits: WalkLimits | None = None,
@@ -134,7 +161,10 @@ class BrowserAdapter:
         self.limits = limits or WalkLimits()
         self.excerpt_bytes = excerpt_bytes
         self._markers = _Markers(
-            _words(title_markers), _anywhere(attribute_markers), tuple(marker_attributes)
+            _words(title_markers),
+            _suffix(title_suffixes),
+            _anywhere(attribute_markers),
+            tuple(marker_attributes),
         )
 
     # --- AC3.4 -------------------------------------------------------------------------------
@@ -217,7 +247,9 @@ class BrowserAdapter:
     def _private(self, win: AxNode, title: str | None, probe: Probe) -> bool:
         """FR-024. Called with the title in hand and nothing else read yet."""
         m = self._markers
-        if title is not None and m.title is not None and m.title.search(title):
+        if title is not None and any(
+            pattern is not None and pattern.search(title) for pattern in (m.title, m.suffix)
+        ):
             probe.note("private_marker")
             return True
         for name in m.attributes:
@@ -374,4 +406,5 @@ def chromium_adapter(**kw: object) -> BrowserAdapter:
 def safari_adapter(**kw: object) -> BrowserAdapter:
     """Safari (WebKit): no wake; its private windows' title marker is "Private Browsing"."""
     kw.setdefault("title_markers", ("private browsing",))
+    kw.setdefault("title_suffixes", ())
     return BrowserAdapter("safari", wake=False, **kw)  # type: ignore[arg-type]

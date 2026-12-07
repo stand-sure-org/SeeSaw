@@ -229,7 +229,11 @@ def _sanitize_word(word: str) -> str:
         return word[:start] + (display_url(word[start:]) or "")
     lead = _LEADING.match(word)
     at = lead.end() if lead else 0
-    slash = word.find("/", at)
+    # The host ends at the first "/", "?" or "#" (PR #23 review: "example.com?token=x").
+    ends = [i for i in (word.find(c, at) for c in "/?#") if i >= 0]
+    slash = min(ends, default=-1)
+    if word[slash : slash + 1] in ("?", "#") and not any(c.isalnum() for c in word[slash:]):
+        return word  # "Did you try example.com?" is a sentence, not a query
     if slash > at and _HOST_PREFIX.fullmatch(word, at, slash):
         # A scheme-less host/path, as Chrome titles an untitled page.
         shown = display_url("http://" + word[at:])

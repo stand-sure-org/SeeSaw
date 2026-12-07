@@ -87,9 +87,10 @@ class AdapterRegistry:
 
 
 def default_registry(overrides: Mapping[str, str] | None = None) -> AdapterRegistry:
-    """The registry capture runs with: the terminals (K3) share one ``TerminalAdapter``; Chrome
-    gets the Chromium browser adapter (id ``browser``, which a config override can give to
-    another Chromium browser) and Safari its own (id ``safari``, no wake) (K4)."""
+    """The registry capture runs with: the terminals (K3) share one ``TerminalAdapter``; Chrome,
+    Edge, Brave and Vivaldi get the Chromium browser adapter (id ``browser``, which a config
+    override can give to another Chromium browser) and Safari its own (id ``safari``, no
+    wake) (K4)."""
     terminal = TerminalAdapter()
     routes: dict[str, AppAdapter] = dict.fromkeys(TERMINAL_BUNDLE_IDS, terminal)
     routes.update(dict.fromkeys(CHROMIUM_BUNDLE_IDS, chromium_adapter()))

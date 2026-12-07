@@ -306,6 +306,14 @@ def test_planted_tokens_never_survive(seed: int, where: str) -> None:
         ("javascript:void(0)", "javascript:"),
         ("file:///Users/me/notes.txt", "file:///Users/me/notes.txt"),
         ("example.com/ - Chrome", "example.com/ - Chrome"),
+        ("curl example.com?token=abc123", "curl example.com?token="),
+        ("example.com#k=v", "example.com"),
+        ("Api.Example.com?Key=1#x", "api.example.com?Key="),
+        ("Did you try example.com? It works.", "Did you try example.com? It works."),
+        ("Is it Node.js?", "Is it Node.js?"),
+        ("e.g.? i.e.# etc.?x", "e.g.? i.e.# etc.?x"),
+        ("version 1.2?beta", "version 1.2?beta"),
+        ("see #3 and C#.", "see #3 and C#."),
         ("see Docs.Example.com/Guide for more", "see Docs.Example.com/Guide for more"),
         ("Docs.Example.com/Guide?x=1", "docs.example.com/Guide?x="),
     ],
@@ -346,3 +354,11 @@ def test_hostile_titles_and_urls_stay_linear(hostile: str) -> None:
     sanitize_urls_in_text(hostile)
     display_url("https://example.com/" + hostile[:60_000])
     assert time.perf_counter() - start < 1.0
+
+
+def test_scheme_less_host_with_query_or_fragment_and_no_slash_loses_the_token() -> None:
+    token = github_pat(seeded(51))
+    for word in (f"example.com?token={token}", f"example.com#access_token={token}"):
+        out = sanitize_urls_in_text(f"curl {word} | jq")
+        assert token[4:16] not in out, out
+        assert out.startswith("curl example.com")

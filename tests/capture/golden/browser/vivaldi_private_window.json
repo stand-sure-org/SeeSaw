@@ -1,0 +1,48 @@
+{
+  "description": "PR #23 review, FR-024: Vivaldi: the phrase 'private window'. Unverified until E1. Nothing more is read once private.",
+  "bundle_id": "com.vivaldi.Vivaldi",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "Private Window",
+      "AXDocument": "https://bank.example/stmt"
+    },
+    "kids": [
+      {
+        "role": "AXWebArea",
+        "attrs": {
+          "AXURL": "https://bank.example/stmt"
+        },
+        "kids": [
+          {
+            "role": "AXStaticText",
+            "attrs": {
+              "AXValue": "balance"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "element": null,
+  "expected": {
+    "title": null,
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "empty",
+    "reasons": [
+      "private_marker"
+    ],
+    "nodes_visited": 1,
+    "private": true
+  },
+  "unread": {
+    "window": [
+      "AXDocument",
+      "AXIdentifier"
+    ]
+  }
+}

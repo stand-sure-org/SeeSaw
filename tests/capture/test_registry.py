@@ -65,6 +65,11 @@ def test_override_wins_over_a_built_in_route_and_can_pick_the_fallback() -> None
     assert r("com.google.Chrome") is GENERIC
 
 
+def test_override_keys_differing_only_in_case_or_whitespace_are_rejected() -> None:
+    with pytest.raises(ValueError, match="duplicate bundle id"):
+        registry(overrides={"com.Foo.App": "browser", "com.foo.app ": "generic"})
+
+
 def test_override_to_an_unknown_adapter_id_is_rejected() -> None:
     with pytest.raises(ValueError, match="unknown adapter"):
         registry(overrides={"a.b": "nope"})

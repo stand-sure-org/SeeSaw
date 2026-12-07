@@ -51,10 +51,14 @@ class AdapterRegistry:
             if key in table:
                 raise ValueError(f"duplicate bundle id {bundle_id!r} in adapter routes")
             table[key] = adapter
+        seen: set[str] = set()
         for bundle_id, adapter_id in (overrides or {}).items():
             key = _key(bundle_id)
             if not key:
                 raise ValueError("empty bundle id in adapter overrides")
+            if key in seen:
+                raise ValueError(f"duplicate bundle id {bundle_id!r} in adapter overrides")
+            seen.add(key)
             if adapter_id not in by_id:
                 raise ValueError(f"override for {bundle_id!r} names unknown adapter {adapter_id!r}")
             table[key] = by_id[adapter_id]
@@ -62,7 +66,7 @@ class AdapterRegistry:
         REGISTERED(
             log,
             routes=len(table),
-            overrides=len(overrides or {}),
+            overrides=len(seen),
             fallback=fallback.adapter_id,
         )
 

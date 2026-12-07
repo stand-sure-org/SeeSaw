@@ -153,29 +153,50 @@ def test_focus_timeout_does_not_walk_the_hung_app() -> None:
     assert ex.nodes_visited == 1
 
 
-def test_window_and_focus_timeout_is_timeout() -> None:
-    ex = extract(FakeAxReader(window=TIMED_OUT, element=TIMED_OUT))
+@pytest.fixture(autouse=True)
+def _fresh_timeouts() -> None:
+    TIMEOUTS_SERVED.clear()
+
+
+def test_window_timeout_makes_no_further_reader_calls() -> None:
+    reader = FakeAxReader(window=TIMED_OUT, element=text_area("never read"))
+    ex = extract(reader)
+    assert reader.calls == ["focused_window"]
     assert ex.health == "timeout"
-    assert set(ex.reasons) >= {"window_timeout", "focus_timeout"}
+    assert ex.reasons == ("window_timeout",)
     assert (ex.title, ex.document, ex.text) == (None, None, None)
 
 
-def test_selected_text_timeout_falls_through_to_value_as_partial() -> None:
+def test_selected_text_timeout_stops_the_cascade_as_partial() -> None:
     element = text_area(value="body", timeouts=frozenset({"AXSelectedText"}))
     ex = extract(FakeAxReader(window=window(), element=element))
-    assert (ex.text, ex.text_source, ex.health) == ("body", "focused_value", "partial")
+    assert element.reads == ["AXSelectedText"]
+    assert len(TIMEOUTS_SERVED) == 1
+    assert (ex.text, ex.text_source, ex.health) == (None, "none", "partial")
     assert "attr_timeout" in ex.reasons
 
 
-def test_every_attribute_timing_out_is_timeout() -> None:
+def test_every_attribute_timing_out_costs_exactly_one_timeout() -> None:
     every = frozenset({"AXTitle", "AXDocument", "AXSelectedText", "AXValue", "AXText", "AXRole"})
-    reader = FakeAxReader(
-        window=FakeNode(role="AXWindow", timeouts=every),
-        element=FakeNode(role="AXTextArea", timeouts=every),
-    )
+    win = FakeNode(role="AXWindow", timeouts=every)
+    element = FakeNode(role="AXTextArea", timeouts=every)
+    reader = FakeAxReader(window=win, element=element)
     ex = extract(reader)
+    assert reader.calls == ["focused_window"]
+    assert win.reads == ["AXTitle"]
+    assert element.reads == []
+    assert len(reader.calls) + len(win.reads) + len(element.reads) == 2
+    assert len(TIMEOUTS_SERVED) == 1
     assert ex.health == "timeout"
-    assert ex.reasons.count("attr_timeout") == 1  # deduplicated
+    assert ex.reasons == ("attr_timeout",)
+
+
+def test_document_timeout_after_a_title_is_partial_and_stops() -> None:
+    win = window("Pages", timeouts=frozenset({"AXDocument"}))
+    reader = FakeAxReader(window=win, element=text_area("never read"))
+    ex = extract(reader)
+    assert reader.calls == ["focused_window"]
+    assert (ex.title, ex.health) == ("Pages", "partial")
 
 
 def test_children_timeout_during_walk_is_partial() -> None:
@@ -357,5 +378,6 @@ def test_any_hostile_tree_gives_a_valid_bounded_extraction(seed: int) -> None:
         assert value is None or (isinstance(value, str) and value.strip())
     assert ex.text is None or len(ex.text) <= LIMITS.max_text_chars
     assert (ex.text is None) == (ex.text_source == "none")
+    assert len(TIMEOUTS_SERVED) <= 1  # the first timeout ends the extraction's AX calls
     if TIMEOUTS_SERVED:  # no path may swallow a timeout: it must reach ax_health
         assert ex.health in ("partial", "timeout")

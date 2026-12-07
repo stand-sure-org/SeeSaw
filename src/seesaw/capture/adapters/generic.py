@@ -3,8 +3,8 @@
 Title and ``AXDocument`` come from the focused window. Text comes from the focused element,
 cascading ``AXSelectedText`` -> ``AXValue`` -> ``AXText``; a blank or non-string value falls
 through. If the app reports no focused element (Electron apps often don't), a bounded walk
-below the window looks for the node with ``AXFocused`` set. If the focused element itself
-timed out the app is treated as hung and not walked. Secure fields are never read.
+below the window looks for the node with ``AXFocused`` set. The first timeout anywhere stops
+all further AX calls for the extraction. Secure fields are never read.
 """
 
 from __future__ import annotations
@@ -35,8 +35,13 @@ class GenericAdapter:
         """Nothing to wake for the generic case; makes no reader calls."""
 
     def extract(self, reader: AxReader, pid: int) -> Extraction:
+        """The first ``TIMED_OUT`` anywhere ends the extraction's AX calls: the app is not
+        answering and each further read could cost another messaging timeout (fail fast)."""
         probe = Probe()
         title = document = None
+        text: str | None = None
+        source: TextSource = "none"
+        truncated = False
 
         win = reader.focused_window(pid)
         if win is TIMED_OUT:
@@ -45,20 +50,23 @@ class GenericAdapter:
         elif win is not None:
             probe.nodes_visited += 1
             title = probe.text(win, "AXTitle")
-            document = probe.text(win, "AXDocument")
+            if not probe.timed_out:
+                document = probe.text(win, "AXDocument")
 
-        focused = reader.focused_element(pid)
-        if focused is TIMED_OUT:
-            probe.timeout("focus_timeout")
-            focused = None
-        elif focused is not None:
-            probe.nodes_visited += 1
-        elif win is not None:
-            focused = walk(win, _is_focused, self.limits, probe)
-        if focused is None and "focus_timeout" not in probe.reasons:
-            probe.note("no_focus")
+        if not probe.timed_out:
+            focused = reader.focused_element(pid)
+            if focused is TIMED_OUT:
+                probe.timeout("focus_timeout")
+                focused = None
+            elif focused is not None:
+                probe.nodes_visited += 1
+            elif win is not None:
+                focused = walk(win, _is_focused, self.limits, probe)
+            if focused is None and not probe.timed_out:
+                probe.note("no_focus")
+            if not probe.timed_out:
+                text, source, truncated = self._text(focused, probe)
 
-        text, source, truncated = self._text(focused, probe)
         health = health_of(text=text is not None, meta=bool(title or document), probe=probe)
         return Extraction(
             title=title,
@@ -80,6 +88,8 @@ class GenericAdapter:
             return None, "none", False
         for name, source in TEXT_CASCADE:
             value = probe.text(node, name)
+            if probe.timed_out:
+                break  # no fall-through to the next attribute of a hung app
             if value is None:
                 continue
             clipped, truncated = clip_text(value, self.limits.max_text_chars, probe)

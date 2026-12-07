@@ -34,7 +34,7 @@ from typing import Any, Literal
 import re2
 
 GITLEAKS_VERSION = "8.30.1"
-SEESAW_RULES_VERSION = 1
+SEESAW_RULES_VERSION = 2
 SCRUBBER_VERSION = f"gitleaks-{GITLEAKS_VERSION}+seesaw-{SEESAW_RULES_VERSION}"
 
 

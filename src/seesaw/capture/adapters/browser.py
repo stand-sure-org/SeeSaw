@@ -67,9 +67,19 @@ CHROMIUM_BUNDLE_IDS: tuple[str, ...] = (
     "com.microsoft.edgemac",
     "com.brave.Browser",
     "com.vivaldi.Vivaldi",
+    # Release channels (external review 2026-12-07): same engine, same private-window titles.
+    "com.google.Chrome.beta",
+    "com.google.Chrome.dev",
+    "com.google.Chrome.canary",
+    "com.microsoft.edgemac.Beta",
+    "com.microsoft.edgemac.Dev",
+    "com.microsoft.edgemac.Canary",
+    "com.brave.Browser.beta",
+    "com.brave.Browser.nightly",
 )
 """Routed to ``browser`` by default (PR #23 review): without a route these fall to the generic
-adapter, which has no private-window check. Arc stays out (DECISION D6)."""
+adapter, which has no private-window check. Arc stays out (DECISION D6) and, like the browsers
+with no adapter (Firefox, Zen, Orion), is on the default denylist instead."""
 CHROMIUM_TITLE_MARKERS: tuple[str, ...] = (
     "incognito",  # Chrome
     "inprivate",  # Edge
@@ -80,7 +90,7 @@ CHROMIUM_TITLE_MARKERS: tuple[str, ...] = (
 CHROMIUM_TITLE_SUFFIXES: tuple[str, ...] = ("private",)
 """Matched only as the title's last word after a separator (``Page - Private``, ``(Private)``),
 so "Private equity" or "private key rotation" in a page title does not trigger it."""
-SAFARI_BUNDLE_IDS: tuple[str, ...] = ("com.apple.Safari",)
+SAFARI_BUNDLE_IDS: tuple[str, ...] = ("com.apple.Safari", "com.apple.SafariTechnologyPreview")
 
 WAKE_ATTRIBUTE = "AXManualAccessibility"
 WEB_AREA = "AXWebArea"

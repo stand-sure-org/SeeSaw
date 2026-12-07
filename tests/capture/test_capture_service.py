@@ -412,6 +412,21 @@ async def test_adapter_raising_is_counted_and_step_survives() -> None:
     assert r.service.counters()["extract_error"] == 1
 
 
+async def test_adapter_raising_with_a_long_bundle_id_counts_extract_error() -> None:
+    """External review 2026-12-07: the log call took the whole bundle id, the log layer refused
+    a field over 128 chars, and the frame was counted as ``capture_error`` instead."""
+    app = AppInfo(pid=4242, bundle_id="com.example." + "x" * 188, name="Long")
+    assert len(app.bundle_id) == 200
+    r = rig(adapter=FakeAdapter(raises=TimeoutError("hung app")))
+    r.service.on_launch(app)
+    r.service.signal(app.pid, "AXFocusedWindowChanged")
+    settle(r)
+    assert await published(r) == []
+    counters = r.service.counters()
+    assert counters["extract_error"] == 1
+    assert counters["capture_error"] == 0
+
+
 async def test_adapter_returning_none_is_counted() -> None:
     r = rig(adapter=FakeAdapter(result=None))
     one_event(r)

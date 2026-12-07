@@ -104,6 +104,28 @@ def teams_webhook(rng: random.Random) -> str:
     )
 
 
+def cli_password_flag(rng: random.Random) -> str:
+    """A space-separated CLI secret flag (``--password VALUE``), as a shell history shows it."""
+    return "--pass" + "word " + _mixed(rng, 14)
+
+
+def cookie_header(rng: random.Random) -> str:
+    """A request ``Cookie:`` header with a hex session value (hex is below the entropy rule)."""
+    return "Coo" + "kie: theme=dark; sessid=" + _rand(rng, string.hexdigits[:16], 32)
+
+
+def aws_secret_shaped(rng: random.Random) -> str:
+    """40 base64 characters with a ``/`` (the AWS secret access key shape), no key name."""
+    s = _mixed(rng, 38)
+    return s[:13] + "/" + s[13:26] + "+" + s[26:]
+
+
+def padded_base64(rng: random.Random) -> str:
+    """``=``-padded standard base64 with ``/`` in it, no key name."""
+    s = _mixed(rng, 40)
+    return s[:9] + "/" + s[9:30] + "/" + s[30:] + "=="
+
+
 Planter = Callable[[random.Random], str]
 
 PLANTERS: dict[str, Planter] = {
@@ -119,6 +141,10 @@ PLANTERS: dict[str, Planter] = {
     "password": password_assignment,
     "high-entropy": high_entropy,
     "teams-webhook": teams_webhook,
+    "cli-password-flag": cli_password_flag,
+    "cookie-header": cookie_header,
+    "aws-secret-shaped": aws_secret_shaped,
+    "padded-base64": padded_base64,
 }
 
 
@@ -126,8 +152,10 @@ def secret_part(name: str, planted: str) -> str:
     """The part of a planted value that must never survive (not the header or key name)."""
     if name == "bearer":
         return planted.rsplit(" ", 1)[1]
-    if name == "password":
-        return planted.split("=", 1)[1]
+    if name == "password" or name == "cookie-header":
+        return planted.rsplit("=", 1)[1]
+    if name == "cli-password-flag":
+        return planted.rsplit(" ", 1)[1]
     return planted
 
 

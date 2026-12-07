@@ -330,6 +330,7 @@ class GateService:
             if len(text) > TEXT_LIMIT:  # redaction markers can lengthen text
                 text, doc["text"]["truncated"] = text[:TEXT_LIMIT], True
             doc["text"]["value"] = text
+            doc["text"]["chars"] = len(text)  # in step with the value the gate publishes
         return RawEvent.model_validate(doc), _merge(event.privacy.redactions, counts)
 
     async def _drop(

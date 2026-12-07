@@ -152,6 +152,45 @@ async def test_the_model_sees_the_rescrubbed_event():
     assert seen == ["password [REDACTED:test-rule]"]
 
 
+def _text_seen(planted: str, value: str):
+    """The text the model is handed after the gate's re-scrub."""
+    seen = []
+
+    def spy(event):
+        seen.append(event.text)
+        return Publish(classification())
+
+    doc = raw()
+    doc["text"]["value"] = value
+    doc["text"]["chars"] = len(value)
+    return seen, spy, doc
+
+
+async def test_rescrub_keeps_text_chars_in_step_with_the_value():
+    """External review 2026-12-07: ``text.chars`` kept capture's count after the gate's
+    redaction changed the value's length, so the event the model sees disagreed with itself."""
+    planted = "hunter2-planted-value"
+    seen, spy, doc = _text_seen(planted, f"password {planted} and more")
+    rig = Rig(spy, secret=planted)
+    await rig.gate.handle(delivery(rig.journal, doc))
+    [text] = seen
+    assert planted not in text.value
+    assert text.chars == len(text.value)
+
+
+async def test_rescrub_trim_keeps_text_chars_in_step_with_the_value():
+    from seesaw.gate.service import TEXT_LIMIT
+
+    token = "tok-" + "x" * 6  # 10 chars; the marker is 20
+    seen, spy, doc = _text_seen(token, "a" * (TEXT_LIMIT - 12) + " " + token)
+    rig = Rig(spy, secret=token)
+    await rig.gate.handle(delivery(rig.journal, doc))
+    [text] = seen
+    assert text.truncated is True
+    assert len(text.value) == TEXT_LIMIT
+    assert text.chars == TEXT_LIMIT
+
+
 @pytest.mark.parametrize(("field", "limit"), [("title", 1024), ("document", 1024), ("url", 2048)])
 async def test_redaction_marker_overflowing_a_window_field_is_clamped_not_dropped(field, limit):
     token = "tok-" + "x" * 6  # 10 chars; the marker "[REDACTED:test-rule]" is 20

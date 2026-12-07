@@ -362,3 +362,72 @@ def test_scheme_less_host_with_query_or_fragment_and_no_slash_loses_the_token() 
         out = sanitize_urls_in_text(f"curl {word} | jq")
         assert token[4:16] not in out, out
         assert out.startswith("curl example.com")
+
+
+# --- external review 2026-12-07: scheme-less local hosts, userinfo, opaque schemes in text ------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("localhost:8080/cb?code=abc123#frag", "localhost:8080/cb?code="),
+        ("open localhost/x?state=s#t now", "open localhost/x?state= now"),
+        ("localhost:3000?token=abc", "localhost:3000?token="),
+        ("127.0.0.1:5000/login?token=xyz", "127.0.0.1:5000/login?token="),
+        ("(192.168.1.20/admin?pw=1)", "(192.168.1.20/admin?pw="),  # ")" is in the value
+        ("[::1]:8080/a?b=c#d", "[::1]:8080/a?b="),
+        ("at [fe80::1%25en0]/x?y=z now", "at  now"),  # zone id: display_url fails closed
+        ("bob:hunter2@example.com/path?x=1", "example.com/path?x="),
+        ("ci:pw@localhost:8080/", "localhost:8080/"),
+        ("user:pw@10.0.0.5", "10.0.0.5"),
+        ("tok@github.com/org/repo", "github.com/org/repo"),
+        ("a@b@example.com/x", "example.com/x"),
+        ("write mailto:alice@example.com?subject=hi now", "write mailto: now"),
+        ("<mailto:alice@example.com>", "<mailto:"),  # the ">" goes with the address
+        ("call tel:+15551234567", "call tel:"),
+        ("sms:+15551234567?body=code", "sms:"),
+    ],
+)
+def test_scheme_less_local_hosts_userinfo_and_opaque_schemes(text: str, expected: str) -> None:
+    assert sanitize_urls_in_text(text) == expected
+    assert sanitize_urls_in_text(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "meet at 10:30, back by 11:45",
+        "10:30/11:30 slots",
+        "aspect 16:9 or 4:3",
+        "ratio 1:2:3",
+        "route 10.0.0.0/8 via gw",
+        "version 1.2.3/4",
+        "mail alice@example.com about it",
+        "git@github.com:org/repo.git",
+        "Note: TODO: Hotel: x",
+        "telnet: no, Mailto: maybe",
+        "at 12:00/13:00?",
+        "localhost is fine",
+        "localhost:8080",
+        "127.0.0.1",
+        "see [1]/[2] refs",
+        "IPv6 ::1 or fe80::1",
+        "chapter 3:16/17",
+    ],
+)
+def test_prose_with_colons_and_at_signs_is_kept(text: str) -> None:
+    assert sanitize_urls_in_text(text) == text
+
+
+def test_scheme_less_userinfo_never_survives() -> None:
+    token = github_pat(seeded(61))
+    for word in (
+        f"{token}@github.com/org/repo",
+        f"x-access:{token}@github.com/org",
+        f"bob:{token}@localhost:8080/",
+        f"bob:{token}@127.0.0.1/",
+        f"bob:{token}@[::1]:8080/",
+        f"bob:{token}@example.com",
+    ):
+        out = sanitize_urls_in_text(f"clone {word} now")
+        assert token[4:16] not in out, (word, out)

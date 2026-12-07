@@ -20,6 +20,21 @@ DEFAULT_BUNDLE_IDS: frozenset[str] = frozenset(
         "com.bitwarden.desktop",
         "com.apple.loginwindow",
         "com.apple.ScreenSaver.Engine",
+        # System authentication prompts and another password manager (external review
+        # 2026-12-07).
+        "com.apple.SecurityAgent",
+        "com.apple.CoreAuthenticationUI",
+        "com.apple.LocalAuthentication.UIAgent",
+        "org.keepassxc.keepassxc",
+        # Browsers with no adapter, so no private-window check: denied rather than left to
+        # the generic adapter (fail closed). Lifting one needs a code change: the owner's
+        # file can only add (DESIGN 4, "Browser adapter as built").
+        "org.mozilla.firefox",
+        "org.mozilla.firefoxdeveloperedition",
+        "org.mozilla.nightly",
+        "app.zen-browser.zen",
+        "com.kagi.kagimacOS",
+        "company.thebrowser.Browser",
     }
 )
 

@@ -329,7 +329,7 @@ class CaptureService:
 
     def _extract_failed(self, app: AppInfo, stage: str, exc: Exception) -> NoReturn:
         EXTRACT_FAILED(
-            log, bundle_id=app.bundle_id, pid=app.pid, stage=stage, error=type(exc).__name__
+            log, bundle_id=app.bundle_id[:128], pid=app.pid, stage=stage, error=type(exc).__name__
         )
         raise _Drop("extract_error") from None
 

@@ -103,7 +103,16 @@ def test_default_registry_falls_back_to_generic() -> None:
         "com.microsoft.edgemac": "browser",
         "com.brave.browser": "browser",
         "com.vivaldi.vivaldi": "browser",
+        "com.google.chrome.beta": "browser",
+        "com.google.chrome.dev": "browser",
+        "com.google.chrome.canary": "browser",
+        "com.microsoft.edgemac.beta": "browser",
+        "com.microsoft.edgemac.dev": "browser",
+        "com.microsoft.edgemac.canary": "browser",
+        "com.brave.browser.beta": "browser",
+        "com.brave.browser.nightly": "browser",
         "com.apple.safari": "safari",
+        "com.apple.safaritechnologypreview": "safari",
     }
 
 

@@ -112,7 +112,8 @@ def publish(app: AppInfo, reader: FakeAxReader, *, real_scrubber: bool = True) -
 def test_golden_set_covers_both_browsers_and_the_key_cases() -> None:
     assert len(GOLDEN) >= 12
     bundles = {json.loads(p.read_text(encoding="utf-8"))["bundle_id"] for p in GOLDEN}
-    assert bundles == {*CHROMIUM_BUNDLE_IDS, *SAFARI_BUNDLE_IDS}
+    channels = {*CHROMIUM_CHANNELS, "com.apple.SafariTechnologyPreview"}  # routed, no goldens
+    assert bundles == {*CHROMIUM_BUNDLE_IDS, *SAFARI_BUNDLE_IDS} - channels
 
 
 @pytest.mark.parametrize("path", GOLDEN, ids=lambda p: p.stem)
@@ -686,14 +687,41 @@ def test_default_registry_routes_the_browsers() -> None:
     assert r.routes["com.apple.safari"] == "safari"
 
 
+CHROMIUM_CHANNELS = (
+    "com.google.Chrome.beta",
+    "com.google.Chrome.dev",
+    "com.google.Chrome.canary",
+    "com.microsoft.edgemac.Beta",
+    "com.microsoft.edgemac.Dev",
+    "com.microsoft.edgemac.Canary",
+    "com.brave.Browser.beta",
+    "com.brave.Browser.nightly",
+)
+
+
+@pytest.mark.parametrize("bundle_id", CHROMIUM_CHANNELS)
+def test_chromium_release_channels_route_to_the_browser_adapter(bundle_id: str) -> None:
+    """External review 2026-12-07: a beta or canary fell to the generic adapter, which has no
+    private-window check."""
+    r = default_registry()
+    assert r(bundle_id) is r("com.google.Chrome")
+    assert r(bundle_id.lower()) is r("com.google.Chrome")
+
+
+def test_safari_technology_preview_routes_to_the_safari_adapter() -> None:
+    r = default_registry()
+    assert r("com.apple.SafariTechnologyPreview") is r("com.apple.Safari")
+
+
 def test_bundle_ids() -> None:
-    assert CHROMIUM_BUNDLE_IDS == (
+    assert (
         "com.google.Chrome",
         "com.microsoft.edgemac",
         "com.brave.Browser",
         "com.vivaldi.Vivaldi",
-    )
-    assert SAFARI_BUNDLE_IDS == ("com.apple.Safari",)
+        *CHROMIUM_CHANNELS,
+    ) == CHROMIUM_BUNDLE_IDS
+    assert SAFARI_BUNDLE_IDS == ("com.apple.Safari", "com.apple.SafariTechnologyPreview")
     assert "company.thebrowser.browser" not in {b.casefold() for b in CHROMIUM_BUNDLE_IDS}
 
 

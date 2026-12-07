@@ -63,6 +63,31 @@ def _key_shaped(secret: str) -> bool:
     return upper and digit and (lower or len(secret) >= 32)
 
 
+AWS_SECRET_LEN = 40
+BASE64_MIN_ENTROPY = 4.3
+"""Above every 40-char path tried (3.9-4.2); random base64 of 40 chars is 4.4 and up."""
+PADDED_MIN_ENTROPY = 4.0
+
+
+def _base64_shaped(secret: str) -> bool:
+    """A bare standard-base64 secret: exactly 40 chars (the AWS secret access key shape), or
+    ``=``-padded and 32+ chars. Either way upper, lower and a digit or "+", high entropy and few
+    slashes, so file paths (many slashes, repeated letters, low entropy) are left alone."""
+    body = secret.rstrip("=")
+    padded = body != secret
+    if not padded and (len(secret) != AWS_SECRET_LEN or not any(c in "/+" for c in secret)):
+        return False
+    if padded and len(body) < 32:
+        return False
+    upper = any(c.isupper() for c in body)
+    lower = any(c.islower() for c in body)
+    other = any(c.isdigit() or c == "+" for c in body)
+    slashes = body.count("/")
+    if not (upper and lower and other) or slashes > max(4, len(body) // 16) or "//" in body:
+        return False
+    return shannon_entropy(body) > (PADDED_MIN_ENTROPY if padded else BASE64_MIN_ENTROPY)
+
+
 def _seesaw_rule(
     rid: str,
     pattern: str,
@@ -117,12 +142,66 @@ SEESAW_RULES: tuple[tuple[Rule, Callable[[str], bool] | None], ...] = (
     ),
     _seesaw_rule(
         "seesaw-secret-assignment",
-        r"(?i)\b[A-Za-z0-9_.-]*(?:secret|token|passwd|password|apikey|api_key)"
+        r"(?i)\b[A-Za-z0-9_.-]*(?:secret|token|passwd|password|pass_?phrase|api[-_]?key)"
         r"[A-Za-z0-9_.-]*[\"']?\s*[:=]\s*"
         # A quoted value is taken whole, spaces included, up to its closing quote or the end
         # of the line (a cut-off value); otherwise the bare value up to a delimiter.
         r"(?:\"([^\"\n]{3,})\"?|'([^'\n]{3,})'?|([^\s\"',;]{3,}))",
-        ("secret", "token", "passwd", "password", "apikey", "api_key"),
+        (
+            "secret",
+            "token",
+            "passwd",
+            "password",
+            "passphrase",
+            "pass_phrase",
+            "apikey",
+            "api_key",
+            "api-key",
+        ),
+    ),
+    _seesaw_rule(
+        "seesaw-cli-secret-flag",
+        # A space-separated long flag (``--password VALUE``, ``--db-password``, ``--api-key``,
+        # ``--access-token``); the "=" form is the assignment rule's. The value must not start
+        # with "-" (``--with-token --hostname`` is two flags). ``-p`` is not covered: it means
+        # "port", "parents" or "pattern" far more often than "password" (DESIGN 5.1).
+        # A bare value stops at "--", so a flag glued to it (``A=--password B``) is matched
+        # on its own instead of swallowed; the start needs no boundary for the same reason.
+        r"(?i)--(?:[a-z0-9]+[-_])*"
+        # "%20": the same flag in a URL path, as display_url leaves a space.
+        r"(?:password|passwd|pass[-_]?phrase|token|secret|api[-_]?key)(?:[ \t]+|%20)"
+        r"(?:\"([^\"\n]{3,})\"?|'([^'\n]{3,})'?|([^\s\"'-](?:[^\s\"'-]|-[^\s\"'-]){2,}))",
+        ("pass", "token", "secret", "api"),
+    ),
+    _seesaw_rule(
+        "seesaw-cookie-header",
+        # The whole value of a Cookie / Set-Cookie header, to the end of the line: names and
+        # values alike (RE2 cannot capture each pair, and a name can be a session id too).
+        # Needs an "=" in it, so "cookie: none" in prose stays.
+        r"(?i)\b(?:set-)?cookie[\"']?[ \t]*:[ \t]*[\"']?([^\r\n]*=[^\r\n]*)",
+        ("cookie",),
+    ),
+    _seesaw_rule(
+        "seesaw-session-id",
+        # session_id / sessionid / PHPSESSID / JSESSIONID / sid with a 16+ char hex or base64
+        # value (hex is below the high-entropy rule's threshold). "sid" only as a whole word.
+        r"(?i)\b(?:[a-z0-9_.-]*sess(?:ion)?[_-]?id|sid)[\"']?[ \t]*[:=][ \t]*[\"']?"
+        r"([A-Za-z0-9+/_-]{16,}={0,2})",
+        ("sess", "sid"),
+    ),
+    _seesaw_rule(
+        "seesaw-pin",
+        # Its own narrow rule, not a key in the assignment rule (whose key may sit inside a
+        # word: "spinning=", "mapping:"). Whole word ``pin`` / ``pin_code``, digits only.
+        r"(?i)\bpin(?:[_-]?code)?[\"']?[ \t]*[:=][ \t]*[\"']?(\d{4,12})\b",
+        ("pin",),
+    ),
+    _seesaw_rule(
+        "seesaw-base64-secret",
+        # Standard base64 with "/" or "+", which the high-entropy rule splits at "/" and so
+        # redacts only in pieces. Narrow on purpose (DESIGN 5.1): see _base64_shaped.
+        r"[A-Za-z0-9/+]{32,}={0,2}",
+        check=_base64_shaped,
     ),
     _seesaw_rule(
         "seesaw-high-entropy",

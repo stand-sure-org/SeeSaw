@@ -171,10 +171,23 @@ def _outside_key_block(before: str, text: str, probe: Probe) -> str | None:
     Cutting a buffer from the front can drop a key's BEGIN line and keep its body, which no
     scrubber rule anchored on BEGIN can match. If the text ``before`` the cut leaves a block
     open, or the kept text's first marker is an END line, everything up to and including
-    that END line goes; an open block with no END in the kept text drops the whole text."""
+    that END line goes; an open block with no END in the kept text drops the whole text.
+
+    Markers are matched over ``before + text`` so a cut inside a marker (on the space in
+    ``BEGIN RSA``, review round 2) is still seen: a marker that straddles the cut counts as
+    before it, and the kept text starts after it."""
+    cut = len(before)
+    joined = before + text  # bounded: before is at most the lookback plus the window
     last = None
-    for m in PEM_KEY_MARKER.finditer(before):
+    for m in PEM_KEY_MARKER.finditer(joined):
+        if m.start() >= cut:
+            break
         last = m.group(1)
+        if m.end() > cut:  # the marker straddles the cut: keep only what follows it
+            probe.note("private_key_cut")
+            text = joined[m.end() :].lstrip()
+    if not text.strip():
+        return None
     open_block = last == "BEGIN"
     while True:
         first = PEM_KEY_MARKER.search(text)

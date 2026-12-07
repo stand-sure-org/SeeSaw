@@ -508,3 +508,46 @@ def test_byte_cut_landing_on_a_newline_keeps_the_rest() -> None:
     value = "oldline" + "\nnew one\nnewest"
     text, _, _ = tail(value, TailLimits(max_bytes=len("\nnew one\nnewest")))
     assert text == "new one\nnewest"
+
+
+# --- review round 2 (PR #22): a cut inside the BEGIN marker itself -------------------------
+
+_DASH = "-" * 5
+_BEGIN = f"{_DASH}BEGIN RSA PRIVATE KEY{_DASH}"
+
+
+@pytest.mark.parametrize("end", [False, True], ids=["no_end", "end"])
+@pytest.mark.parametrize("offset", range(len(_BEGIN) + 1))
+def test_cut_anywhere_in_the_begin_marker_keeps_no_key_body(offset: int, end: bool) -> None:
+    """An env dump puts a whole key on one line (newlines as spaces). Wherever the byte cut
+    lands in the BEGIN marker, e.g. on the space in "BEGIN RSA", no body may survive."""
+    block = private_key_block(seeded(50 + offset), lines=130)
+    rows = block.split("\n")
+    body = rows[1:-1]
+    line = " ".join(rows if end else rows[:-1])
+    assert line.startswith(_BEGIN)
+    head = "older output\nPRIVATE_KEY="
+    value = head + line
+    cut = len(head) + offset  # ASCII: chars == bytes
+    text, truncated, reasons = tail(value, TailLimits(max_bytes=len(value) - cut))
+    assert leaks(text, body) == []
+    assert text is None
+    assert not truncated
+    if not end:
+        assert "private_key_cut" in reasons
+
+
+_END = f"{_DASH}END RSA PRIVATE KEY{_DASH}"
+
+
+@pytest.mark.parametrize("offset", range(1, len(_END)))
+def test_cut_inside_the_end_marker_keeps_only_what_follows_it(offset: int) -> None:
+    block = private_key_block(seeded(90 + offset), lines=20)
+    line = " ".join(block.split("\n"))
+    head = "KEY=" + line[: -len(_END)]
+    value = "older\n" + head + line[-len(_END) :] + " next words here"
+    cut = len("older\n") + len(head) + offset
+    text, truncated, reasons = tail(value, TailLimits(max_bytes=len(value) - cut))
+    assert text == "next words here"
+    assert truncated
+    assert "text_clipped" in reasons

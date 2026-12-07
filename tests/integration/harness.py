@@ -7,16 +7,19 @@ Locally the tests skip when ``nats-server`` is not on PATH; in CI (``CI`` set) t
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import os
 import secrets
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 from collections.abc import Callable, Iterator  # noqa: F401
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import nats
 import pytest
@@ -26,6 +29,20 @@ from seesaw.nats.accounts import USERS, User, render_accounts
 from seesaw.nats.objstore import read_crop
 
 NATS_SERVER = shutil.which("nats-server")
+SAMPLE_PATH = Path(__file__).resolve().parents[2] / "contracts" / "consumer" / "sample_consumer.py"
+
+
+def load_sample() -> Any:
+    """The contract pack's sample consumer (a file, not a package module)."""
+    if "sample_consumer" in sys.modules:
+        return sys.modules["sample_consumer"]
+    spec = importlib.util.spec_from_file_location("sample_consumer", SAMPLE_PATH)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
 def _free_port() -> int:

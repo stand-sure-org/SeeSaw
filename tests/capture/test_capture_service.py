@@ -1,0 +1,462 @@
+"""K1: CaptureService against fake ports (FR-002, FR-012, FR-020..FR-023, AC5.1-AC5.4)."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import jsonschema
+import pytest
+from capture_fakes import (
+    KEYCHAIN,
+    TERMINAL,
+    FakeAdapter,
+    FakePublisher,
+    PassScrubber,
+    RaisingScrubber,
+    Rig,
+    extraction,
+    rig,
+)
+from planted import github_pat, seeded
+
+from seesaw import __version__
+from seesaw.capture.ports import AppInfo
+from seesaw.capture.service import CaptureConfig
+from seesaw.contracts.models import RawEvent
+from seesaw.privacy.denylist import Denylist
+from seesaw.privacy.scrubber import GitleaksScrubber
+
+SCHEMA = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "src/seesaw/contracts/schemas/raw-event.v1.producer.json"
+    ).read_text()
+)
+
+
+def settle(r: Rig, ms: float = 1000) -> int:
+    """Advance past every debounce deadline and run the worker once."""
+    r.clock.advance(ms)
+    return r.service.step()
+
+
+async def published(r: Rig) -> list[tuple[str, bytes, str]]:
+    pub = FakePublisher()
+    await r.service.flush(pub)
+    return pub.sent
+
+
+def one_event(r: Rig, notification: str = "AXFocusedWindowChanged") -> None:
+    r.service.on_launch(TERMINAL)
+    r.service.signal(TERMINAL.pid, notification)
+    settle(r)
+
+
+# --- the happy path ------------------------------------------------------------------------
+
+
+async def test_focus_change_publishes_one_valid_raw_event() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    assert r.observers.attached == [TERMINAL.pid]
+
+    r.service.signal(TERMINAL.pid, "AXFocusedWindowChanged")
+    r.clock.advance(199)
+    assert r.service.step() == 0
+    assert r.adapter.extracted == []
+    r.clock.advance(1)
+    assert r.service.step() == 1
+
+    [(subject, data, msg_id)] = await published(r)
+    doc = json.loads(data)
+    jsonschema.validate(doc, SCHEMA)
+    event = RawEvent.model_validate_json(data)
+    assert subject == "seesaw.raw.v1.focus"
+    assert msg_id == event.id
+    assert event.app.bundle_id == TERMINAL.bundle_id
+    assert event.app.pid == TERMINAL.pid
+    assert event.ts_ms == r.clock.now_ms()
+    assert event.adapter.id == "fake"
+    assert event.text is not None
+    assert event.text.value == "FAIL src/auth.test.ts"
+    assert event.text.chars == len(event.text.value)
+    assert event.ax.health == "ok"
+    assert event.ax.nodes_visited == 3
+    assert event.privacy.scrubber == "fake-1"
+    assert event.privacy.secure_input is False
+    assert event.capture.version == __version__
+    assert event.capture.debounced_from == 1
+    assert event.crop_ref is None
+    assert event.related_id is None
+    assert r.service.counters()["published"] == 1
+
+
+async def test_burst_is_one_event_with_debounced_from() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    for _ in range(3):
+        r.service.signal(TERMINAL.pid, "AXValueChanged")
+        r.clock.advance(50)
+    assert r.service.step() == 0  # 50 ms since the last signal
+    r.clock.advance(149)
+    assert r.service.step() == 0
+    r.clock.advance(1)  # 200 ms after the last signal
+    assert r.service.step() == 1
+    [(subject, data, _)] = await published(r)
+    assert subject == "seesaw.raw.v1.content"
+    assert RawEvent.model_validate_json(data).capture.debounced_from == 3
+    assert r.service.counters()["debounced"] == 2
+    assert r.adapter.extracted == [TERMINAL.pid]
+
+
+async def test_churn_is_capped_at_max_wait() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    events = 0
+    for _ in range(25):  # a signal every 100 ms for 2.5 s
+        r.service.signal(TERMINAL.pid, "AXValueChanged")
+        events += r.service.step()
+        r.clock.advance(100)
+    events += settle(r)
+    assert events == 3  # capped at 1 s, 2 s; then the trailing fire
+    counts = [
+        RawEvent.model_validate_json(d).capture.debounced_from for _, d, _ in await published(r)
+    ]
+    assert sum(counts) == 25
+
+
+@pytest.mark.parametrize(
+    ("notifications", "event_type"),
+    [
+        (["AXValueChanged", "AXFocusedUIElementChanged"], "focus"),
+        (["AXValueChanged", "AXSelectedTextChanged"], "selection"),
+        (["AXValueChanged"], "content"),
+        (["activate"], "focus"),
+        (["AXTitleChanged"], "focus"),
+        (["SomethingNew"], "content"),
+    ],
+)
+async def test_event_type_from_the_burst(notifications: list[str], event_type: str) -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    for n in notifications:
+        r.service.signal(TERMINAL.pid, n)
+    settle(r)
+    [(subject, data, _)] = await published(r)
+    assert subject == f"seesaw.raw.v1.{event_type}"
+    assert RawEvent.model_validate_json(data).event_type == event_type
+
+
+async def test_pids_debounce_independently() -> None:
+    other = AppInfo(pid=77, bundle_id="com.google.Chrome", name="Chrome")
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    r.service.on_launch(other)
+    r.service.signal(TERMINAL.pid, "activate")
+    r.clock.advance(150)
+    r.service.signal(other.pid, "activate")
+    r.clock.advance(50)
+    assert r.service.step() == 1
+    assert r.adapter.extracted == [TERMINAL.pid]
+    r.clock.advance(150)
+    assert r.service.step() == 1
+    assert r.adapter.extracted == [TERMINAL.pid, other.pid]
+
+
+# --- denylist (AC5.3, FR-022) -----------------------------------------------------------------
+
+
+async def test_denylisted_pid_gets_no_observer_and_zero_reader_calls() -> None:
+    r = rig()
+    r.service.on_launch(KEYCHAIN)
+    assert r.observers.attached == []
+    for _ in range(5):  # NSWorkspace activation still reaches us for denylisted apps
+        r.service.signal(KEYCHAIN.pid, "activate")
+    assert settle(r, 5000) == 0
+    assert r.reader.calls == []
+    assert r.adapter.prepared == r.adapter.extracted == []
+    assert r.secure_field.checks == 0
+    assert await published(r) == []
+    assert r.service.counters()["denylist"] == 5
+
+
+async def test_denylist_hot_reload_detaches_and_drops_queued_signals() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    r.service.signal(TERMINAL.pid, "activate")  # queued before the reload
+    r.service.set_denylist(Denylist.default().with_extra([TERMINAL.bundle_id]))
+    assert r.observers.detached == [TERMINAL.pid]
+    assert settle(r) == 0
+    assert r.reader.calls == []
+    assert r.service.counters()["denylist"] == 1
+
+
+async def test_denylist_reload_reattaches_when_removed() -> None:
+    r = rig(denylist=Denylist.default().with_extra([TERMINAL.bundle_id]))
+    r.service.on_launch(TERMINAL)
+    assert r.observers.attached == []
+    r.service.set_denylist(Denylist.default())
+    assert r.observers.attached == [TERMINAL.pid]
+
+
+async def test_burst_pending_when_denylisted_is_dropped_at_extraction() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.step()  # the signal is now in the debouncer, not the queue
+    r.service.set_denylist(Denylist.default().with_extra([TERMINAL.bundle_id]))
+    assert settle(r) == 0
+    assert r.reader.calls == []
+
+
+# --- secure input and secure field (AC5.1, AC5.2) ----------------------------------------------
+
+
+async def test_secure_input_before_extraction_means_zero_reader_calls() -> None:
+    r = rig()
+    r.secure_input.on = True
+    one_event(r)
+    assert r.reader.calls == []
+    assert r.adapter.prepared == r.adapter.extracted == []
+    assert r.secure_field.checks == 0
+    assert await published(r) == []
+    assert r.service.counters()["secure_input"] == 1
+
+
+async def test_secure_input_flipping_during_extract_drops_the_frame() -> None:
+    r = rig()
+    r.adapter.during_extract = lambda: setattr(r.secure_input, "on", True)
+    one_event(r)
+    assert r.adapter.extracted == [TERMINAL.pid]
+    assert await published(r) == []
+    assert r.service.counters()["secure_input"] == 1
+    assert r.service.counters()["published"] == 0
+
+
+async def test_secure_field_before_extraction_skips_extract() -> None:
+    r = rig()
+    r.secure_field.on = True
+    one_event(r)
+    assert r.adapter.extracted == []
+    assert await published(r) == []
+    assert r.service.counters()["secure_field"] == 1
+
+
+async def test_secure_field_flipping_during_extract_drops_the_frame() -> None:
+    r = rig()
+    r.adapter.during_extract = lambda: setattr(r.secure_field, "on", True)
+    one_event(r)
+    assert await published(r) == []
+    assert r.service.counters()["secure_field"] == 1
+
+
+async def test_private_window_is_never_published() -> None:
+    r = rig(adapter=FakeAdapter(result=extraction(private=True)))
+    one_event(r)
+    assert await published(r) == []
+    assert r.service.counters()["private_window"] == 1
+
+
+# --- scrubbing fails closed (FR-023; G3/K1 review tests) ----------------------------------------
+
+
+@pytest.mark.parametrize("field", ["title", "document", "url", "text"])
+async def test_scrubber_raising_on_any_field_yields_zero_events(field: str) -> None:
+    marker = "boom-here"
+    value = f"https://example.test/{marker}" if field == "url" else f"x {marker} y"
+    r = rig(
+        adapter=FakeAdapter(result=extraction(**{field: value})),
+        scrubber=RaisingScrubber(on=marker),
+    )
+    one_event(r)
+    assert await published(r) == []
+    assert r.service.counters()["scrub_error"] == 1
+
+
+@pytest.mark.parametrize("field", ["title", "document", "url", "text"])
+@pytest.mark.parametrize("scrubber", [PassScrubber(), GitleaksScrubber()], ids=["pass", "real"])
+async def test_lone_surrogate_is_never_published(field: str, scrubber: object) -> None:
+    r = rig(adapter=FakeAdapter(result=extraction(**{field: "abc \udc80 def"})), scrubber=scrubber)
+    one_event(r)
+    assert await published(r) == []
+    assert r.service.counters()["scrub_error"] == 1
+
+
+async def test_lone_surrogate_in_app_name_is_dropped() -> None:
+    r = rig()
+    r.service.on_launch(AppInfo(pid=5, bundle_id="com.example.x", name="bad \ud800"))
+    r.service.signal(5, "activate")
+    settle(r)
+    assert await published(r) == []
+    assert r.service.counters()["invalid_event"] == 1
+
+
+async def test_redactions_are_summed_across_fields() -> None:
+    rng = seeded(3)
+    r = rig(
+        adapter=FakeAdapter(
+            result=extraction(title=f"t {github_pat(rng)}", text=f"a {github_pat(rng)}")
+        ),
+        scrubber=GitleaksScrubber(),
+    )
+    one_event(r)
+    [(_, data, _)] = await published(r)
+    event = RawEvent.model_validate_json(data)
+    assert [(x.rule, x.count) for x in event.privacy.redactions] == [("github-pat", 2)]
+
+
+async def test_scrub_happens_before_clipping() -> None:
+    """A secret straddling the 512-char title limit leaves no prefix behind."""
+    secret = github_pat(seeded(5))
+    title = "x" * 500 + " " + secret
+    r = rig(adapter=FakeAdapter(result=extraction(title=title)), scrubber=GitleaksScrubber())
+    one_event(r)
+    [(_, data, _)] = await published(r)
+    event = RawEvent.model_validate_json(data)
+    assert event.window.title is not None
+    assert len(event.window.title) == 512
+    assert secret[:8] not in event.window.title
+
+
+async def test_text_is_clipped_to_8_kib_and_marked_truncated() -> None:
+    text = "é" * 6000  # 12000 UTF-8 bytes
+    r = rig(adapter=FakeAdapter(result=extraction(text=text)))
+    one_event(r)
+    [(_, data, _)] = await published(r)
+    event = RawEvent.model_validate_json(data)
+    assert event.text is not None
+    assert len(event.text.value.encode()) <= 8192
+    assert event.text.value == "é" * 4096
+    assert event.text.truncated is True
+    assert event.text.chars == 4096
+
+
+async def test_url_query_values_and_fragment_are_removed() -> None:
+    url = "https://user:pw@example.test/a/b?q=private+words&page=2#frag"
+    r = rig(adapter=FakeAdapter(result=extraction(url=url)))
+    one_event(r)
+    [(_, data, _)] = await published(r)
+    assert RawEvent.model_validate_json(data).window.url == "https://example.test/a/b?q=&page="
+
+
+@pytest.mark.parametrize("text", [None, ""])
+async def test_no_text_publishes_null_text(text: str | None) -> None:
+    r = rig(adapter=FakeAdapter(result=extraction(text=text, text_source="none")))
+    one_event(r)
+    [(_, data, _)] = await published(r)
+    assert RawEvent.model_validate_json(data).text is None
+
+
+# --- adapters failing ---------------------------------------------------------------------------
+
+
+async def test_adapter_raising_is_counted_and_step_survives() -> None:
+    r = rig(adapter=FakeAdapter(raises=TimeoutError("hung app")))
+    one_event(r)
+    assert await published(r) == []
+    assert r.service.counters()["extract_error"] == 1
+
+
+async def test_adapter_returning_none_is_counted() -> None:
+    r = rig(adapter=FakeAdapter(result=None))
+    one_event(r)
+    assert await published(r) == []
+    assert r.service.counters()["no_extraction"] == 1
+
+
+async def test_invalid_extraction_is_dropped_not_raised() -> None:
+    r = rig(adapter=FakeAdapter(result=extraction(health="weird")))
+    one_event(r)
+    assert await published(r) == []
+    assert r.service.counters()["invalid_event"] == 1
+
+
+async def test_prepare_runs_once_per_pid_until_relaunch() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    for _ in range(3):
+        r.service.signal(TERMINAL.pid, "activate")
+        settle(r)
+    assert r.adapter.prepared == [TERMINAL.pid]
+    r.service.on_terminate(TERMINAL.pid)
+    r.service.on_launch(TERMINAL)
+    r.service.signal(TERMINAL.pid, "activate")
+    settle(r)
+    assert r.adapter.prepared == [TERMINAL.pid, TERMINAL.pid]
+
+
+async def test_terminate_detaches_and_forgets_pending_bursts() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.step()
+    r.service.on_terminate(TERMINAL.pid)
+    assert r.observers.detached == [TERMINAL.pid]
+    r.service.signal(TERMINAL.pid, "activate")  # late signal from the dead app
+    assert settle(r) == 0
+    assert r.reader.calls == []
+    assert r.service.counters()["unknown_app"] == 1
+
+
+async def test_observer_attach_failure_is_counted_not_raised() -> None:
+    r = rig()
+
+    def boom(pid: int) -> None:
+        raise TimeoutError("app not responding")
+
+    r.observers.attach = boom  # type: ignore[method-assign]
+    r.service.on_launch(TERMINAL)
+    assert r.service.counters()["observer_error"] == 1
+
+
+# --- bounded queues (K1 review test) --------------------------------------------------------------
+
+
+async def test_signal_queue_keeps_newest_n_and_counts_overflow() -> None:
+    n = 64
+    first = AppInfo(pid=1, bundle_id="com.example.first", name="First")
+    r = rig(config=CaptureConfig(signal_queue=n))
+    r.service.on_launch(first)
+    r.service.on_launch(TERMINAL)
+    for _ in range(100):  # the oldest 100: all for `first`
+        r.service.signal(first.pid, "AXValueChanged")
+    for _ in range(n):
+        r.service.signal(TERMINAL.pid, "AXValueChanged")
+    assert r.service.counters()["queue_overflow"] == 100
+    settle(r)
+    assert r.adapter.extracted == [TERMINAL.pid]
+    [(_, data, _)] = await published(r)
+    assert RawEvent.model_validate_json(data).capture.debounced_from == n
+
+
+async def test_outbox_keeps_newest_and_counts_its_own_overflow() -> None:
+    apps = [AppInfo(pid=p, bundle_id=f"com.example.a{p}", name=f"A{p}") for p in range(1, 6)]
+    r = rig(config=CaptureConfig(outbox=2))
+    for app in apps:
+        r.service.on_launch(app)
+        r.service.signal(app.pid, "activate")
+    assert settle(r) == 5
+    sent = await published(r)
+    assert [RawEvent.model_validate_json(d).app.pid for _, d, _ in sent] == [4, 5]
+    counters = r.service.counters()
+    assert counters["outbox_overflow"] == 3
+    assert counters["queue_overflow"] == 0
+
+
+async def test_publish_failure_is_counted_and_the_event_dropped() -> None:
+    r = rig()
+    one_event(r)
+    pub = FakePublisher(fail=True)
+    assert await r.service.flush(pub) == 0
+    assert r.service.counters()["publish_error"] == 1
+    assert await published(r) == []
+
+
+def test_next_due_reports_the_earliest_deadline() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    assert r.service.next_due_ms() is None
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.step()
+    assert r.service.next_due_ms() == r.clock.monotonic_ms() + 200

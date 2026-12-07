@@ -47,3 +47,9 @@ def test_empty_or_none_bundle_id_is_denied() -> None:
 @pytest.mark.parametrize("bad", [123, b"bytes"])
 def test_non_string_is_denied(bad: object) -> None:
     assert bad in Denylist.default()
+
+
+def test_lookup_uses_a_precomputed_casefolded_set() -> None:
+    d = Denylist.default().with_extra(["Com.Example.Vault"])
+    assert d.folded == frozenset(b.casefold() for b in d.bundle_ids)
+    assert "com.example.vault" in d

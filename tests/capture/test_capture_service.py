@@ -460,3 +460,92 @@ def test_next_due_reports_the_earliest_deadline() -> None:
     r.service.signal(TERMINAL.pid, "activate")
     r.service.step()
     assert r.service.next_due_ms() == r.clock.monotonic_ms() + 200
+
+
+# --- review round 1 -------------------------------------------------------------------------------
+
+
+OTHER = AppInfo(pid=77, bundle_id="com.google.Chrome", name="Chrome")
+
+
+def _two_due(r: Rig) -> int:
+    r.service.on_launch(TERMINAL)
+    r.service.on_launch(OTHER)
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.signal(OTHER.pid, "activate")
+    return settle(r)
+
+
+@pytest.mark.parametrize("fail_from", [1, 2], ids=["before-extract", "after-extract"])
+async def test_raising_secure_field_drops_that_frame_only(fail_from: int) -> None:
+    r = rig()
+    seen: dict[int, int] = {}
+
+    def flaky(reader: object, pid: int) -> bool:  # an AX timeout on a dead or hung pid
+        seen[pid] = seen.get(pid, 0) + 1
+        if pid == TERMINAL.pid and seen[pid] >= fail_from:
+            raise TimeoutError("guard failed")
+        return False
+
+    r.service._secure_field = flaky  # type: ignore[attr-defined]
+    assert _two_due(r) == 1  # step() did not raise
+    [(_, data, _)] = await published(r)
+    assert RawEvent.model_validate_json(data).app.pid == OTHER.pid
+    counters = r.service.counters()
+    assert counters["secure_field"] == 1
+    assert counters["guard_error"] == 1
+
+
+@pytest.mark.parametrize("fail_on_call", [1, 2], ids=["before-extract", "final-recheck"])
+async def test_raising_secure_input_drops_that_frame_and_keeps_the_others(
+    fail_on_call: int,
+) -> None:
+    r = rig()
+    calls = {"n": 0}
+
+    def flaky() -> bool:
+        calls["n"] += 1
+        if calls["n"] == fail_on_call:  # only the first frame's check raises
+            raise OSError("ctypes call failed")
+        return False
+
+    r.service._secure_input = flaky  # type: ignore[attr-defined]
+    assert _two_due(r) == 1  # step() did not raise; one frame survived
+    assert len(await published(r)) == 1
+    counters = r.service.counters()
+    assert counters["secure_input"] == 1
+    assert counters["guard_error"] == 1
+
+
+async def test_unexpected_error_in_capture_is_counted_and_others_survive() -> None:
+    r = rig()
+    real = r.service._capture  # type: ignore[attr-defined]
+
+    def boom_for_terminal(app: AppInfo, burst: object) -> object:
+        if app.pid == TERMINAL.pid:
+            raise RuntimeError("bug")
+        return real(app, burst)
+
+    r.service._capture = boom_for_terminal  # type: ignore[attr-defined]
+    assert _two_due(r) == 1
+    assert r.service.counters()["capture_error"] == 1
+
+
+async def test_relaunch_of_a_tracked_pid_terminates_the_old_app_first() -> None:
+    r = rig()
+    r.service.on_launch(AppInfo(pid=1, bundle_id="com.example.ok", name="Ok"))
+    r.service.signal(1, "activate")
+    r.service.step()  # pending burst for the old app
+    r.service.on_launch(AppInfo(pid=1, bundle_id=KEYCHAIN.bundle_id, name="Keychain"))
+    assert r.observers.attached == [1]
+    assert r.observers.detached == [1]
+    assert settle(r) == 0
+    assert r.reader.calls == []
+
+
+async def test_relaunch_of_an_allowed_pid_does_not_double_attach() -> None:
+    r = rig()
+    r.service.on_launch(TERMINAL)
+    r.service.on_launch(TERMINAL)
+    assert r.observers.attached == [TERMINAL.pid, TERMINAL.pid]
+    assert r.observers.detached == [TERMINAL.pid]

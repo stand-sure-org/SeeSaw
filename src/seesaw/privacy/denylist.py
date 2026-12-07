@@ -9,7 +9,7 @@ app with no usable bundle id is treated as denylisted (fail closed).
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 DEFAULT_BUNDLE_IDS: frozenset[str] = frozenset(
     {
@@ -27,6 +27,11 @@ DEFAULT_BUNDLE_IDS: frozenset[str] = frozenset(
 @dataclass(frozen=True, slots=True)
 class Denylist:
     bundle_ids: frozenset[str]
+    folded: frozenset[str] = field(init=False, repr=False, compare=False)
+    """Casefolded ids, computed once: lookups run per drained signal on the worker."""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "folded", frozenset(b.casefold() for b in self.bundle_ids))
 
     @classmethod
     def default(cls) -> Denylist:
@@ -39,5 +44,4 @@ class Denylist:
     def __contains__(self, bundle_id: object) -> bool:
         if not isinstance(bundle_id, str) or not bundle_id.strip():
             return True
-        folded = bundle_id.strip().casefold()
-        return any(folded == b.casefold() for b in self.bundle_ids)
+        return bundle_id.strip().casefold() in self.folded

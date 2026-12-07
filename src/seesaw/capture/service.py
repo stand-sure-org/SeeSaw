@@ -159,6 +159,8 @@ class CaptureService:
     # --- worker thread ------------------------------------------------------------------------
 
     def on_launch(self, app: AppInfo) -> None:
+        if app.pid in self._apps:  # missed terminate (recycled pid, lost notification)
+            self.on_terminate(app.pid)
         self._apps[app.pid] = app
         self._prepared.discard(app.pid)
         if app.bundle_id not in self._denylist:
@@ -205,6 +207,16 @@ class CaptureService:
             except _Drop as drop:
                 self._drop(app, drop.reason)
                 continue
+            except Exception as exc:  # a bug must not lose the other popped bursts
+                EXTRACT_FAILED(
+                    log,
+                    bundle_id=app.bundle_id[:128],
+                    pid=app.pid,
+                    stage="capture",
+                    error=type(exc).__name__,
+                )
+                self._drop(app, "capture_error")
+                continue
             self._outbox.push(built)
             self._counters["queued"] += 1
             QUEUED(
@@ -250,8 +262,7 @@ class CaptureService:
         pid = app.pid
         if app.bundle_id in self._denylist:
             raise _Drop("denylist")
-        if self._secure_input():
-            raise _Drop("secure_input")
+        self._guard(app, "secure_input")
         try:
             adapter = self._adapters(app.bundle_id)
             if pid not in self._prepared:
@@ -259,8 +270,7 @@ class CaptureService:
                 self._prepared.add(pid)
         except Exception as exc:
             self._extract_failed(app, "prepare", exc)
-        if self._secure_field(self._reader, pid):
-            raise _Drop("secure_field")
+        self._guard(app, "secure_field")
 
         started = self._clock.monotonic_ms()
         try:
@@ -271,8 +281,7 @@ class CaptureService:
 
         if extraction is None:
             raise _Drop("no_extraction")
-        if self._secure_field(self._reader, pid):
-            raise _Drop("secure_field")
+        self._guard(app, "secure_field")
         if extraction.private:
             raise _Drop("private_window")
         ts_ms = self._clock.now_ms()
@@ -293,9 +302,30 @@ class CaptureService:
             raise _Drop("scrub_error") from None
         except InvalidEvent:
             raise _Drop("invalid_event") from None
-        if self._secure_input():  # may have turned on during the extraction (DESIGN 5)
-            raise _Drop("secure_input")
+        self._guard(app, "secure_input")  # may have turned on during the extraction (DESIGN 5)
         return built
+
+    def _guard(self, app: AppInfo, reason: str) -> None:
+        """Drop the frame if the guard is up. A guard that raises counts as up (fail closed):
+        the frame is dropped under the guard's own reason and ``guard_error`` is counted."""
+        try:
+            up = (
+                self._secure_input()
+                if reason == "secure_input"
+                else self._secure_field(self._reader, app.pid)
+            )
+        except Exception as exc:
+            self._counters["guard_error"] += 1
+            EXTRACT_FAILED(
+                log,
+                bundle_id=app.bundle_id[:128],
+                pid=app.pid,
+                stage=reason,
+                error=type(exc).__name__,
+            )
+            up = True
+        if up:
+            raise _Drop(reason)
 
     def _extract_failed(self, app: AppInfo, stage: str, exc: Exception) -> NoReturn:
         EXTRACT_FAILED(

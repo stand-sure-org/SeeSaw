@@ -8,12 +8,13 @@ private window; denylisted app) publishes nothing at all.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 from capture_fakes import KEYCHAIN, TERMINAL, FakeAdapter, FakePublisher, extraction, rig
-from hypothesis import HealthCheck, event, given, settings
+from hypothesis import HealthCheck, event, example, given, settings
 from hypothesis import strategies as st
 from planted import PLANTERS, secret_part, seeded
 
@@ -33,7 +34,10 @@ class _Records(logging.Handler):
         self.lines: list[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        self.lines.append(record.getMessage() + repr(getattr(record, "fields", {})))
+        # Decoded values, not repr(): repr escapes newlines, which would hide a multi-line secret.
+        fields = getattr(record, "fields", {}) or {}
+        self.lines.append(record.getMessage())
+        self.lines.extend(str(v) for v in fields.values())
 
 
 @contextmanager
@@ -61,7 +65,23 @@ def run(r: object, app: object = TERMINAL) -> list[tuple[str, bytes, str]]:
     return pub.sent
 
 
+def strings(doc: object) -> Iterator[str]:
+    """Every decoded string in a JSON document. The wire bytes escape newlines, so a
+    multi-line secret (a private-key block) can only be searched for in decoded values."""
+    if isinstance(doc, str):
+        yield doc
+    elif isinstance(doc, dict):
+        for k, v in doc.items():
+            yield k
+            yield from strings(v)
+    elif isinstance(doc, list):
+        for v in doc:
+            yield from strings(v)
+
+
 @settings(max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@example(kind="private-key", seed=0, field="text", before="", after="")
+@example(kind="private-key", seed=1, field="document", before="a", after="b")
 @given(
     kind=st.sampled_from(sorted(PLANTERS)),
     seed=st.integers(0, 2**32 - 1),
@@ -82,8 +102,8 @@ def test_planted_secret_never_published_or_logged(
     with captured_logs() as logs:
         sent = run(r)
     for _, data, _ in sent:
-        assert secret not in data.decode("utf-8")
         RawEvent.model_validate_json(data)
+        assert not any(secret in value for value in strings(json.loads(data)))
     assert not any(secret in line for line in logs.lines)
     # Either it was published (scrubbed) or dropped as a whole; nothing else.
     counters = r.service.counters()

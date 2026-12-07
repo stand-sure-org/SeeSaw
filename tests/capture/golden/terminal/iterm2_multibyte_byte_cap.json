@@ -1,0 +1,42 @@
+{
+  "description": "The cap is 8 KiB of UTF-8 bytes, not characters: 60 lines of 3-byte characters (about 9 KB, 3 K chars) are cut by bytes.",
+  "bundle_id": "com.googlecode.iterm2",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "日志"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXValue": {
+        "lines": {
+          "count": 60,
+          "format": "{i:02d} 构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建"
+        }
+      }
+    }
+  },
+  "expected": {
+    "title": "日志",
+    "document": null,
+    "url": null,
+    "text": {
+      "lines": {
+        "start": 7,
+        "count": 53,
+        "format": "{i:02d} 构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建构建",
+        "trailing_newline": false
+      }
+    },
+    "text_source": "terminal_tail",
+    "truncated": true,
+    "health": "ok",
+    "reasons": [
+      "text_clipped"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

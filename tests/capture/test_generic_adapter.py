@@ -14,18 +14,27 @@ Health table under test (DESIGN 4 "Generic adapter as built"):
 
 from __future__ import annotations
 
-import random
 import sys
 
 import pytest
-from ax_fakes import TIMEOUTS_SERVED, FakeAxReader, FakeNode, Many, chain, cyclic, text_area, window
+from ax_fakes import (
+    TIMEOUTS_SERVED,
+    FakeAxReader,
+    FakeNode,
+    Many,
+    chain,
+    cyclic,
+    hostile_tree,
+    text_area,
+    window,
+)
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from planted import github_pat, seeded
 
 from seesaw.capture.adapters.base import WalkLimits
 from seesaw.capture.adapters.generic import GenericAdapter
-from seesaw.capture.ports import TIMED_OUT, AxNode, Extraction
+from seesaw.capture.ports import TIMED_OUT, Extraction
 from seesaw.contracts.models import Ax
 
 PID = 77
@@ -331,36 +340,6 @@ def test_huge_value_without_whitespace_is_dropped_not_cut() -> None:
 
 
 # --- property: any hostile tree yields a schema-valid extraction and stays bounded -----------
-
-
-def hostile_tree(rng: random.Random, depth: int = 0) -> AxNode | object:
-    roll = rng.random()
-    if roll < 0.08:
-        return TIMED_OUT
-    if roll < 0.12:
-        return None
-    junk: list[object] = ["text", "", "  ", 7, True, b"x", None, TIMED_OUT, "y" * 70_000]
-    names = ("AXTitle", "AXDocument", "AXSelectedText", "AXValue", "AXText", "AXFocused")
-    attrs = {name: rng.choice([*junk, True, False]) for name in names if rng.random() < 0.6}
-    timeouts = frozenset(name for name in names if rng.random() < 0.1)
-    fanout = rng.choice([0, 1, 3, 10**6])
-    branch_seed = rng.getrandbits(32)
-
-    def make(i: int) -> AxNode:
-        child = hostile_tree(seeded(branch_seed + i), depth + 1)
-        return child if isinstance(child, FakeNode) else FakeNode(role="AXGroup")
-
-    def kids() -> Many:
-        return Many(fanout if depth < 40 else 0, make)
-
-    return FakeNode(
-        role=rng.choice(["AXGroup", "AXTextArea", None]),
-        subrole=rng.choice([None, None, "AXSecureTextField"]),
-        secure=rng.random() < 0.05,
-        attrs=attrs,
-        kids=TIMED_OUT if rng.random() < 0.05 else kids,
-        timeouts=timeouts,
-    )
 
 
 @settings(max_examples=150, deadline=None)

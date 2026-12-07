@@ -59,11 +59,14 @@ def _scrub(scrubber: Scrubber, value: str, counts: Counter[str], *, url: bool = 
     return out
 
 
-def _clip_bytes(value: str, limit: int) -> tuple[str, bool]:
+def _clip_bytes(value: str, limit: int, *, keep_end: bool = False) -> tuple[str, bool]:
+    """Clip to ``limit`` UTF-8 bytes. A terminal tail keeps its end (the newest output); the
+    adapter already capped it at 8 KiB, so this only bites when scrubbing lengthened it."""
     raw = value.encode("utf-8")
     if len(raw) <= limit:
         return value, False
-    return raw[:limit].decode("utf-8", "ignore"), True
+    kept = raw[-limit:] if keep_end else raw[:limit]
+    return kept.decode("utf-8", "ignore"), True
 
 
 def build_raw_event(
@@ -93,7 +96,11 @@ def build_raw_event(
 
     text: dict[str, Any] | None = None
     if ex.text and ex.text_source != "none":
-        value, clipped = _clip_bytes(_scrub(scrubber, ex.text, counts), limits.text_bytes)
+        value, clipped = _clip_bytes(
+            _scrub(scrubber, ex.text, counts),
+            limits.text_bytes,
+            keep_end=ex.text_source == "terminal_tail",
+        )
         text = {
             "value": value,
             "source": ex.text_source,

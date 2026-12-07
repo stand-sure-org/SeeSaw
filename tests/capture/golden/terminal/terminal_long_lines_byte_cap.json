@@ -1,0 +1,42 @@
+{
+  "description": "AC2.2: 60 lines of 200 ASCII chars exceed 8 KiB; whole leading lines are dropped to fit.",
+  "bundle_id": "com.apple.Terminal",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "tail -f app.log"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXValue": {
+        "lines": {
+          "count": 60,
+          "format": "{i:03d} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    }
+  },
+  "expected": {
+    "title": "tail -f app.log",
+    "document": null,
+    "url": null,
+    "text": {
+      "lines": {
+        "start": 20,
+        "count": 40,
+        "format": "{i:03d} aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "trailing_newline": false
+      }
+    },
+    "text_source": "terminal_tail",
+    "truncated": true,
+    "health": "ok",
+    "reasons": [
+      "text_clipped"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

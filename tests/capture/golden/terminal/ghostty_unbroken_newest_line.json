@@ -1,0 +1,39 @@
+{
+  "description": "Owner rule: the newest line alone exceeds 8 KiB and has no whitespace, so it is dropped rather than cut.",
+  "bundle_id": "com.mitchellh.ghostty",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "cat blob"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXValue": [
+        "ok\n",
+        {
+          "repeat": [
+            "x",
+            20000
+          ]
+        }
+      ]
+    }
+  },
+  "expected": {
+    "title": "cat blob",
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "degraded",
+    "reasons": [
+      "text_unbounded",
+      "no_text"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

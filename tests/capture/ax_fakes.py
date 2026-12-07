@@ -8,9 +8,12 @@ chain deeper than the recursion limit never exists in memory.
 
 from __future__ import annotations
 
+import random
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import overload
+
+from planted import seeded
 
 from seesaw.capture.ports import TIMED_OUT, AxNode, TimedOut
 
@@ -142,3 +145,77 @@ def text_area(value: object = None, selected: object = None, **kw: object) -> Fa
     if selected is not None:
         attrs["AXSelectedText"] = selected
     return FakeNode(role="AXTextArea", attrs=attrs, **kw)  # type: ignore[arg-type]
+
+
+# --- golden fixtures: fake trees described as JSON data (K3) ---------------------------------
+
+
+def spec_value(spec: object) -> object:
+    """A fixture attribute value. Plain JSON values pass through; big buffers are generated:
+    a list concatenates its parts, ``{"repeat": [s, n]}`` is ``s * n``, and
+    ``{"lines": {"count", "format", "start"=0, "trailing_newline"=true}}`` formats ``{i}``."""
+    if isinstance(spec, list):
+        return "".join(str(spec_value(part)) for part in spec)
+    if isinstance(spec, dict) and "repeat" in spec:
+        text, n = spec["repeat"]
+        return text * n
+    if isinstance(spec, dict) and "lines" in spec:
+        g = spec["lines"]
+        start = g.get("start", 0)
+        body = "\n".join(g["format"].format(i=i) for i in range(start, start + g["count"]))
+        return body + ("\n" if g.get("trailing_newline", True) else "")
+    return spec
+
+
+def spec_node(spec: object) -> FakeNode | TimedOut | None:
+    """``null`` -> None, ``"TIMED_OUT"`` -> the sentinel, an object -> a ``FakeNode``."""
+    if spec is None:
+        return None
+    if spec == "TIMED_OUT":
+        return TIMED_OUT
+    assert isinstance(spec, dict), spec
+    kids = spec.get("kids", [])
+    return FakeNode(
+        role=spec.get("role"),
+        subrole=spec.get("subrole"),
+        secure=spec.get("secure", False),
+        attrs={name: spec_value(value) for name, value in spec.get("attrs", {}).items()},
+        kids=TIMED_OUT if kids == "TIMED_OUT" else [spec_node(k) for k in kids],  # type: ignore[misc]
+        timeouts=frozenset(spec.get("timeouts", ())),
+    )
+
+
+# --- hostile trees for the property tests (K2, shared with K3) -------------------------------
+
+
+def hostile_tree(rng: random.Random, depth: int = 0, junk: Sequence[object] = ()) -> object:
+    """A seeded random tree: timeouts, None, junk values, secure nodes, 10**6-wide fan-outs.
+    Returns a ``FakeNode``, ``TIMED_OUT`` or None (the reader may answer any of them)."""
+    roll = rng.random()
+    if roll < 0.08:
+        return TIMED_OUT
+    if roll < 0.12:
+        return None
+    values: list[object] = ["text", "", "  ", 7, True, b"x", None, TIMED_OUT, "y" * 70_000]
+    values += junk
+    names = ("AXTitle", "AXDocument", "AXSelectedText", "AXValue", "AXText", "AXFocused")
+    attrs = {name: rng.choice([*values, True, False]) for name in names if rng.random() < 0.6}
+    timeouts = frozenset(name for name in names if rng.random() < 0.1)
+    fanout = rng.choice([0, 1, 3, 10**6])
+    branch_seed = rng.getrandbits(32)
+
+    def make(i: int) -> AxNode:
+        child = hostile_tree(seeded(branch_seed + i), depth + 1, junk)
+        return child if isinstance(child, FakeNode) else FakeNode(role="AXGroup")
+
+    def kids() -> Many:
+        return Many(fanout if depth < 40 else 0, make)
+
+    return FakeNode(
+        role=rng.choice(["AXGroup", "AXTextArea", None]),
+        subrole=rng.choice([None, None, "AXSecureTextField"]),
+        secure=rng.random() < 0.05,
+        attrs=attrs,
+        kids=TIMED_OUT if rng.random() < 0.05 else kids,
+        timeouts=timeouts,
+    )

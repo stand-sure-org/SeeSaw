@@ -1,0 +1,28 @@
+{
+  "description": "AC2.3: Ghostty draws with Metal and exposes no text: degraded, so the crop fallback applies.",
+  "bundle_id": "com.mitchellh.ghostty",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "~/src/seesaw"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {}
+  },
+  "expected": {
+    "title": "~/src/seesaw",
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "degraded",
+    "reasons": [
+      "no_text"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

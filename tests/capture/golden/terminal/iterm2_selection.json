@@ -1,0 +1,40 @@
+{
+  "description": "AC2.1: a non-empty selection is the text; the buffer (AXValue) is never read.",
+  "bundle_id": "com.googlecode.iterm2",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "make test"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {
+      "AXSelectedText": "FAIL src/auth.test.ts > rejects an expired session",
+      "AXValue": {
+        "lines": {
+          "count": 200,
+          "format": "line {i}"
+        }
+      }
+    }
+  },
+  "unread": {
+    "element": [
+      "AXValue",
+      "AXText"
+    ]
+  },
+  "expected": {
+    "title": "make test",
+    "document": null,
+    "url": null,
+    "text": "FAIL src/auth.test.ts > rejects an expired session",
+    "text_source": "selected_text",
+    "truncated": false,
+    "health": "ok",
+    "reasons": [],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

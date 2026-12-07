@@ -9,8 +9,15 @@ all further AX calls for the extraction. Secure fields are never read.
 
 from __future__ import annotations
 
-from seesaw.capture.adapters.base import Probe, WalkLimits, clip_text, health_of, is_secure, walk
-from seesaw.capture.ports import TIMED_OUT, AxNode, AxReader, Extraction
+from seesaw.capture.adapters.base import (
+    Probe,
+    WalkLimits,
+    clip_text,
+    health_of,
+    is_secure,
+    resolve_focus,
+)
+from seesaw.capture.ports import AxNode, AxReader, Extraction
 from seesaw.contracts.models import TextSource
 
 TEXT_CASCADE: tuple[tuple[str, TextSource], ...] = (
@@ -18,10 +25,6 @@ TEXT_CASCADE: tuple[tuple[str, TextSource], ...] = (
     ("AXValue", "focused_value"),
     ("AXText", "focused_value"),
 )
-
-
-def _is_focused(node: AxNode, probe: Probe) -> bool:
-    return probe.attr(node, "AXFocused") is True
 
 
 class GenericAdapter:
@@ -38,39 +41,18 @@ class GenericAdapter:
         """The first ``TIMED_OUT`` anywhere ends the extraction's AX calls: the app is not
         answering and each further read could cost another messaging timeout (fail fast)."""
         probe = Probe()
-        title = document = None
+        focus = resolve_focus(reader, pid, self.limits, probe)
         text: str | None = None
         source: TextSource = "none"
         truncated = False
-
-        win = reader.focused_window(pid)
-        if win is TIMED_OUT:
-            probe.timeout("window_timeout")
-            win = None
-        elif win is not None:
-            probe.nodes_visited += 1
-            title = probe.text(win, "AXTitle")
-            if not probe.timed_out:
-                document = probe.text(win, "AXDocument")
-
         if not probe.timed_out:
-            focused = reader.focused_element(pid)
-            if focused is TIMED_OUT:
-                probe.timeout("focus_timeout")
-                focused = None
-            elif focused is not None:
-                probe.nodes_visited += 1
-            elif win is not None:
-                focused = walk(win, _is_focused, self.limits, probe)
-            if focused is None and not probe.timed_out:
-                probe.note("no_focus")
-            if not probe.timed_out:
-                text, source, truncated = self._text(focused, probe)
-
-        health = health_of(text=text is not None, meta=bool(title or document), probe=probe)
+            text, source, truncated = self._text(focus.element, probe)
+        health = health_of(
+            text=text is not None, meta=bool(focus.title or focus.document), probe=probe
+        )
         return Extraction(
-            title=title,
-            document=document,
+            title=focus.title,
+            document=focus.document,
             url=None,
             text=text,
             text_source=source,

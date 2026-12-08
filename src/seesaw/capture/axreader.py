@@ -198,6 +198,11 @@ class BoundedAxReader:
         """``"deadline"`` or ``"node_budget"`` once the frame ran out."""
         self.timed_out = False
         """True once any call answered ``TIMED_OUT`` (K6 counts such readers per frame)."""
+        self.api_disabled = False
+        """True once any call answered ``kAXErrorAPIDisabled`` (-25211): the Accessibility
+        grant is gone. The adapters still see ``TIMED_OUT`` (fail closed), but the service
+        reads this flag and drops the frame as ``permission_missing``, never ``ax_timeout``
+        (K6: ``AXIsProcessTrusted()`` stays True in a running process after a revoke)."""
 
     # --- AxReader ------------------------------------------------------------------------
 
@@ -236,6 +241,8 @@ class BoundedAxReader:
             return True
         if err == AX_CANNOT_COMPLETE:
             return self._timed_out()
+        if err == AX_API_DISABLED:
+            return self._disabled()
         self._error("write", name, err, None)
         return False
 
@@ -269,6 +276,8 @@ class BoundedAxReader:
             return self._timed_out()
         if err in ABSENT:
             return ()
+        if err == AX_API_DISABLED:
+            return self._disabled()
         if err == AX_ILLEGAL_ARGUMENT:
             # HIServices' answer to a ranged read on a leaf (K5 live probe, TextEdit). It is
             # only a leaf if the count says so: "absent" is proof to the adapters.
@@ -319,6 +328,8 @@ class BoundedAxReader:
             return value
         if err in ABSENT:
             return None
+        if err == AX_API_DISABLED:
+            return self._disabled()
         if err != AX_CANNOT_COMPLETE:
             self._error("copy", name, err, None)
         return self._timed_out()
@@ -333,6 +344,8 @@ class BoundedAxReader:
             return self._timed_out()
         if err in ABSENT:
             return 0
+        if err == AX_API_DISABLED:
+            return self._disabled()
         if err != AX_SUCCESS or not isinstance(n, int) or isinstance(n, bool):
             self._error("count", name, err, None)
             return self._timed_out()
@@ -353,6 +366,12 @@ class BoundedAxReader:
             self._error("set_timeout", "-", None, exc)
             return False
         return True
+
+    def _disabled(self) -> TimedOut:
+        """The grant is gone: no further IPC from this reader; adapters see TIMED_OUT."""
+        self.api_disabled = True
+        self._exhaust("api_disabled")
+        return self._timed_out()
 
     def _timed_out(self) -> TimedOut:
         self.timed_out = True
@@ -407,6 +426,11 @@ class AxFrame:
         """Readers of this frame that answered ``TIMED_OUT`` at least once (K6)."""
         return sum(1 for r in self._readers if r.timed_out)
 
+    @property
+    def api_disabled(self) -> bool:
+        """Any reader of this frame got ``kAXErrorAPIDisabled`` (the grant is gone)."""
+        return any(r.api_disabled for r in self._readers)
+
 
 class AxFrames:
     """Starts frames over one shared ``AxApi``: what ``CaptureService(frames=...)`` takes."""
@@ -428,3 +452,32 @@ class AxFrames:
     def reader(self) -> BoundedAxReader:
         """A reader in a frame of its own (tools and tests)."""
         return self().reader()
+
+
+TRUSTED = "trusted"
+REVOKED = "revoked"
+UNKNOWN = "unknown"
+TRUST_OK = frozenset({AX_SUCCESS, AX_CANNOT_COMPLETE}) | ABSENT
+"""Answers that prove the AX API is enabled for this process: the call reached the app
+(a hung app's -25204 included). Only -25211 proves it is not."""
+
+
+def probe_trust(api: AxApi, pid: int, timeout_s: float = 0.1) -> str:
+    """One bounded AX read (``AXRole`` of ``pid``'s application element, ``timeout_s``) that
+    tells whether the grant is in force: ``"trusted"``, ``"revoked"`` (-25211) or
+    ``"unknown"`` (no usable target). K6: ``AXIsProcessTrusted()`` goes stale in a running
+    process, so the service probes with a real call. Never raises; a missing or null ref is
+    never passed to the API (``CFGetTypeID(NULL)`` crashes the process)."""
+    if pid <= 0:
+        return UNKNOWN
+    try:
+        ref = api.application(pid)
+        if ref is None or ref.raw is None:
+            return UNKNOWN
+        api.set_timeout(ref, timeout_s)
+        err, _ = api.copy(ref, "AXRole")
+    except Exception:
+        return UNKNOWN
+    if err == AX_API_DISABLED:
+        return REVOKED
+    return TRUSTED if err in TRUST_OK else UNKNOWN

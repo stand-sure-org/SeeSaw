@@ -731,6 +731,7 @@ class _RecordingFrames:
         return reader
 
     timeouts = 0
+    api_disabled = False
 
 
 def test_each_ax_use_gets_a_fresh_reader_from_one_frame() -> None:

@@ -19,7 +19,8 @@ answer, or an ``AXSecureTextField``, counts as secure), and secure input is
 ``IsSecureEventInputEnabled()`` read via ctypes (a failure counts as on). K7 replaces both.
 
 Exit codes: 0 an event was captured; 4 the frame was dropped (reason printed); 3 this process
-is not trusted for Accessibility (nothing is read); 1 no frontmost regular app.
+is not trusted for Accessibility (``AXIsProcessTrusted()`` says so, or an AX call answered
+-25211, which a stale True from it can hide); 1 no frontmost regular app.
 """
 
 from __future__ import annotations
@@ -101,6 +102,9 @@ def peek(deps: PeekDeps, *, delay_s: float, out: TextIO, err: TextIO) -> int:
     time.sleep(0.005)  # past the 1 ms debounce
     service.step()
     events = service.take_outbox()
+    if not events and service.counters()["permission_missing"]:
+        print(UNTRUSTED, file=err)  # an AX call answered -25211: the hint was stale
+        return 3
     if not events:
         reasons = sorted(k for k, v in service.counters().items() if v and k not in _NOT_REASONS)
         doc = {"app": app.bundle_id, "pid": app.pid, "dropped": reasons or ["nothing_due"]}

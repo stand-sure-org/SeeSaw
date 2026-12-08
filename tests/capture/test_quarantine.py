@@ -398,3 +398,158 @@ async def test_latency_is_measured_from_the_last_signal_to_the_publish() -> None
     r.clock.advance(30)
     await published(r)
     assert r.service.latency_ms() == [280]
+
+
+# --- a revoke that AXIsProcessTrusted() does not report (owner probe, 2026-12-08) ------------
+# After the grant was switched off, AXIsProcessTrusted() stayed True in the running process,
+# while every real AX call answered kAXErrorAPIDisabled (-25211). Trust is therefore read
+# from the API's own errors; the hint is only believed when it says False.
+
+API_DISABLED = -25211
+
+
+class Probe:
+    """``axreader.probe_trust`` over the fake API, recording each target pid."""
+
+    def __init__(self, api: FakeAxApi) -> None:
+        self.api = api
+        self.pids: list[int] = []
+
+    def __call__(self, pid: int) -> str:
+        from seesaw.capture.axreader import probe_trust
+
+        self.pids.append(pid)
+        return probe_trust(self.api, pid)
+
+
+def disable(api: FakeAxApi, on: bool = True) -> None:
+    for el in api.apps.values():
+        el.errors = {"*": API_DISABLED} if on else {}
+
+
+def stale_rig(api: FakeAxApi, **config: Any) -> tuple[Rig, Probe]:
+    probe = Probe(api)
+    r = rig(
+        frames=AxFrames(api, limits=ReaderLimits(), clock=api.clock),
+        secure_field=SecureFocus(),
+        resolver=default_registry(),
+        config=CaptureConfig(**config),
+        trusted=lambda: True,  # stale: never reports the revoke
+        trust_probe=probe,
+    )
+    r.service.on_launch(TEXTEDIT)
+    return r, probe
+
+
+async def test_api_disabled_with_a_stale_hint_is_permission_missing_never_ax_timeout() -> None:
+    api, _, _ = textedit_like(PID)
+    r, _ = stale_rig(api, quarantine_after=1)
+    disable(api)
+    for _ in range(4):
+        frame(r)
+    counters = r.service.counters()
+    assert counters["ax_timeout"] == 0
+    assert counters["permission_missing"] >= 1
+    assert counters["trust_revoked"] == 1
+    assert r.service.quarantined() == frozenset()
+    assert r.observers.gone == [PID]  # detached without IPC
+    assert await published(r) == []
+
+
+async def test_a_probe_read_restores_trust_when_the_api_answers_again() -> None:
+    api, _, _ = textedit_like(PID)
+    r, probe = stale_rig(api)
+    disable(api)
+    frame(r)
+    assert r.service.counters()["trust_revoked"] == 1
+    r.clock.advance(1_000)
+    r.service.step()  # still disabled: the probe says so, nothing attaches
+    assert probe.pids
+    assert r.observers.attached == [PID]
+    disable(api, on=False)
+    r.clock.advance(1_000)
+    r.service.step()
+    assert r.service.counters()["trust_restored"] == 1
+    assert r.observers.attached == [PID, PID]
+    frame(r)
+    assert len(await published(r)) == 1
+
+
+def test_the_probe_is_rate_limited_and_bounded() -> None:
+    api, _, _ = textedit_like(PID)
+    r, probe = stale_rig(api)
+    disable(api)
+    frame(r)
+    n = len(probe.pids)
+    for _ in range(10):
+        r.clock.advance(10)
+        r.service.step()
+    assert len(probe.pids) - n <= 1  # at most one probe per trust_probe_s (1 s)
+    assert all(s <= 0.1 for _, s in api.timeouts)
+
+
+def test_a_probe_seeing_api_disabled_revokes_an_idle_service() -> None:
+    """No frames at all (an idle desktop): the periodic probe still notices the revoke."""
+    api, _, _ = textedit_like(PID)
+    r, _ = stale_rig(api)
+    disable(api)
+    r.clock.advance(5_000)
+    r.service.step()
+    assert r.service.counters()["trust_revoked"] == 1
+    assert r.service.observed() == frozenset()
+
+
+def test_the_probe_never_targets_a_denylisted_app_or_runs_without_a_target() -> None:
+    api, _, _ = textedit_like(PID)
+    probe = Probe(api)
+    r = rig(trusted=lambda: True, trust_probe=probe)
+    keychain = AppInfo(pid=666, bundle_id="com.apple.keychainaccess", name="Keychain")
+    r.service.on_launch(keychain)
+    r.clock.advance(10_000)
+    r.service.step()
+    assert probe.pids == []
+
+
+def test_observer_add_answering_api_disabled_revokes_without_quarantine() -> None:
+    api, _, _ = textedit_like(PID)
+    r, _ = stale_rig(api, quarantine_after=1)
+    r.service.observer_failed(PID, "api_disabled")
+    assert r.service.counters()["trust_revoked"] == 1
+    assert r.service.quarantined() == frozenset()
+
+
+def test_a_false_hint_is_still_believed() -> None:
+    api, _, _ = textedit_like(PID)
+    trust = Trust()
+    r = k6_rig(api, trust=trust)
+    trust.on = False
+    r.service.step()
+    assert r.service.counters()["trust_revoked"] == 1
+
+
+class _ReadsWindowThenSucceeds:
+    """An adapter that reads the window (which answers -25211) and still returns text."""
+
+    adapter_id = "partial"
+    version = "1.0.0"
+
+    def prepare(self, reader: AxReader, pid: int) -> None:
+        return None
+
+    def extract(self, reader: AxReader, pid: int) -> Any:
+        from capture_fakes import extraction
+
+        reader.focused_window(pid)
+        return extraction(health="ok")
+
+
+async def test_a_frame_that_saw_api_disabled_is_never_published() -> None:
+    """Fail closed even when the extraction came back fine: one -25211 anywhere drops it."""
+    api, _, _ = textedit_like(PID)
+    api.apps[PID].errors = {"AXFocusedWindow": API_DISABLED}
+    r, _ = stale_rig(api)
+    r.service._adapters = lambda _bundle: _ReadsWindowThenSucceeds()  # type: ignore[attr-defined]
+    frame(r)
+    assert await published(r) == []
+    assert r.service.counters()["permission_missing"] == 1
+    assert r.service.counters()["trust_revoked"] == 1

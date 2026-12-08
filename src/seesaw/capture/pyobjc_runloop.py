@@ -24,9 +24,11 @@ import contextlib
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from seesaw.capture.adapters.registry import default_registry
+from seesaw.capture.axreader import probe_trust
 from seesaw.capture.ids import new_ulid
 from seesaw.capture.observer import AttachPolicy, AxObserverHost
 from seesaw.capture.ports import AppInfo, RawPublisher, SecureField, SecureInput
@@ -262,6 +264,7 @@ def build_live(
         config=config or CaptureConfig(),
         frames=frames,
         trusted=is_trusted,
+        trust_probe=partial(probe_trust, api),
     )
     bridge = AsyncBridge(service, publisher(loop_thread), loop_thread.loop)
     worker = Worker(service, clock=clock, on_queued=bridge.notify, trust_poll_s=trust_poll_s)

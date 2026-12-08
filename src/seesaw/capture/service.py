@@ -36,6 +36,7 @@ from seesaw.capture.ports import (
     SecureField,
     SecureInput,
     Trusted,
+    TrustProbe,
 )
 from seesaw.capture.queues import BoundedQueue
 from seesaw.contracts.models import EventType
@@ -129,6 +130,10 @@ class CaptureConfig:
     quarantine_after: int = 2
     """Consecutive ``ax_timeout`` frames that quarantine a pid (K6). A frame that gets a
     trustworthy answer in between resets the count."""
+    trust_probe_s: float = 1.0
+    """While revoked: how often one bounded real AX read checks for a restore (K6)."""
+    trust_check_s: float = 5.0
+    """While trusted: how often that read checks for a revoke on an idle desktop (K6)."""
     latency_samples: int = 1024
     """Focus-settled to published latencies kept for ``latency_ms()`` (NFR-P1)."""
 
@@ -172,6 +177,7 @@ class CaptureService:
         config: CaptureConfig = CaptureConfig(),
         frames: AxFrames | None = None,
         trusted: Trusted | None = None,
+        trust_probe: TrustProbe | None = None,
     ) -> None:
         """``frames`` (K5) starts one AX frame per capture. Each AX use in it (prepare, the
         secure-field guard before and after the extraction, the extraction) gets a fresh
@@ -194,6 +200,10 @@ class CaptureService:
         self._denylist = denylist
         self._config = config
         self._trusted_fn = trusted
+        self._probe = trust_probe
+        self._next_probe_ms = 0.0
+        self._probe_turn = 0
+        self._revoked_by = ""
         self._signals: BoundedQueue[_Signal] = BoundedQueue(config.signal_queue)
         self._outbox: BoundedQueue[_Queued] = BoundedQueue(config.outbox)
         self._debouncer = Debouncer(config.trailing_ms, config.max_wait_ms)
@@ -254,6 +264,9 @@ class CaptureService:
         """The observer host gave up attaching ``pid`` (its notifications kept timing out):
         quarantine it. It is attached again when the quarantine ends (K6)."""
         self._observed.discard(pid)
+        if reason == "api_disabled":  # the grant is gone (-25211): not the app's fault
+            self._set_trusted(False, "api")
+            return
         app = self._apps.get(pid)
         if app is None:
             return
@@ -264,25 +277,79 @@ class CaptureService:
     def poll_trust(self) -> bool:
         """Read the Accessibility grant (AC7.5) and act on a change: on revoke, detach every
         observer (no IPC) and forget pending bursts; on restore, clear quarantines and attach
-        again, without a restart. Returns the current state. Cheap (about 7 us)."""
+        again, without a restart. Returns the current state.
+
+        ``AXIsProcessTrusted()`` is believed only when it says False: in a running process
+        it stays True through a revoke and a restore (owner probes, 2026-12-08), while real
+        AX calls answer -25211 at once and recover within a second. So the real signal is a
+        bounded probe read, rate-limited to ``trust_check_s``/``trust_probe_s``."""
         if self._trusted_fn is None:
-            return True
+            hint = True
+        else:
+            try:
+                hint = bool(self._trusted_fn())
+            except Exception:
+                hint = False  # cannot tell: fail closed, capture nothing
+        if not hint:
+            self._set_trusted(False, "hint")
+            return False
+        now = self._clock.monotonic_ms()
+        if self._probe is None:
+            if not self._trusted and (self._revoked_by == "hint" or now >= self._next_probe_ms):
+                self._set_trusted(True)  # no probe: retry; a -25211 revokes again
+            return self._trusted
+        if now < self._next_probe_ms:
+            return self._trusted
+        interval = self._config.trust_check_s if self._trusted else self._config.trust_probe_s
+        self._next_probe_ms = now + interval * 1000
+        target = self._probe_target()
+        if target is None:
+            if not self._trusted and self._revoked_by == "hint":
+                self._set_trusted(True)  # nothing to probe: the hint is all there is
+            return self._trusted
         try:
-            trusted = bool(self._trusted_fn())
+            result = self._probe(target)
         except Exception:
-            trusted = False  # cannot tell: fail closed, capture nothing
+            result = "unknown"
+        if result == "revoked":
+            self._set_trusted(False, "api")
+        elif result == "trusted" and not self._trusted:
+            self._set_trusted(True)
+        return self._trusted
+
+    def _probe_target(self) -> int | None:
+        """A tracked app that is not denylisted (or nameless) or quarantined, in turn."""
+        pids = sorted(
+            a.pid
+            for a in self._apps.values()
+            if a.pid > 0
+            and a.bundle_id
+            and a.bundle_id not in self._denylist
+            and a.pid not in self._quarantine
+        )
+        if not pids:
+            return None
+        self._probe_turn += 1
+        return pids[self._probe_turn % len(pids)]
+
+    def _set_trusted(self, trusted: bool, by: str = "") -> None:
         if trusted == self._trusted:
-            return trusted
+            return
         self._trusted = trusted
+        now = self._clock.monotonic_ms()
         if not trusted:
+            self._revoked_by = by
+            self._next_probe_ms = now + self._config.trust_probe_s * 1000
             self._counters["trust_revoked"] += 1
             for app in list(self._apps.values()):
                 self._debouncer.forget(app.pid)
                 self._prepared.discard(app.pid)
                 if app.pid in self._observed:
                     self._detach(app, gone=True)
-            TRUST_CHANGED(log, state="revoked", observing=0)
-            return False
+            TRUST_CHANGED(log, state=f"revoked ({by})", observing=0)
+            return
+        self._revoked_by = ""
+        self._next_probe_ms = now + self._config.trust_check_s * 1000
         self._counters["trust_restored"] += 1
         self._strikes.clear()
         self._quarantine.clear()
@@ -290,7 +357,6 @@ class CaptureService:
             if self._attachable(app):
                 self._attach(app)
         TRUST_CHANGED(log, state="restored", observing=len(self._observed))
-        return True
 
     def step(self) -> int:
         """Drain signals into the debouncer and capture every due burst. Returns events queued."""
@@ -397,13 +463,30 @@ class CaptureService:
     # --- internals ----------------------------------------------------------------------------
 
     def _capture(self, app: AppInfo, burst: Burst) -> Built:
-        pid = app.pid
         if app.bundle_id in self._denylist:
             raise _Drop("denylist")
         self._guard(app, "secure_input")
         if not self.poll_trust():  # revoked mid-step: no AX call at all
             raise _Drop("permission_missing")
         frame = None if self._frames is None else self._frames()  # after the cheap checks
+        try:
+            built = self._capture_frame(app, burst, frame)
+        except _Drop:
+            if frame is not None and frame.api_disabled:
+                self._revoked_by_frame()
+                raise _Drop("permission_missing") from None
+            raise
+        if frame is not None and frame.api_disabled:  # fail closed even if it "worked"
+            self._revoked_by_frame()
+            raise _Drop("permission_missing")
+        return built
+
+    def _revoked_by_frame(self) -> None:
+        """A frame's AX call answered -25211: the grant is gone (K6), whatever the hint."""
+        self._set_trusted(False, "api")
+
+    def _capture_frame(self, app: AppInfo, burst: Burst, frame: AxFrame | None) -> Built:
+        pid = app.pid
         try:
             adapter = self._adapters(app.bundle_id)
             if pid not in self._prepared:

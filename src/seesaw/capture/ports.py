@@ -95,6 +95,13 @@ class AxFrame(Protocol):
         timed out drops the frame as ``ax_timeout``, not ``secure_field`` (still dropped)."""
         ...
 
+    @property
+    def api_disabled(self) -> bool:
+        """Any AX call in this frame answered ``kAXErrorAPIDisabled``: the grant is gone.
+        The frame drops as ``permission_missing`` and the service revokes (K6), whatever
+        ``AXIsProcessTrusted()`` says."""
+        ...
+
 
 AxFrames = Callable[[], AxFrame]
 """Starts a frame: what ``CaptureService(frames=...)`` takes (K5's ``axreader.AxFrames``)."""
@@ -178,5 +185,11 @@ IdFactory = Callable[[int], str]
 """Wall-clock ms -> a new ULID for the event."""
 
 Trusted = Callable[[], bool]
-"""``AXIsProcessTrusted()`` (K6): False while the Accessibility grant is revoked. Never the
-prompting variant."""
+"""``AXIsProcessTrusted()`` (K6), a hint only: its False is believed (startup, an ungranted
+terminal), but in a running process it stays True after a revoke and after a restore
+(owner probes 2026-12-08). Never the prompting variant."""
+
+TrustProbe = Callable[[int], str]
+"""One bounded real AX read against ``pid`` (``axreader.probe_trust``): ``"trusted"``,
+``"revoked"`` (-25211) or ``"unknown"``. How the service sees a revoke while idle, and a
+restore."""

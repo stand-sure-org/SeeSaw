@@ -21,6 +21,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,7 @@ if sys.platform != "darwin":  # collected on Linux, skipped there by conftest
     pytest.skip("macOS only", allow_module_level=True)
 
 from seesaw.capture.adapters.registry import default_registry  # noqa: E402
+from seesaw.capture.axreader import probe_trust  # noqa: E402
 from seesaw.capture.observer import AttachPolicy, AxObserverHost  # noqa: E402
 from seesaw.capture.peek import PeekDeps, focus_is_secure, peek, secure_input_live  # noqa: E402
 from seesaw.capture.ports import TIMED_OUT, AppInfo  # noqa: E402
@@ -80,6 +82,7 @@ class Live:
             denylist=Denylist.default(),
             frames=frames if real_pipeline else None,
             trusted=is_trusted,
+            trust_probe=partial(probe_trust, PyObjCAxApi()),
         )
         bridge = AsyncBridge(self.service, self.publisher, self.loop.loop)
         self.worker = Worker(self.service, clock=clock, on_queued=bridge.notify)
@@ -206,6 +209,8 @@ def test_live_peek_of_a_private_textedit() -> None:
     "and on again in System Settings while the test waits",
 )
 def test_live_trust_revoke_and_restore() -> None:
+    """AXIsProcessTrusted() stays True through both toggles in a running process (owner
+    probes, 2026-12-08); the revoke and the restore are seen through real AX reads."""
     live = Live()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "k6-revoke.txt"

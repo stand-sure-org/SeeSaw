@@ -644,3 +644,44 @@ def test_reserve_must_fit_the_deadline() -> None:
         ReaderLimits(guard_reserve_s=-0.1)
     with pytest.raises(ValueError, match="guard_reserve_s"):
         ReaderLimits(guard_reserve_s=1.0)
+
+
+# --- K6: -25211 (the grant is gone) is not a timeout ------------------------------------------
+
+
+def test_api_disabled_sets_its_own_flag_and_stops_the_reader() -> None:
+    from seesaw.capture.axreader import AxFrames
+
+    api, _, _ = textedit_like(4242)
+    api.apps[4242].errors = {"*": -25211}
+    frame = AxFrames(api, clock=api.clock)()
+    reader = frame.reader()
+    assert reader.focused_window(4242) is TIMED_OUT  # adapters still fail closed
+    assert reader.api_disabled
+    assert frame.api_disabled
+    calls = len(api.calls)
+    reader.focused_element(4242)
+    assert len(api.calls) == calls  # no more IPC from a reader that saw -25211
+
+
+def test_probe_trust_maps_the_answers_and_never_passes_a_null_ref() -> None:
+    from seesaw.capture.axreader import ElementRef, probe_trust
+
+    api, _, _ = textedit_like(4242)
+    assert probe_trust(api, 4242) == "trusted"
+    api.apps[4242].hung = True
+    assert probe_trust(api, 4242) == "trusted"  # the call reached the app
+    api.apps[4242].hung = False
+    api.apps[4242].errors = {"*": -25211}
+    assert probe_trust(api, 4242) == "revoked"
+    assert probe_trust(api, 0) == "unknown"
+    assert all(s == 0.1 for _, s in api.timeouts)
+
+    class NullApi:
+        def application(self, pid: int) -> ElementRef:
+            return ElementRef(None)
+
+        def copy(self, ref: ElementRef, name: str) -> tuple[int, object]:
+            raise AssertionError("a null ref reached the API")
+
+    assert probe_trust(NullApi(), 7) == "unknown"  # type: ignore[arg-type]

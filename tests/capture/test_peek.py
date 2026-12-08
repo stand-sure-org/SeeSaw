@@ -224,3 +224,15 @@ def test_app_info_maps_regular_apps_only() -> None:
     assert app_info(_Running(8, "com.example.menubar", "Menu", 1)) is None  # accessory
     assert app_info(_Running(9, None, None, 0)) == AppInfo(9, "", "")  # fails closed later
     assert app_info(None) is None
+
+
+def test_api_disabled_behind_a_stale_true_hint_exits_3() -> None:
+    """The owner's probe: AXIsProcessTrusted() stays True after a revoke while every AX call
+    answers -25211. Peek must say "not trusted", not report a drop."""
+    api, _, _ = textedit_like(PID)
+    api.apps[PID].errors = {"*": -25211}
+    d, _ = deps(api)
+    code, out, err = run(d)
+    assert code == 3
+    assert err.strip() == UNTRUSTED
+    assert out == ""

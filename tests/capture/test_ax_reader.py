@@ -685,3 +685,203 @@ def test_probe_trust_maps_the_answers_and_never_passes_a_null_ref() -> None:
             raise AssertionError("a null ref reached the API")
 
     assert probe_trust(NullApi(), 7) == "unknown"  # type: ignore[arg-type]
+
+
+# --- K6 owner observe run: why a reader got no answer ------------------------------------------
+
+
+def _frame(api: FakeAxApi, **limits: float):  # type: ignore[no-untyped-def]
+    from seesaw.capture.axreader import AxFrames
+
+    return AxFrames(api, limits=ReaderLimits(**limits), clock=api.clock)()  # type: ignore[arg-type]
+
+
+def test_a_fast_failure_on_a_subrole_is_ax_error_not_a_timeout() -> None:
+    """The Finder shape: ``AXSubrole`` of one node answers ``kAXErrorFailure`` at once."""
+    api, _, field_ = textedit_like()
+    field_.errors = {"AXSubrole": AX_FAILURE}
+    frame = _frame(api)
+    reader = frame.reader()
+    assert reader.focused_element(PID) is TIMED_OUT  # still fails closed
+    assert reader.causes == {"ax_error"}
+    assert reader.error_code == AX_FAILURE
+    trouble = frame.trouble
+    assert trouble is not None
+    assert (trouble.reason, trouble.unresponsive, trouble.code) == ("ax_error", False, AX_FAILURE)
+
+
+@pytest.mark.parametrize("code", [AX_FAILURE, AX_INVALID_ELEMENT])
+def test_an_error_on_children_is_ax_error(code: int) -> None:
+    api, window, _ = textedit_like()
+    window.errors = {"AXChildren": code}
+    frame = _frame(api)
+    win = frame.reader().focused_window(PID)
+    assert is_node(win)
+    assert win.children(10) is TIMED_OUT  # type: ignore[union-attr]
+    assert frame.trouble.reason == "ax_error"  # type: ignore[union-attr]
+    assert frame.trouble.code == code  # type: ignore[union-attr]
+
+
+def test_illegal_argument_with_children_keeps_the_code() -> None:
+    """The range read refuses but the count says there are children: an error, kept."""
+
+    class CountsFour(FakeAxApi):
+        def count(self, ref: ElementRef, name: str) -> tuple[int, int]:
+            return 0, 4
+
+    base, window, _ = textedit_like()
+    api = CountsFour(apps=base.apps)
+    window.errors = {"AXChildren": -25201}
+    frame = _frame(api)
+    win = frame.reader().focused_window(PID)
+    assert win.children(10) is TIMED_OUT  # type: ignore[union-attr]
+    assert frame.trouble.reason == "ax_error"  # type: ignore[union-attr]
+    assert frame.trouble.code == -25201  # type: ignore[union-attr]
+
+
+def test_a_hung_call_is_call_timeout_and_unresponsive() -> None:
+    api, window, _ = textedit_like()
+    window.hung_attrs = frozenset({"AXTitle"})
+    frame = _frame(api)
+    win = frame.reader().focused_window(PID)
+    assert win.attr("AXTitle") is TIMED_OUT  # type: ignore[union-attr]
+    trouble = frame.trouble
+    assert trouble is not None
+    assert (trouble.reason, trouble.unresponsive, trouble.code) == ("call_timeout", True, None)
+    assert trouble.slow_calls == 1  # the 0.1 s it waited
+
+
+def test_a_hung_write_is_call_timeout() -> None:
+    api, window, _ = textedit_like()
+    window.hung_attrs = frozenset({"AXManualAccessibility"})
+    frame = _frame(api)
+    reader = frame.reader()
+    win = reader.focused_window(PID)
+    assert reader.set_attr(win, "AXManualAccessibility", True) is TIMED_OUT  # type: ignore[arg-type]
+    assert frame.trouble.reason == "call_timeout"  # type: ignore[union-attr]
+
+
+def test_node_budget_is_not_unresponsive() -> None:
+    api, _, _ = textedit_like(filler=10)
+    frame = _frame(api, max_nodes=3)
+    win = frame.reader().focused_window(PID)
+    assert win.children(20) is TIMED_OUT  # type: ignore[union-attr]
+    trouble = frame.trouble
+    assert trouble is not None
+    assert (trouble.reason, trouble.unresponsive, trouble.slow_calls) == ("node_budget", False, 0)
+    assert trouble.nodes == 1  # only the window was made
+
+
+def test_deadline_with_only_fast_calls_is_not_unresponsive() -> None:
+    api, _, _ = textedit_like()
+    frame = _frame(api)
+    reader = frame.reader()
+    api.clock.t += 0.395  # spent elsewhere in the frame, no slow call
+    assert reader.focused_window(PID) is TIMED_OUT
+    trouble = frame.trouble
+    assert trouble is not None
+    assert (trouble.reason, trouble.unresponsive) == ("deadline", False)
+
+
+@pytest.mark.parametrize(("cost", "slow"), [(0.05, 1), (0.0499, 0)])
+def test_a_call_is_slow_from_slow_call_s(cost: float, slow: int) -> None:
+    api, _, _ = textedit_like()
+    api.cost_s = cost
+    api.clock.t = 0.0  # exact float arithmetic at the boundary
+    reader = make(api)
+    reader.app(PID).attr("AXTitle")
+    assert reader.slow_calls == slow
+
+
+def test_deadline_with_a_slow_call_is_unresponsive() -> None:
+    api, _, _ = textedit_like()
+    frame = _frame(api)
+    reader = frame.reader()
+    api.cost_s = 0.06
+    assert reader.app(PID).attr("AXTitle") == "TextEdit"  # slow, but answered
+    api.cost_s = 0.0005
+    api.clock.t += 0.335
+    assert reader.focused_window(PID) is TIMED_OUT
+    trouble = frame.trouble
+    assert trouble is not None
+    assert (trouble.reason, trouble.unresponsive, trouble.slow_calls) == ("deadline", True, 1)
+
+
+def test_bridge_exceptions_and_null_refs_are_ax_error() -> None:
+    api, window, _ = textedit_like()
+    window.raises = frozenset({"AXTitle"})
+    reader = make(api)
+    win = reader.focused_window(PID)
+    assert win.attr("AXTitle") is TIMED_OUT  # type: ignore[union-attr]
+    assert reader.causes == {"ax_error"}
+    assert reader.error_code is None
+    null = BoundedAxReader(api, clock=api.clock)
+    assert null._copy(ElementRef(None), "AXRole") is TIMED_OUT  # type: ignore[attr-defined]
+    assert null.causes == {"ax_error"}
+
+
+def test_no_trouble_when_every_call_answered() -> None:
+    api, _, _ = textedit_like()
+    frame = _frame(api)
+    assert is_node(frame.reader().focused_window(PID))
+    assert frame.trouble is None
+
+
+class _R:
+    def __init__(
+        self, *causes: str, slow: int = 0, nodes: int = 0, code: int | None = None
+    ) -> None:
+        self.timed_out = bool(causes)
+        self.causes = set(causes)
+        self.slow_calls = slow
+        self.nodes = nodes
+        self.error_code = code
+
+
+@pytest.mark.parametrize(
+    ("readers", "reason", "unresponsive"),
+    [
+        ([_R("ax_error"), _R("call_timeout")], "call_timeout", True),
+        ([_R("node_budget", "call_timeout")], "call_timeout", True),
+        ([_R("deadline", slow=1), _R("ax_error")], "deadline", True),
+        ([_R("deadline"), _R(slow=3)], "deadline", True),
+        ([_R("deadline", "node_budget")], "deadline", False),
+        ([_R("node_budget", "ax_error")], "node_budget", False),
+        ([_R("ax_error")], "ax_error", False),
+        ([_R("api_disabled")], "ax_error", False),
+    ],
+)
+def test_trouble_of_precedence(readers: list[_R], reason: str, unresponsive: bool) -> None:
+    from seesaw.capture.axreader import trouble_of
+
+    trouble = trouble_of(readers)  # type: ignore[arg-type]
+    assert trouble is not None
+    assert (trouble.reason, trouble.unresponsive) == (reason, unresponsive)
+
+
+def test_trouble_of_sums_nodes_and_slow_calls_and_keeps_the_first_code() -> None:
+    from seesaw.capture.axreader import trouble_of
+
+    readers = [_R(nodes=2, slow=1), _R("ax_error", nodes=3, slow=2, code=-25200), _R(code=-25202)]
+    trouble = trouble_of(readers)  # type: ignore[arg-type]
+    assert trouble is not None
+    assert (trouble.nodes, trouble.slow_calls, trouble.code) == (5, 3, -25200)
+    assert trouble_of([_R(nodes=4)]) is None  # type: ignore[list-item]
+
+
+def test_slow_call_s_must_fit_the_timeout() -> None:
+    with pytest.raises(ValueError, match="slow_call_s"):
+        ReaderLimits(slow_call_s=0.0)
+    with pytest.raises(ValueError, match="slow_call_s"):
+        ReaderLimits(slow_call_s=0.2)
+    assert ReaderLimits(slow_call_s=0.1).slow_call_s == 0.1
+
+
+def test_a_reader_keeps_its_first_error_code() -> None:
+    api, window, _ = textedit_like()
+    window.errors = {"AXTitle": AX_FAILURE, "AXDocument": AX_INVALID_ELEMENT}
+    reader = make(api)
+    win = reader.focused_window(PID)
+    assert win.attr("AXTitle") is TIMED_OUT  # type: ignore[union-attr]
+    assert win.attr("AXDocument") is TIMED_OUT  # type: ignore[union-attr]
+    assert reader.error_code == AX_FAILURE

@@ -1,0 +1,61 @@
+"""K6 harness: the per-bundle summary of why frames got no answer (owner observe run)."""
+
+from __future__ import annotations
+
+import importlib.util
+import logging
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from fake_ax_api import textedit_like
+from test_quarantine import PID, frame, hang, k6_rig
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _bench() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("k6_bench", ROOT / "scripts" / "k6_bench.py")
+    assert spec is not None
+    assert spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_tally_groups_no_answer_drops_by_bundle_and_reason(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    tally = _bench().NoAnswerTally()
+    service_log = logging.getLogger("seesaw.capture.service")
+    service_log.addHandler(tally)
+    level = service_log.level
+    service_log.setLevel(logging.INFO)
+    try:
+        api, window, _ = textedit_like(PID, title="secret-title.txt")
+        kids = window.kids
+        assert isinstance(kids, list)
+        kids[-1].errors = {"AXSubrole": -25200}
+        r = k6_rig(api)
+        frame(r)
+        frame(r)
+        kids[-1].errors = {}
+        hang(api)
+        frame(r)
+    finally:
+        service_log.removeHandler(tally)
+        service_log.setLevel(level)
+    assert dict(tally.rows) == {
+        ("com.apple.TextEdit", "ax_error", "ax_error", -25200): 2,
+        ("com.apple.TextEdit", "ax_timeout", "call_timeout", None): 1,
+    }
+    tally.report()
+    out = capsys.readouterr().out
+    assert "com.apple.TextEdit" in out
+    assert "code -25200" in out
+    assert "secret" not in out
+
+
+def test_an_empty_tally_says_so(capsys: pytest.CaptureFixture[str]) -> None:
+    _bench().NoAnswerTally().report()
+    assert "none" in capsys.readouterr().out

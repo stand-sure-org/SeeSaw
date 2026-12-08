@@ -712,9 +712,31 @@ async def test_a_starved_guard_after_fails_closed() -> None:
     assert guard.seen[-1] is TIMED_OUT
     assert await published(r) == []
     # K6: dropped as before, but counted as what it is: the guard got no answer in time
+    # because the frame's budget was spent on fast calls (5 ms each), not because the app
+    # hung: ``ax_budget``, no strike (owner observe run 2026-12-08)
+    counters = r.service.counters()
+    assert counters["ax_budget"] == 1
+    assert counters["ax_timeout"] == 0
+    assert counters["secure_field"] == 0
+
+
+async def test_a_starved_guard_after_with_slow_calls_is_ax_timeout() -> None:
+    """The same starved guard, but the app answers slowly (60 ms a call): unresponsive."""
+    api, _, _ = textedit_like(SLOW_PID)
+    api.cost_s = 0.06
+    limits = ReaderLimits(guard_reserve_s=0.0)
+    guard = SecureFocus()
+    r = rig(
+        frames=AxFrames(api, limits=limits, clock=api.clock), secure_field=guard, adapter=Greedy()
+    )
+    r.service.on_launch(TEXTEDIT)
+    r.service.signal(TEXTEDIT.pid, "AXFocusedWindowChanged")
+    settle(r)
+    assert guard.seen[-1] is TIMED_OUT
+    assert await published(r) == []
     counters = r.service.counters()
     assert counters["ax_timeout"] == 1
-    assert counters["secure_field"] == 0
+    assert counters["ax_budget"] == 0
 
 
 class _RecordingFrames:

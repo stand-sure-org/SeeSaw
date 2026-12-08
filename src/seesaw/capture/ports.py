@@ -102,6 +102,28 @@ class AxFrame(Protocol):
         ``AXIsProcessTrusted()`` says."""
         ...
 
+    @property
+    def trouble(self) -> AxTrouble | None:
+        """Why this frame's reads got no answer, or None if they always did (K6)."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class AxTrouble:
+    """Why a frame got ``TIMED_OUT`` (K6, owner observe run 2026-12-08). Metadata only."""
+
+    reason: str
+    """``call_timeout`` (-25204), ``deadline``, ``node_budget`` or ``ax_error``."""
+    unresponsive: bool
+    """True only for a ``call_timeout``, or a ``deadline`` reached with a slow call: the
+    only troubles that earn a quarantine strike."""
+    nodes: int
+    """Nodes the frame's readers made."""
+    slow_calls: int
+    """Calls that took ``ReaderLimits.slow_call_s`` or more."""
+    code: int | None
+    """The first AX error code behind an ``ax_error``."""
+
 
 AxFrames = Callable[[], AxFrame]
 """Starts a frame: what ``CaptureService(frames=...)`` takes (K5's ``axreader.AxFrames``)."""

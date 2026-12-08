@@ -21,6 +21,13 @@ Rules (DESIGN 4 "Real AX reader as built"):
 - **Errors.** Only ``kAXErrorNoValue`` and ``kAXErrorAttributeUnsupported`` mean absent
   (``None``, or a leaf for children). Everything else, ``kAXErrorCannotComplete`` included,
   and any exception from the bridge, is ``TIMED_OUT`` ("no trustworthy answer").
+- **Why no answer (K6, owner observe run 2026-12-08).** Each ``TIMED_OUT`` records its
+  cause on the reader: ``call_timeout`` (-25204, the app did not answer in time),
+  ``deadline``, ``node_budget``, or ``ax_error`` (any other error, or a bridge exception;
+  the first code is kept). Calls that take ``slow_call_s`` or more are counted. A frame
+  sums its readers into one ``AxTrouble``: only a ``call_timeout``, or a ``deadline`` with
+  a slow call, means the app is unresponsive. A fast ``kAXErrorFailure`` on ``AXSubrole``
+  (Finder, Mail, Reminders) is not, and must not quarantine a healthy app.
 - **Secure nodes.** Role and subrole are read when a node is made, before it is handed out.
   If either read does not answer, the call that would have produced the node answers
   ``TIMED_OUT``, so ``role``/``subrole``/``is_secure`` are always known. On a secure node
@@ -33,14 +40,22 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, TypeVar
 
-from seesaw.capture.ports import TIMED_OUT, AxNode, TimedOut
+from seesaw.capture.ports import TIMED_OUT, AxNode, AxTrouble, TimedOut
 from seesaw.log import EVENTS
 
 log = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+
+CALL_TIMEOUT = "call_timeout"
+DEADLINE = "deadline"
+NODE_BUDGET = "node_budget"
+AX_ERROR_CAUSE = "ax_error"
+"""Why a reader answered ``TIMED_OUT`` (K6). ``api_disabled`` is the trust path's."""
 
 # AXError.h
 AX_SUCCESS = 0
@@ -131,6 +146,10 @@ class ReaderLimits:
     a parent chain and a few singles fit); this catches an adapter that forgets its caps."""
     min_timeout_s: float = 0.01
     """Less time than this left: no call (a 0 timeout would mean the 6 s default)."""
+    slow_call_s: float = 0.05
+    """A call that takes this long or more is slow (K6). A ``deadline`` with no slow call
+    means a big tree read quickly, not an unresponsive app. Healthy calls took under 1 ms
+    in the owner's observe run (about 15 ms for an app's first call)."""
     guard_reserve_s: float = 0.15
     """Frame time kept back for the secure-field guard after the extraction (its focus,
     role and subrole reads), so a greedy extraction cannot starve it. The frame's budget is
@@ -139,6 +158,8 @@ class ReaderLimits:
     def __post_init__(self) -> None:
         if not 0 < self.min_timeout_s <= self.timeout_s <= self.deadline_s:
             raise ValueError("need 0 < min_timeout_s <= timeout_s <= deadline_s")
+        if not 0 < self.slow_call_s <= self.timeout_s:
+            raise ValueError("need 0 < slow_call_s <= timeout_s")
         if not 0 <= self.guard_reserve_s <= self.deadline_s:
             raise ValueError("guard_reserve_s must be between 0 and deadline_s")
         if self.max_nodes < 1:
@@ -195,7 +216,14 @@ class BoundedAxReader:
         self.nodes = 0
         """Nodes made so far (the app node is free)."""
         self.exhausted: str | None = None
-        """``"deadline"`` or ``"node_budget"`` once the frame ran out."""
+        """``"deadline"``, ``"node_budget"`` or ``"api_disabled"`` once the frame ran out."""
+        self.causes: set[str] = set()
+        """Why calls answered ``TIMED_OUT`` (K6): ``call_timeout``, ``deadline``,
+        ``node_budget``, ``ax_error``, ``api_disabled``."""
+        self.slow_calls = 0
+        """Calls that took ``slow_call_s`` or more (K6)."""
+        self.error_code: int | None = None
+        """The first AX error code behind an ``ax_error`` (metadata for the K6 log)."""
         self.timed_out = False
         """True once any call answered ``TIMED_OUT`` (K6 counts such readers per frame)."""
         self.api_disabled = False
@@ -233,14 +261,14 @@ class BoundedAxReader:
         if not self._arm(node.ref):
             return self._timed_out()
         try:
-            err = self._api.write(node.ref, name, value)
+            err = self._timed(self._api.write, node.ref, name, value)
         except Exception as exc:
             self._error("write", name, None, exc)
             return False
         if err == AX_SUCCESS:
             return True
         if err == AX_CANNOT_COMPLETE:
-            return self._timed_out()
+            return self._timed_out(CALL_TIMEOUT)
         if err == AX_API_DISABLED:
             return self._disabled()
         self._error("write", name, err, None)
@@ -270,10 +298,10 @@ class BoundedAxReader:
         if not self._arm(node.ref):
             return self._timed_out()
         try:
-            err, refs = self._api.copy_range(node.ref, "AXChildren", 0, limit)
+            err, refs = self._timed(self._api.copy_range, node.ref, "AXChildren", 0, limit)
         except Exception as exc:
             self._error("copy_range", "AXChildren", None, exc)
-            return self._timed_out()
+            return self._timed_out(AX_ERROR_CAUSE)
         if err in ABSENT:
             return ()
         if err == AX_API_DISABLED:
@@ -281,13 +309,16 @@ class BoundedAxReader:
         if err == AX_ILLEGAL_ARGUMENT:
             # HIServices' answer to a ranged read on a leaf (K5 live probe, TextEdit). It is
             # only a leaf if the count says so: "absent" is proof to the adapters.
-            return () if self._count(node.ref, "AXChildren") == 0 else self._timed_out()
+            n = self._count(node.ref, "AXChildren")
+            if n is TIMED_OUT:
+                return TIMED_OUT  # its cause is recorded
+            return () if n == 0 else self._failed(AX_ILLEGAL_ARGUMENT)
         if err != AX_SUCCESS:
             self._error("copy_range", "AXChildren", err, None)
-            return self._timed_out()
+            return self._failed(err)
         refs = [r for r in refs[:limit] if isinstance(r, ElementRef)]
         if len(refs) > self._limits.max_nodes - self.nodes:
-            self._exhaust("node_budget")
+            self._exhaust(NODE_BUDGET)
             return self._timed_out()
         out: list[AxNode] = []
         for ref in refs:
@@ -300,7 +331,7 @@ class BoundedAxReader:
     def _make(self, ref: ElementRef) -> _Node | TimedOut:
         """Wrap an element, reading its role and subrole first (the secure-node rule)."""
         if self.nodes >= self._limits.max_nodes:
-            self._exhaust("node_budget")
+            self._exhaust(NODE_BUDGET)
             return self._timed_out()
         self.nodes += 1
         role = self._copy(ref, "AXRole")
@@ -320,10 +351,10 @@ class BoundedAxReader:
         if not self._arm(ref):
             return self._timed_out()
         try:
-            err, value = self._api.copy(ref, name)
+            err, value = self._timed(self._api.copy, ref, name)
         except Exception as exc:
             self._error("copy", name, None, exc)
-            return self._timed_out()
+            return self._timed_out(AX_ERROR_CAUSE)
         if err == AX_SUCCESS:
             return value
         if err in ABSENT:
@@ -332,40 +363,65 @@ class BoundedAxReader:
             return self._disabled()
         if err != AX_CANNOT_COMPLETE:
             self._error("copy", name, err, None)
-        return self._timed_out()
+        return self._failed(err)
 
     def _count(self, ref: ElementRef, name: str) -> int | TimedOut:
         if not self._arm(ref):
             return self._timed_out()
         try:
-            err, n = self._api.count(ref, name)
+            err, n = self._timed(self._api.count, ref, name)
         except Exception as exc:
             self._error("count", name, None, exc)
-            return self._timed_out()
+            return self._timed_out(AX_ERROR_CAUSE)
         if err in ABSENT:
             return 0
         if err == AX_API_DISABLED:
             return self._disabled()
-        if err != AX_SUCCESS or not isinstance(n, int) or isinstance(n, bool):
+        if err != AX_SUCCESS:
             self._error("count", name, err, None)
-            return self._timed_out()
+            return self._failed(err)
+        if not isinstance(n, int) or isinstance(n, bool):
+            self._error("count", name, err, None)
+            return self._timed_out(AX_ERROR_CAUSE)
         return n
 
     def _arm(self, ref: ElementRef) -> bool:
         """Set the element's messaging timeout for the next call; False if no call may be
         made (deadline or node budget spent)."""
-        if self.exhausted is not None or ref.raw is None:
+        if self.exhausted is not None:
+            return False  # the cause was recorded when it ran out
+        if ref.raw is None:
+            self.causes.add(AX_ERROR_CAUSE)
             return False  # a None ref must never reach PyObjC: CFGetTypeID(NULL) crashes
         left = self._deadline - self._clock()
         if left < self._limits.min_timeout_s:
-            self._exhaust("deadline")
+            self._exhaust(DEADLINE)
             return False
         try:
             self._api.set_timeout(ref, min(self._limits.timeout_s, left))
         except Exception as exc:
             self._error("set_timeout", "-", None, exc)
+            self.causes.add(AX_ERROR_CAUSE)
             return False
         return True
+
+    def _timed(self, call: Callable[..., _T], *args: object) -> _T:
+        """Make one AX call, counting it as slow if it took ``slow_call_s`` or more."""
+        start = self._clock()
+        try:
+            return call(*args)
+        finally:
+            if self._clock() - start >= self._limits.slow_call_s:
+                self.slow_calls += 1
+
+    def _failed(self, err: int) -> TimedOut:
+        """An AX error that is not "absent": -25204 is the app not answering in time;
+        anything else is an error the app answered with (K6: not a hung app)."""
+        if err == AX_CANNOT_COMPLETE:
+            return self._timed_out(CALL_TIMEOUT)
+        if self.error_code is None:
+            self.error_code = err
+        return self._timed_out(AX_ERROR_CAUSE)
 
     def _disabled(self) -> TimedOut:
         """The grant is gone: no further IPC from this reader; adapters see TIMED_OUT."""
@@ -373,11 +429,14 @@ class BoundedAxReader:
         self._exhaust("api_disabled")
         return self._timed_out()
 
-    def _timed_out(self) -> TimedOut:
+    def _timed_out(self, cause: str | None = None) -> TimedOut:
         self.timed_out = True
+        if cause is not None:
+            self.causes.add(cause)
         return TIMED_OUT
 
     def _exhaust(self, reason: str) -> None:
+        self.causes.add(reason)
         if self.exhausted is None:
             self.exhausted = reason
             EXHAUSTED(
@@ -430,6 +489,39 @@ class AxFrame:
     def api_disabled(self) -> bool:
         """Any reader of this frame got ``kAXErrorAPIDisabled`` (the grant is gone)."""
         return any(r.api_disabled for r in self._readers)
+
+    @property
+    def trouble(self) -> AxTrouble | None:
+        """Why this frame's readers got no answer, or None if they always did (K6)."""
+        return trouble_of(self._readers)
+
+
+def trouble_of(readers: Iterable[BoundedAxReader]) -> AxTrouble | None:
+    """Sum readers into one ``AxTrouble`` (K6). Only unresponsiveness strikes: a
+    ``call_timeout`` anywhere, or a ``deadline`` reached with at least one slow call. A
+    ``deadline`` with only fast calls, or the ``node_budget``, is a big tree read quickly;
+    ``ax_error`` is an app that answered with an error. Both still drop the frame."""
+    readers = list(readers)
+    if not any(r.timed_out for r in readers):
+        return None
+    causes: set[str] = set().union(*(r.causes for r in readers))
+    slow = sum(r.slow_calls for r in readers)
+    if CALL_TIMEOUT in causes:
+        reason, unresponsive = CALL_TIMEOUT, True
+    elif DEADLINE in causes:
+        reason, unresponsive = DEADLINE, slow > 0
+    elif NODE_BUDGET in causes:
+        reason, unresponsive = NODE_BUDGET, False
+    else:
+        reason, unresponsive = AX_ERROR_CAUSE, False
+    code = next((r.error_code for r in readers if r.error_code is not None), None)
+    return AxTrouble(
+        reason=reason,
+        unresponsive=unresponsive,
+        nodes=sum(r.nodes for r in readers),
+        slow_calls=slow,
+        code=code,
+    )
 
 
 class AxFrames:

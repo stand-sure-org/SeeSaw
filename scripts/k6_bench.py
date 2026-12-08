@@ -16,8 +16,10 @@ publisher that keeps no content.
 
     uv run python scripts/k6_bench.py observe [--seconds 120]
         Owner run: the full live capture over every regular app while you work normally.
-        Reports AX callback body times, settled-to-published p50/p95 and the counters.
-        Prints no captured content. Needs Accessibility.
+        Reports AX callback body times, settled-to-published p50/p95, the counters, and per
+        bundle id why frames got no answer (``call_timeout``/``deadline``: slow or hung;
+        ``node_budget``: big; ``ax_error``: an AX error code). Prints no captured content.
+        Needs Accessibility.
 
     uv run python scripts/k6_bench.py revoke [--seconds 300]
         Owner run: as ``observe``, and prints each Accessibility trust change as it is seen.
@@ -27,12 +29,14 @@ publisher that keeps no content.
 from __future__ import annotations
 
 import argparse
+import logging
 import random
 import string
 import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -53,6 +57,36 @@ def summary(label: str, xs_s: list[float]) -> str:
         f"{label}: n={len(ms)} p50={pct(ms, 0.5):.3f} p95={pct(ms, 0.95):.3f} "
         f"p99={pct(ms, 0.99):.3f} max={max(ms, default=float('nan')):.3f} ms"
     )
+
+
+class NoAnswerTally(logging.Handler):
+    """Counts ``capture_no_answer`` log lines per bundle id, counter and reason. The line is
+    metadata only (pid, bundle id, reason, nodes, slow calls, AX error code)."""
+
+    def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.rows: Counter[tuple[str, str, str, object]] = Counter()
+        self.nodes: dict[tuple[str, str, str, object], int] = {}
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if getattr(record, "event", "") != "capture_no_answer":
+            return
+        f = record.fields  # type: ignore[attr-defined]
+        key = (f["bundle_id"], f["counter"], f["reason"], f["code"])
+        self.rows[key] += 1
+        self.nodes[key] = max(self.nodes.get(key, 0), f["nodes_visited"])
+
+    def report(self) -> None:
+        if not self.rows:
+            print("no-answer drops: none")
+            return
+        print("no-answer drops by bundle id (counter, reason, code, max nodes):")
+        for (bundle, counter, reason, code), n in sorted(
+            self.rows.items(), key=lambda kv: (kv[0][0], -kv[1])
+        ):
+            nodes = self.nodes[(bundle, counter, reason, code)]
+            code_s = "" if code is None else f" code {code}"
+            print(f"  {bundle[:60]:60} {n:4}x {counter:10} {reason:12}{code_s} nodes<={nodes}")
 
 
 class CountingPublisher:
@@ -255,6 +289,11 @@ def bench_observe(seconds: float, *, revoke: bool) -> None:
     secure_input, secure_field = interim_guards()
     publisher = CountingPublisher()
     live = build_live(lambda loop: publisher, secure_input=secure_input, secure_field=secure_field)
+    tally = NoAnswerTally()
+    service_log = logging.getLogger("seesaw.capture.service")
+    service_log.addHandler(tally)
+    if not service_log.isEnabledFor(logging.INFO):
+        service_log.setLevel(logging.INFO)
     body: list[float] = []
 
     def timed(pid: int, name: str) -> None:
@@ -281,6 +320,7 @@ def bench_observe(seconds: float, *, revoke: bool) -> None:
     print(summary("settled -> published (NFR-P1 <= 700 ms p95)", lat))
     print(f"published (counted, not sent): {publisher.count}")
     print({k: v for k, v in live.service.counters().items() if v})
+    tally.report()
 
 
 def run(argv: list[str]) -> None:

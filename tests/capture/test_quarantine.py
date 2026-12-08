@@ -10,7 +10,9 @@ built"):
 - a starved guard after the extraction,
 - one hung attribute in an app that otherwise answers,
 - a revoked grant (the reader cannot tell it from a hung app; the trust check can),
-- a real secure field.
+- a real secure field,
+- (owner observe run 2026-12-08) a healthy app that answers an AX error fast, or whose big
+  tree runs out the node budget or the deadline with fast calls: dropped, never a strike.
 """
 
 from __future__ import annotations
@@ -49,11 +51,18 @@ class Trust:
         return self.on
 
 
-def k6_rig(api: FakeAxApi, *, trust: Trust | None = None, **config: Any) -> Rig:
+def k6_rig(
+    api: FakeAxApi,
+    *,
+    trust: Trust | None = None,
+    limits: ReaderLimits | None = None,
+    resolver: Any = None,
+    **config: Any,
+) -> Rig:
     r = rig(
-        frames=AxFrames(api, limits=ReaderLimits(), clock=api.clock),
+        frames=AxFrames(api, limits=limits or ReaderLimits(), clock=api.clock),
         secure_field=SecureFocus(),
-        resolver=default_registry(),
+        resolver=resolver or default_registry(),
         config=CaptureConfig(**config),
         trusted=trust,
     )
@@ -553,3 +562,170 @@ async def test_a_frame_that_saw_api_disabled_is_never_published() -> None:
     assert await published(r) == []
     assert r.service.counters()["permission_missing"] == 1
     assert r.service.counters()["trust_revoked"] == 1
+
+
+# --- owner observe run 2026-12-08: only an unresponsive app earns a strike ------------------
+#
+# Finder, Mail, Reminders and System Settings were quarantined while healthy. Live sweep: in
+# each, one fast AX error (``kAXErrorFailure`` on one node's ``AXSubrole``, or
+# ``kAXErrorInvalidUIElement`` on ``AXChildren``) failed the generic adapter's web-area scan,
+# which made the extraction health ``timeout``, which struck. Every call took under 20 ms.
+
+
+def _finder_like(code: int = -25200, attr: str = "AXSubrole") -> FakeAxApi:
+    api, window, _ = textedit_like(PID)
+    kids = window.kids
+    assert isinstance(kids, list)
+    kids[-1].errors = {attr: code}  # one node in the window's subtree
+    return api
+
+
+async def test_a_fast_ax_error_drops_as_ax_error_and_never_quarantines() -> None:
+    api = _finder_like()
+    r = k6_rig(api, quarantine_after=1)
+    for _ in range(3):
+        frame(r)
+    counters = r.service.counters()
+    assert counters["ax_error"] == 3
+    assert counters["ax_timeout"] == 0
+    assert counters["unsupported_browser"] == 0
+    assert counters["quarantine"] == 0
+    assert r.service.quarantined() == frozenset()
+    assert await published(r) == []  # still fails closed: no proof it is not a web page
+
+
+async def test_an_element_that_went_away_is_ax_error() -> None:
+    """System Settings: ``kAXErrorInvalidUIElement`` on a child list mid-scan."""
+    api = _finder_like(-25202, "AXChildren")
+    r = k6_rig(api, quarantine_after=1)
+    frame(r)
+    frame(r)
+    assert r.service.counters()["ax_error"] == 2
+    assert r.service.quarantined() == frozenset()
+
+
+async def test_the_web_area_scan_hitting_the_reader_node_budget_is_ax_budget() -> None:
+    api, _, _ = textedit_like(PID, filler=20)
+    r = k6_rig(api, limits=ReaderLimits(max_nodes=8), quarantine_after=1)
+    for _ in range(3):
+        frame(r)
+    counters = r.service.counters()
+    assert counters["ax_budget"] == 3
+    assert counters["ax_timeout"] == 0
+    assert r.service.quarantined() == frozenset()
+    assert await published(r) == []
+
+
+async def test_the_web_area_scan_hitting_the_adapter_cap_is_unsupported_browser() -> None:
+    """The adapter's own walk cap is not a reader timeout: still ``unsupported_browser``
+    (DESIGN v1.30), no strike."""
+    from seesaw.capture.adapters.base import WalkLimits
+    from seesaw.capture.adapters.generic import GenericAdapter
+
+    api, _, _ = textedit_like(PID, filler=20)
+    adapter = GenericAdapter(WalkLimits(max_nodes=4))
+    r = k6_rig(api, resolver=lambda bundle_id: adapter, quarantine_after=1)
+    for _ in range(3):
+        frame(r)
+    counters = r.service.counters()
+    assert counters["unsupported_browser"] == 3
+    assert counters["ax_budget"] == 0
+    assert counters["ax_timeout"] == 0
+    assert r.service.quarantined() == frozenset()
+    assert await published(r) == []
+
+
+async def test_a_big_tree_read_quickly_runs_out_the_deadline_as_ax_budget() -> None:
+    """4 ms a call, 150 nodes: the 400 ms deadline runs out, but no call was slow."""
+    api, _, _ = textedit_like(PID, filler=150)
+    api.cost_s = 0.004
+    r = k6_rig(api, quarantine_after=1)
+    for _ in range(3):
+        frame(r)
+    counters = r.service.counters()
+    assert counters["ax_budget"] == 3
+    assert counters["ax_timeout"] == 0
+    assert r.service.quarantined() == frozenset()
+
+
+async def test_an_ax_error_frame_resets_the_strikes() -> None:
+    api, _, _ = textedit_like(PID)
+    r = k6_rig(api)  # two strikes quarantine
+    hang(api)
+    frame(r)
+    api.apps[PID].hung = False
+    kids = api.apps[PID].attrs["AXFocusedWindow"].kids  # type: ignore[union-attr]
+    kids[-1].errors = {"AXSubrole": -25200}
+    frame(r)
+    hang(api)
+    frame(r)
+    counters = r.service.counters()
+    assert (counters["ax_timeout"], counters["ax_error"]) == (2, 1)
+    assert r.service.quarantined() == frozenset()
+
+
+def _no_answer_records(caplog: Any) -> list[Any]:
+    return [rec for rec in caplog.records if getattr(rec, "event", "") == "capture_no_answer"]
+
+
+async def test_each_no_answer_drop_logs_its_cause_as_metadata_only(caplog: Any) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    api, window, _ = textedit_like(PID, title="secret-title.txt", text="secret body")
+    kids = window.kids
+    assert isinstance(kids, list)
+    kids[-1].errors = {"AXSubrole": -25200}
+    r = k6_rig(api)
+    frame(r)
+    (rec,) = _no_answer_records(caplog)
+    assert rec.fields == {
+        "pid": PID,
+        "bundle_id": "com.apple.TextEdit",
+        "counter": "ax_error",
+        "reason": "ax_error",
+        "nodes_visited": rec.fields["nodes_visited"],
+        "slow_calls": 0,
+        "code": -25200,
+    }
+    assert rec.fields["nodes_visited"] > 0
+    text = caplog.text
+    assert "secret" not in text
+
+
+async def test_a_hung_app_logs_call_timeout(caplog: Any) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    api, _, _ = textedit_like(PID)
+    r = k6_rig(api)
+    hang(api)
+    frame(r)
+    (rec,) = _no_answer_records(caplog)
+    assert (rec.fields["counter"], rec.fields["reason"]) == ("ax_timeout", "call_timeout")
+    assert rec.fields["slow_calls"] >= 1
+
+
+async def test_the_budget_drop_logs_node_budget(caplog: Any) -> None:
+    import logging
+
+    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    api, _, _ = textedit_like(PID, filler=20)
+    r = k6_rig(api, limits=ReaderLimits(max_nodes=8))
+    frame(r)
+    (rec,) = _no_answer_records(caplog)
+    assert (rec.fields["counter"], rec.fields["reason"]) == ("ax_budget", "node_budget")
+    assert 0 < rec.fields["nodes_visited"] <= 8  # a child list that would not fit is refused
+
+
+async def test_an_api_disabled_frame_logs_no_no_answer_line(caplog: Any) -> None:
+    """-25211 is the trust path's (``permission_missing``), not a cause of no answer."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    api, _, _ = textedit_like(PID)
+    r = k6_rig(api)
+    api.apps[PID].errors = {"*": -25211}
+    frame(r)
+    assert r.service.counters()["permission_missing"] == 1
+    assert _no_answer_records(caplog) == []

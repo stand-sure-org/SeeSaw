@@ -28,6 +28,7 @@ from seesaw.capture.ports import (
     AxFrame,
     AxFrames,
     AxReader,
+    AxTrouble,
     Clock,
     IdFactory,
     ObserverHost,
@@ -94,6 +95,16 @@ TRUST_CHANGED = EVENTS.define(
     "Accessibility trust {state}: observing {observing} apps",
 )
 
+NO_ANSWER = EVENTS.define(
+    4017,
+    "capture_no_answer",
+    logging.INFO,
+    "frame for pid {pid} ({bundle_id}) got no answer: {counter} ({reason}, "
+    "{nodes_visited} nodes, {slow_calls} slow calls, code {code})",
+)
+"""K6: why a frame dropped as ``ax_timeout``, ``ax_budget`` or ``ax_error``. Metadata only:
+never an attribute value, title or text."""
+
 FOCUS_SIGNALS = frozenset(
     {
         "activate",
@@ -159,6 +170,13 @@ class _Drop(Exception):
 
 
 AX_TIMEOUT = "ax_timeout"
+"""The app did not answer (-25204, or the deadline ran out with slow calls): a strike."""
+AX_BUDGET = "ax_budget"
+"""A big tree read quickly ran out the node budget or the deadline: dropped, no strike."""
+AX_ERROR = "ax_error"
+"""The app answered with an AX error (``kAXErrorFailure`` on ``AXSubrole``, an element
+that went away): dropped, no strike."""
+_UNKNOWN = AxTrouble(reason="ax_error", unresponsive=False, nodes=0, slow_calls=0, code=None)
 
 
 class CaptureService:
@@ -506,7 +524,7 @@ class CaptureService:
         if extraction is None:
             raise _Drop("no_extraction")
         if extraction.health == "timeout" and not extraction.private:
-            raise _Drop(AX_TIMEOUT)  # FR-003: nothing trustworthy came back, drop and count
+            raise _Drop(self._no_answer(app, frame))  # FR-003: nothing trustworthy, drop
         self._guard(app, "secure_field", frame, closing=True)
         if extraction.private:
             raise _Drop("private_window")
@@ -560,8 +578,36 @@ class CaptureService:
             up = True
         if up:
             if frame is not None and reason == "secure_field" and frame.timeouts > before:
-                raise _Drop(AX_TIMEOUT)
+                raise _Drop(self._no_answer(app, frame))
             raise _Drop(reason)
+
+    def _no_answer(self, app: AppInfo, frame: AxFrame | None) -> str:
+        """The counter for a frame that got no trustworthy answer (K6, owner observe run
+        2026-12-08). Only an unresponsive app is ``ax_timeout`` (a strike): a call that
+        timed out, or the deadline reached with a slow call. A big tree read quickly is
+        ``ax_budget``; an app that answered with an AX error is ``ax_error``. All three drop
+        the frame. Without frames (one plain reader) the cause is unknown: ``ax_timeout``.
+        A -25211 frame is left to ``_capture``, which makes it ``permission_missing``."""
+        if frame is None or frame.api_disabled:
+            return AX_TIMEOUT
+        trouble = frame.trouble or _UNKNOWN
+        if trouble.unresponsive:
+            counter = AX_TIMEOUT
+        elif trouble.reason == AX_ERROR:
+            counter = AX_ERROR
+        else:
+            counter = AX_BUDGET
+        NO_ANSWER(
+            log,
+            pid=app.pid,
+            bundle_id=app.bundle_id[:128],
+            counter=counter,
+            reason=trouble.reason,
+            nodes_visited=trouble.nodes,
+            slow_calls=trouble.slow_calls,
+            code=trouble.code,
+        )
+        return counter
 
     def _ax(self, frame: AxFrame | None, *, closing: bool = False) -> AxReader:
         return self._reader if frame is None else frame.reader(closing=closing)
@@ -578,7 +624,8 @@ class CaptureService:
 
     def _strike(self, app: AppInfo, reason: str) -> None:
         """Count consecutive ``ax_timeout`` frames; ``quarantine_after`` of them quarantine
-        the pid. Any other outcome means the app answered, and resets the count."""
+        the pid. Any other outcome means the app answered, and resets the count:
+        ``ax_budget`` and ``ax_error`` included (K6: big or erroring, not hung)."""
         if reason != AX_TIMEOUT:
             if reason != "permission_missing":
                 self._strikes.pop(app.pid, None)

@@ -49,6 +49,10 @@ AX_ILLEGAL_ARGUMENT = -25201
 AX_INVALID_ELEMENT = -25202
 AX_CANNOT_COMPLETE = -25204
 AX_ATTRIBUTE_UNSUPPORTED = -25205
+AX_NOTIFICATION_UNSUPPORTED = -25207
+AX_NOT_IMPLEMENTED = -25208
+AX_NOTIFICATION_ALREADY_REGISTERED = -25209
+AX_NOTIFICATION_NOT_REGISTERED = -25210
 AX_API_DISABLED = -25211
 AX_NO_VALUE = -25212
 AX_PARAMETERIZED_UNSUPPORTED = -25213
@@ -192,6 +196,8 @@ class BoundedAxReader:
         """Nodes made so far (the app node is free)."""
         self.exhausted: str | None = None
         """``"deadline"`` or ``"node_budget"`` once the frame ran out."""
+        self.timed_out = False
+        """True once any call answered ``TIMED_OUT`` (K6 counts such readers per frame)."""
 
     # --- AxReader ------------------------------------------------------------------------
 
@@ -220,7 +226,7 @@ class BoundedAxReader:
         if not isinstance(node, _Node) or node._reader is not self or node.secure:
             return False
         if not self._arm(node.ref):
-            return TIMED_OUT
+            return self._timed_out()
         try:
             err = self._api.write(node.ref, name, value)
         except Exception as exc:
@@ -229,7 +235,7 @@ class BoundedAxReader:
         if err == AX_SUCCESS:
             return True
         if err == AX_CANNOT_COMPLETE:
-            return TIMED_OUT
+            return self._timed_out()
         self._error("write", name, err, None)
         return False
 
@@ -255,30 +261,30 @@ class BoundedAxReader:
         if limit <= 0 or node.secure:
             return ()
         if not self._arm(node.ref):
-            return TIMED_OUT
+            return self._timed_out()
         try:
             err, refs = self._api.copy_range(node.ref, "AXChildren", 0, limit)
         except Exception as exc:
             self._error("copy_range", "AXChildren", None, exc)
-            return TIMED_OUT
+            return self._timed_out()
         if err in ABSENT:
             return ()
         if err == AX_ILLEGAL_ARGUMENT:
             # HIServices' answer to a ranged read on a leaf (K5 live probe, TextEdit). It is
             # only a leaf if the count says so: "absent" is proof to the adapters.
-            return () if self._count(node.ref, "AXChildren") == 0 else TIMED_OUT
+            return () if self._count(node.ref, "AXChildren") == 0 else self._timed_out()
         if err != AX_SUCCESS:
             self._error("copy_range", "AXChildren", err, None)
-            return TIMED_OUT
+            return self._timed_out()
         refs = [r for r in refs[:limit] if isinstance(r, ElementRef)]
         if len(refs) > self._limits.max_nodes - self.nodes:
             self._exhaust("node_budget")
-            return TIMED_OUT
+            return self._timed_out()
         out: list[AxNode] = []
         for ref in refs:
             child = self._make(ref)
             if child is TIMED_OUT:
-                return TIMED_OUT
+                return self._timed_out()
             out.append(child)
         return tuple(out)
 
@@ -286,14 +292,14 @@ class BoundedAxReader:
         """Wrap an element, reading its role and subrole first (the secure-node rule)."""
         if self.nodes >= self._limits.max_nodes:
             self._exhaust("node_budget")
-            return TIMED_OUT
+            return self._timed_out()
         self.nodes += 1
         role = self._copy(ref, "AXRole")
         if role is TIMED_OUT:
-            return TIMED_OUT
+            return self._timed_out()
         subrole = self._copy(ref, "AXSubrole")
         if subrole is TIMED_OUT:
-            return TIMED_OUT
+            return self._timed_out()
         return _Node(
             self,
             ref,
@@ -303,33 +309,33 @@ class BoundedAxReader:
 
     def _copy(self, ref: ElementRef, name: str) -> object | TimedOut | None:
         if not self._arm(ref):
-            return TIMED_OUT
+            return self._timed_out()
         try:
             err, value = self._api.copy(ref, name)
         except Exception as exc:
             self._error("copy", name, None, exc)
-            return TIMED_OUT
+            return self._timed_out()
         if err == AX_SUCCESS:
             return value
         if err in ABSENT:
             return None
         if err != AX_CANNOT_COMPLETE:
             self._error("copy", name, err, None)
-        return TIMED_OUT
+        return self._timed_out()
 
     def _count(self, ref: ElementRef, name: str) -> int | TimedOut:
         if not self._arm(ref):
-            return TIMED_OUT
+            return self._timed_out()
         try:
             err, n = self._api.count(ref, name)
         except Exception as exc:
             self._error("count", name, None, exc)
-            return TIMED_OUT
+            return self._timed_out()
         if err in ABSENT:
             return 0
         if err != AX_SUCCESS or not isinstance(n, int) or isinstance(n, bool):
             self._error("count", name, err, None)
-            return TIMED_OUT
+            return self._timed_out()
         return n
 
     def _arm(self, ref: ElementRef) -> bool:
@@ -347,6 +353,10 @@ class BoundedAxReader:
             self._error("set_timeout", "-", None, exc)
             return False
         return True
+
+    def _timed_out(self) -> TimedOut:
+        self.timed_out = True
+        return TIMED_OUT
 
     def _exhaust(self, reason: str) -> None:
         if self.exhausted is None:
@@ -379,15 +389,23 @@ class AxFrame:
         start = frames.clock()
         self.deadline_at = start + frames.limits.deadline_s
         self.closing_at = self.deadline_at + frames.limits.guard_reserve_s
+        self._readers: list[BoundedAxReader] = []
 
     def reader(self, *, closing: bool = False) -> BoundedAxReader:
         f = self._frames
-        return BoundedAxReader(
+        reader = BoundedAxReader(
             f.api,
             limits=f.limits,
             clock=f.clock,
             deadline_at=self.closing_at if closing else self.deadline_at,
         )
+        self._readers.append(reader)
+        return reader
+
+    @property
+    def timeouts(self) -> int:
+        """Readers of this frame that answered ``TIMED_OUT`` at least once (K6)."""
+        return sum(1 for r in self._readers if r.timed_out)
 
 
 class AxFrames:

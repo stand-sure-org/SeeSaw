@@ -1,0 +1,154 @@
+"""``seesaw peek`` (dev only, owner-approved 2026-12-08): one capture, printed, never sent.
+
+After a short delay (default 3 s, to switch to the app you want), the frontmost app is
+captured ONCE through the full pipeline: denylist, adapter resolve, secure-input and
+secure-field guards, the real AX reader (one frame budget), scrubber and URL sanitiser. The
+raw event that would have been published is printed to stdout as JSON; a dropped frame
+prints its drop reason instead.
+
+**It cannot publish, by construction.** Nothing here builds a ``RawPublisher``, a NATS client
+or the asyncio thread, and ``CaptureService.flush`` is never called: the event leaves the
+service as a value (``take_outbox``). No observer is attached (``_NoObservers``) and no run
+loop is entered beyond spinning it during the delay. No file is written. The test
+``tests/capture/test_peek.py`` runs the command in a fresh interpreter under an audit hook
+and checks that no socket is opened, no file is opened for writing, and ``nats`` is never
+imported.
+
+Guards are **interim** until K7: the secure field is the K7 shape (a focus that does not
+answer, or an ``AXSecureTextField``, counts as secure), and secure input is
+``IsSecureEventInputEnabled()`` read via ctypes (a failure counts as on). K7 replaces both.
+
+Exit codes: 0 an event was captured; 4 the frame was dropped (reason printed); 3 this process
+is not trusted for Accessibility (nothing is read); 1 no frontmost regular app.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TextIO
+
+from seesaw.capture.adapters.registry import default_registry
+from seesaw.capture.ids import new_ulid
+from seesaw.capture.ports import TIMED_OUT, AppInfo, AxFrames, AxReader, SecureInput
+from seesaw.capture.runtime import SystemClock
+from seesaw.capture.service import CaptureConfig, CaptureService
+from seesaw.privacy.denylist import Denylist
+from seesaw.privacy.scrubber import GitleaksScrubber
+
+UNTRUSTED = (
+    "seesaw peek: this process is not trusted for Accessibility. Grant it to the terminal "
+    "app you run seesaw from (System Settings > Privacy & Security > Accessibility; on "
+    "macOS 27 'Device Control and Data Access'), then run it again."
+)
+_NOT_REASONS = frozenset({"queue_overflow", "outbox_overflow", "queued", "debounced"})
+
+
+@dataclass(frozen=True, slots=True)
+class PeekDeps:
+    frames: AxFrames
+    frontmost: Callable[[], AppInfo | None]
+    trusted: Callable[[], bool]
+    secure_input: SecureInput
+    wait: Callable[[float], None]
+    """Wait out the delay; the live one spins the run loop so NSWorkspace stays current."""
+
+
+def focus_is_secure(reader: AxReader, pid: int) -> bool:
+    """Interim secure-field guard (K7 shape): no answer, or a secure field, is secure."""
+    el = reader.focused_element(pid)
+    return el is TIMED_OUT or (el is not None and el.is_secure)
+
+
+class _NoObservers:
+    """Peek observes nothing: no AXObserver, no notification IPC."""
+
+    def attach(self, pid: int) -> None:
+        return None
+
+    def detach(self, pid: int, *, gone: bool = False) -> None:
+        return None
+
+
+def peek(deps: PeekDeps, *, delay_s: float, out: TextIO, err: TextIO) -> int:
+    if not deps.trusted():
+        print(UNTRUSTED, file=err)
+        return 3
+    deps.wait(max(0.0, delay_s))
+    app = deps.frontmost()
+    if app is None:
+        print("seesaw peek: no frontmost regular app", file=err)
+        return 1
+    service = CaptureService(
+        reader=deps.frames().reader(),
+        adapters=default_registry(),
+        observers=_NoObservers(),
+        scrubber=GitleaksScrubber(),
+        clock=SystemClock(),
+        secure_input=deps.secure_input,
+        secure_field=focus_is_secure,
+        new_id=new_ulid,
+        denylist=Denylist.default(),
+        config=CaptureConfig(trailing_ms=1, max_wait_ms=1),
+        frames=deps.frames,
+        trusted=deps.trusted,
+    )
+    service.on_launch(app)
+    service.signal(app.pid, "activate")
+    time.sleep(0.005)  # past the 1 ms debounce
+    service.step()
+    events = service.take_outbox()
+    if not events:
+        reasons = sorted(k for k, v in service.counters().items() if v and k not in _NOT_REASONS)
+        doc = {"app": app.bundle_id, "pid": app.pid, "dropped": reasons or ["nothing_due"]}
+        print(json.dumps(doc), file=out)
+        return 4
+    for built in events:
+        print(f"# subject {built.subject} (not published: seesaw peek never publishes)", file=out)
+        print(json.dumps(json.loads(built.data), indent=2, ensure_ascii=False), file=out)
+    return 0
+
+
+def secure_input_live() -> bool:
+    """Interim (K7 owns the real one): ``IsSecureEventInputEnabled()`` from Carbon."""
+    import ctypes
+
+    carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+    fn = carbon.IsSecureEventInputEnabled
+    fn.restype = ctypes.c_bool
+    return bool(fn())
+
+
+def _live_deps() -> PeekDeps | None:
+    if sys.platform != "darwin":
+        return None
+    from seesaw.capture.pyobjc_ax import ax_frames, is_trusted
+    from seesaw.capture.pyobjc_runloop import CFRunLoopRun, frontmost_app
+
+    runloop = CFRunLoopRun()
+    frontmost_app()  # touch NSWorkspace now, so spinning keeps it current over the delay
+
+    def wait(seconds: float) -> None:
+        end = time.monotonic() + seconds
+        while (left := end - time.monotonic()) > 0:
+            runloop.spin(min(left, 0.1))
+
+    return PeekDeps(
+        frames=ax_frames(),
+        frontmost=frontmost_app,
+        trusted=is_trusted,
+        secure_input=secure_input_live,
+        wait=wait,
+    )
+
+
+def run(delay_s: float) -> int:
+    """The CLI entry: live deps (macOS, PyObjC), stdout and stderr."""
+    deps = _live_deps()
+    if deps is None:
+        print("seesaw peek: macOS only", file=sys.stderr)
+        return 2
+    return peek(deps, delay_s=delay_s, out=sys.stdout, err=sys.stderr)

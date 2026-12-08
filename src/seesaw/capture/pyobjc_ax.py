@@ -13,6 +13,7 @@ crashes the process (seen in K5's live probe).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from seesaw.capture.axreader import (
@@ -22,6 +23,17 @@ from seesaw.capture.axreader import (
     ElementRef,
     ReaderLimits,
 )
+
+
+@dataclass(eq=False, slots=True)
+class ObserverHandle:
+    """An ``AXObserverRef`` with what keeps it alive: its run-loop source and the PyObjC
+    callback (dropping the callback while the observer can still fire would crash)."""
+
+    observer: Any
+    source: Any
+    callback: Any
+    pid: int
 
 
 class PyObjCAxApi:
@@ -75,6 +87,17 @@ class PyObjCAxApi:
         if ref.raw is None:
             return AX_ILLEGAL_ARGUMENT
         return int(self._ax.AXUIElementSetAttributeValue(ref.raw, name, value))
+
+    def add_notification(self, observer: object, ref: ElementRef, name: str) -> int:
+        """``AXObserverAddNotification``: honours ``ref``'s messaging timeout (K6 probe)."""
+        if ref.raw is None or not isinstance(observer, ObserverHandle):
+            return AX_ILLEGAL_ARGUMENT
+        return int(self._ax.AXObserverAddNotification(observer.observer, ref.raw, name, None))
+
+    def remove_notification(self, observer: object, ref: ElementRef, name: str) -> int:
+        if ref.raw is None or not isinstance(observer, ObserverHandle):
+            return AX_ILLEGAL_ARGUMENT
+        return int(self._ax.AXObserverRemoveNotification(observer.observer, ref.raw, name))
 
     def convert(self, value: object) -> object:
         """A PyObjC value as plain Python (see the module docstring)."""

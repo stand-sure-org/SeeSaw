@@ -23,6 +23,9 @@ from seesaw.capture.axreader import (
     AX_CANNOT_COMPLETE,
     AX_ILLEGAL_ARGUMENT,
     AX_NO_VALUE,
+    AX_NOTIFICATION_ALREADY_REGISTERED,
+    AX_NOTIFICATION_NOT_REGISTERED,
+    AX_NOTIFICATION_UNSUPPORTED,
     AX_SUCCESS,
     ElementRef,
 )
@@ -53,6 +56,8 @@ class FakeEl:
     """Attribute name -> error for the count call only."""
     raises: frozenset[str] = frozenset()
     """Attribute names whose call raises (a PyObjC bridge failure)."""
+    unsupported_notifications: frozenset[str] = frozenset()
+    """Notifications this element answers -25207 for (K6)."""
     name: str = ""
 
     def __repr__(self) -> str:
@@ -74,6 +79,8 @@ class FakeAxApi:
     _timeout: dict[int, float] = field(default_factory=dict)
     writes: list[tuple[FakeEl, str, object]] = field(default_factory=list)
     write_result: int = AX_SUCCESS
+    registered: dict[tuple[int, int], set[str]] = field(default_factory=dict)
+    """(id(observer), id(element)) -> subscribed notifications (K6)."""
 
     # --- the AxApi port --------------------------------------------------------------------
 
@@ -133,6 +140,32 @@ class FakeAxApi:
             return err
         self.writes.append((el, name, value))
         return self.write_result
+
+    def add_notification(self, observer: object, ref: ElementRef, name: str) -> int:
+        """``AXObserverAddNotification``: honours the element's messaging timeout, as the K6
+        live probe found (a stopped app answers -25204 after the timeout)."""
+        el = _el(ref)
+        err = self._ipc("add_notification", el, name)
+        if err != AX_SUCCESS:
+            return err
+        if name in el.unsupported_notifications:
+            return AX_NOTIFICATION_UNSUPPORTED
+        names = self.registered.setdefault((id(observer), id(el)), set())
+        if name in names:
+            return AX_NOTIFICATION_ALREADY_REGISTERED
+        names.add(name)
+        return AX_SUCCESS
+
+    def remove_notification(self, observer: object, ref: ElementRef, name: str) -> int:
+        el = _el(ref)
+        err = self._ipc("remove_notification", el, name)
+        if err != AX_SUCCESS:
+            return err
+        names = self.registered.get((id(observer), id(el)), set())
+        if name not in names:
+            return AX_NOTIFICATION_NOT_REGISTERED
+        names.discard(name)
+        return AX_SUCCESS
 
     # --- helpers ---------------------------------------------------------------------------
 

@@ -664,20 +664,22 @@ def _frame_rig(api: FakeAxApi, **kw: Any) -> tuple[Rig, SecureFocus, ReaderLimit
 
 async def test_a_slow_app_holds_the_worker_for_one_frame_budget_at_most() -> None:
     """Every call answers in 90 ms (slow, not hung). Prepare, both guards and the extraction
-    together stay within deadline_s + guard_reserve_s, and nothing is published unguarded:
-    the frame is dropped, or published as ``timeout`` after the guard after it said no."""
+    together stay within deadline_s + guard_reserve_s, and nothing is published unguarded.
+    K6 (DESIGN 4 "Workers and quarantine as built"): before, this test allowed "dropped, or
+    published as ``timeout``", and the drop was counted as ``secure_field``. Now the outcome
+    is exactly one: the frame is dropped and counted as ``ax_timeout`` (the app is slow, no
+    secure field was seen), and it is a quarantine strike."""
     api, _, _ = textedit_like(SLOW_PID, filler=40)
     api.cost_s = 0.09
-    r, guard, limits = _frame_rig(api, resolver=default_registry())
+    r, _guard, limits = _frame_rig(api, resolver=default_registry())
     start = api.clock.t
     settle(r)
     assert api.clock.t - start <= limits.deadline_s + limits.guard_reserve_s + 1e-9
-    events = await published(r)
-    if events:
-        assert len(guard.seen) == 2
-        assert all(json.loads(data)["ax"]["health"] == "timeout" for _, data, _ in events)
-    else:
-        assert sum(r.service.counters().values()) >= 1
+    assert await published(r) == []
+    counters = r.service.counters()
+    assert counters["ax_timeout"] == 1
+    assert counters["secure_field"] == 0
+    assert r.service.quarantined() == frozenset()  # one strike; the second quarantines
 
 
 async def test_the_reserve_keeps_the_guard_after_a_greedy_extraction() -> None:
@@ -696,7 +698,7 @@ async def test_the_reserve_keeps_the_guard_after_a_greedy_extraction() -> None:
 
 async def test_a_starved_guard_after_fails_closed() -> None:
     """With a frame budget too small for the guard after, it answers TIMED_OUT and the frame
-    is dropped as secure_field, never published unguarded."""
+    is dropped, never published unguarded."""
     api, _, _ = textedit_like(SLOW_PID)
     api.cost_s = 0.005
     limits = ReaderLimits(guard_reserve_s=0.0)
@@ -709,7 +711,10 @@ async def test_a_starved_guard_after_fails_closed() -> None:
     settle(r)
     assert guard.seen[-1] is TIMED_OUT
     assert await published(r) == []
-    assert r.service.counters()["secure_field"] == 1
+    # K6: dropped as before, but counted as what it is: the guard got no answer in time
+    counters = r.service.counters()
+    assert counters["ax_timeout"] == 1
+    assert counters["secure_field"] == 0
 
 
 class _RecordingFrames:
@@ -724,6 +729,8 @@ class _RecordingFrames:
         reader = FakeReader()
         self.frames[-1].append((closing, reader))
         return reader
+
+    timeouts = 0
 
 
 def test_each_ax_use_gets_a_fresh_reader_from_one_frame() -> None:

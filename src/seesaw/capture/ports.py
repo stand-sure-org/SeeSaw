@@ -87,6 +87,14 @@ class AxFrame(Protocol):
 
     def reader(self, *, closing: bool = False) -> AxReader: ...
 
+    @property
+    def timeouts(self) -> int:
+        """How many of this frame's readers so far got no trustworthy answer (``TIMED_OUT``:
+        the messaging timeout, the deadline, the node budget, any AX error but "absent").
+        K6 compares it before and after a guard: a guard that is up only because its reads
+        timed out drops the frame as ``ax_timeout``, not ``secure_field`` (still dropped)."""
+        ...
+
 
 AxFrames = Callable[[], AxFrame]
 """Starts a frame: what ``CaptureService(frames=...)`` takes (K5's ``axreader.AxFrames``)."""
@@ -130,11 +138,14 @@ AdapterResolver = Callable[[str], AppAdapter]
 
 
 class ObserverHost(Protocol):
-    """Per-pid AX observers (K6). Attach/detach may block on the target app; K6 runs them on
-    the worker with a messaging timeout and quarantines on failure."""
+    """Per-pid AX observers (K6). Called on the worker. ``attach`` only starts the work and
+    returns: the observer is created on the run-loop thread and its notifications are added
+    by later worker items, with a messaging timeout, retry and backoff. A pid whose attach
+    keeps timing out is reported back through ``CaptureService.observer_failed``.
+    ``detach(pid, gone=True)`` (the app terminated) makes no IPC to the app."""
 
     def attach(self, pid: int) -> None: ...
-    def detach(self, pid: int) -> None: ...
+    def detach(self, pid: int, *, gone: bool = False) -> None: ...
 
 
 class RawPublisher(Protocol):
@@ -165,3 +176,7 @@ SecureField = Callable[[AxReader, int], bool]
 
 IdFactory = Callable[[int], str]
 """Wall-clock ms -> a new ULID for the event."""
+
+Trusted = Callable[[], bool]
+"""``AXIsProcessTrusted()`` (K6): False while the Accessibility grant is revoked. Never the
+prompting variant."""

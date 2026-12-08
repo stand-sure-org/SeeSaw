@@ -196,7 +196,9 @@ def test_generic_web_is_available_to_overrides() -> None:
 
 
 def test_parent_timeout_in_an_unknown_app_publishes_nothing_and_is_counted() -> None:
-    """PR #24 review round 2: a timed-out AXParent read published the window title."""
+    """PR #24 review round 2: a timed-out AXParent read published the window title. K6: the
+    frame is still dropped, but its health is ``timeout``, so it counts as ``ax_timeout``
+    (FR-003; DESIGN 4 "Workers and quarantine as built"), not ``unsupported_browser``."""
     win = window("Statement - Private Browsing")
     element = text_area(value="balance 1,000", timeouts=frozenset({"AXParent"}))
     r = rig(reader=FakeAxReader(window=win, element=element), resolver=default_registry())
@@ -208,7 +210,9 @@ def test_parent_timeout_in_an_unknown_app_publishes_nothing_and_is_counted() -> 
     pub = FakePublisher()
     asyncio.run(r.service.flush(pub))
     assert pub.sent == []
-    assert r.service.counters()["unsupported_browser"] == 1
+    counters = r.service.counters()
+    assert counters["ax_timeout"] == 1
+    assert counters["unsupported_browser"] == 0
 
 
 # --- PR #24 owner decisions: editors are routed, so they never meet the guard -----------------

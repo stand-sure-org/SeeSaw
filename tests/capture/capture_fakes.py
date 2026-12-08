@@ -105,12 +105,16 @@ class FakeObservers:
     def __init__(self) -> None:
         self.attached: list[int] = []
         self.detached: list[int] = []
+        self.gone: list[int] = []
+        """Pids detached with ``gone=True`` (no IPC to the app: terminated, trust revoked)."""
 
     def attach(self, pid: int) -> None:
         self.attached.append(pid)
 
-    def detach(self, pid: int) -> None:
+    def detach(self, pid: int, *, gone: bool = False) -> None:
         self.detached.append(pid)
+        if gone:
+            self.gone.append(pid)
 
 
 class FakePublisher:
@@ -202,6 +206,7 @@ def rig(
     resolver: AdapterResolver | None = None,
     frames: Callable[[], Any] | None = None,
     secure_field: Callable[[AxReader, int], bool] | None = None,
+    trusted: Callable[[], bool] | None = None,
 ) -> Rig:
     """``reader`` and ``resolver`` swap in K2's fake AX trees and the real registry."""
     clock = FakeClock()
@@ -222,5 +227,6 @@ def rig(
         denylist=denylist or Denylist.default(),
         config=config or CaptureConfig(),
         frames=frames,
+        trusted=trusted,
     )
     return Rig(service, clock, reader, adapter, observers, secure_input, secure_field)

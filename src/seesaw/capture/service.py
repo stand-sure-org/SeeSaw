@@ -15,7 +15,8 @@ is not touched either (no ``prepare``, no secure-field check).
 from __future__ import annotations
 
 import logging
-from collections import Counter
+import threading
+from collections import Counter, deque
 from dataclasses import dataclass
 from typing import NoReturn
 
@@ -27,6 +28,7 @@ from seesaw.capture.ports import (
     AxFrame,
     AxFrames,
     AxReader,
+    AxTrouble,
     Clock,
     IdFactory,
     ObserverHost,
@@ -34,6 +36,8 @@ from seesaw.capture.ports import (
     Scrubber,
     SecureField,
     SecureInput,
+    Trusted,
+    TrustProbe,
 )
 from seesaw.capture.queues import BoundedQueue
 from seesaw.contracts.models import EventType
@@ -72,6 +76,34 @@ OBSERVER_FAILED = EVENTS.define(
     logging.WARNING,
     "observer {op} for pid {pid} ({bundle_id}) failed ({error})",
 )
+QUARANTINED = EVENTS.define(
+    4010,
+    "capture_quarantined",
+    logging.WARNING,
+    "pid {pid} ({bundle_id}) quarantined for {seconds} s: {reason}",
+)
+QUARANTINE_LIFTED = EVENTS.define(
+    4011,
+    "capture_quarantine_lifted",
+    logging.INFO,
+    "pid {pid} ({bundle_id}) out of quarantine",
+)
+TRUST_CHANGED = EVENTS.define(
+    4012,
+    "capture_trust_changed",
+    logging.WARNING,
+    "Accessibility trust {state}: observing {observing} apps",
+)
+
+NO_ANSWER = EVENTS.define(
+    4017,
+    "capture_no_answer",
+    logging.INFO,
+    "frame for pid {pid} ({bundle_id}) got no answer: {counter} ({reason}, "
+    "{nodes_visited} nodes, {slow_calls} slow calls, code {code})",
+)
+"""K6: why a frame dropped as ``ax_timeout``, ``ax_budget`` or ``ax_error``. Metadata only:
+never an attribute value, title or text."""
 
 FOCUS_SIGNALS = frozenset(
     {
@@ -104,6 +136,17 @@ class CaptureConfig:
     signal_queue: int = 1024
     outbox: int = 256
     limits: Limits = Limits()  # noqa: RUF009 - frozen dataclass, safe as a default
+    quarantine_s: float = 30.0
+    """How long a pid is left alone (no frames, no reader calls) once quarantined (K6)."""
+    quarantine_after: int = 2
+    """Consecutive ``ax_timeout`` frames that quarantine a pid (K6). A frame that gets a
+    trustworthy answer in between resets the count."""
+    trust_probe_s: float = 1.0
+    """While revoked: how often one bounded real AX read checks for a restore (K6)."""
+    trust_check_s: float = 5.0
+    """While trusted: how often that read checks for a revoke on an idle desktop (K6)."""
+    latency_samples: int = 1024
+    """Focus-settled to published latencies kept for ``latency_ms()`` (NFR-P1)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,10 +156,29 @@ class _Signal:
     at_ms: float
 
 
+@dataclass(frozen=True, slots=True)
+class _Queued:
+    built: Built
+    settled_ms: float
+    """Monotonic time of the burst's last signal: focus settled (NFR-P1)."""
+
+
 class _Drop(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+AX_TIMEOUT = "ax_timeout"
+"""The app did not answer (-25204, or the deadline ran out with slow calls): a strike."""
+UNRESPONSIVE_ATTACH = frozenset({"observer_timeout", "observer_overrun"})
+"""Observer give-up reasons that quarantine (K6, PR #27 review)."""
+AX_BUDGET = "ax_budget"
+"""A big tree read quickly ran out the node budget or the deadline: dropped, no strike."""
+AX_ERROR = "ax_error"
+"""The app answered with an AX error (``kAXErrorFailure`` on ``AXSubrole``, an element
+that went away): dropped, no strike."""
+_UNKNOWN = AxTrouble(reason="ax_error", unresponsive=False, nodes=0, slow_calls=0, code=None)
 
 
 class CaptureService:
@@ -134,12 +196,18 @@ class CaptureService:
         denylist: Denylist,
         config: CaptureConfig = CaptureConfig(),
         frames: AxFrames | None = None,
+        trusted: Trusted | None = None,
+        trust_probe: TrustProbe | None = None,
     ) -> None:
         """``frames`` (K5) starts one AX frame per capture. Each AX use in it (prepare, the
         secure-field guard before and after the extraction, the extraction) gets a fresh
         reader, so a spent extraction cannot fail the guard after it, but all share the
         frame's deadline, and only the guard after may use the reserve kept for it. Without
-        ``frames``, ``reader`` serves every use."""
+        ``frames``, ``reader`` serves every use.
+
+        ``trusted`` (K6) reads the Accessibility grant. While it is False no frame is
+        captured (``permission_missing``), observers are detached, and nothing is
+        quarantined; ``poll_trust`` (each ``step``) re-attaches when it comes back."""
         self._reader = reader
         self._frames = frames
         self._adapters = adapters
@@ -151,13 +219,24 @@ class CaptureService:
         self._new_id = new_id
         self._denylist = denylist
         self._config = config
+        self._trusted_fn = trusted
+        self._probe = trust_probe
+        self._next_probe_ms = 0.0
+        self._probe_turn = 0
+        self._revoked_by = ""
         self._signals: BoundedQueue[_Signal] = BoundedQueue(config.signal_queue)
-        self._outbox: BoundedQueue[Built] = BoundedQueue(config.outbox)
+        self._outbox: BoundedQueue[_Queued] = BoundedQueue(config.outbox)
         self._debouncer = Debouncer(config.trailing_ms, config.max_wait_ms)
         self._apps: dict[int, AppInfo] = {}
         self._observed: set[int] = set()
         self._prepared: set[int] = set()
         self._counters: Counter[str] = Counter()
+        self._strikes: dict[int, int] = {}
+        self._quarantine: dict[int, float] = {}
+        """pid -> monotonic ms its quarantine ends."""
+        self._trusted = True
+        self._latency: deque[float] = deque(maxlen=config.latency_samples)
+        self._latency_lock = threading.Lock()
 
     # --- run-loop thread ----------------------------------------------------------------------
 
@@ -172,15 +251,17 @@ class CaptureService:
             self.on_terminate(app.pid)
         self._apps[app.pid] = app
         self._prepared.discard(app.pid)
-        if app.bundle_id not in self._denylist:
+        if app.bundle_id not in self._denylist and self._trusted:
             self._attach(app)
 
     def on_terminate(self, pid: int) -> None:
         app = self._apps.pop(pid, None)
         self._debouncer.forget(pid)
         self._prepared.discard(pid)
+        self._strikes.pop(pid, None)
+        self._quarantine.pop(pid, None)
         if app is not None and pid in self._observed:
-            self._detach(app)
+            self._detach(app, gone=True)
 
     def set_denylist(self, denylist: Denylist) -> None:
         """Hot reload (FR-022): detach newly denylisted apps, attach newly allowed ones."""
@@ -191,17 +272,133 @@ class CaptureService:
                 self._debouncer.forget(app.pid)
                 if app.pid in self._observed:
                     self._detach(app)
-            elif app.pid not in self._observed:
+            elif self._attachable(app):
                 self._attach(app)
+
+    def set_observers(self, observers: ObserverHost) -> None:
+        """Late wiring (K6): the observer host needs the worker, which needs the service.
+        Call before the first ``on_launch``."""
+        self._observers = observers
+
+    def observer_failed(self, pid: int, reason: str) -> None:
+        """The observer host gave up attaching ``pid``. Only an unresponsive app
+        (``observer_timeout``, ``observer_overrun``) is quarantined; it is attached again
+        when the quarantine ends (K6). Any other reason (``observer_error``: the app answered
+        an AX error; ``observer_create``) is counted and the pid is left unobserved but not
+        quarantined: its ``activate`` frames still flow, and the reader's ``ax_error`` path
+        handles them. It is attached again on a relaunch or a trust restore (PR #27 review)."""
+        self._observed.discard(pid)
+        if reason == "api_disabled":  # the grant is gone (-25211): not the app's fault
+            self._set_trusted(False, "api")
+            return
+        app = self._apps.get(pid)
+        if app is None:
+            return
+        self._counters[reason] += 1
+        if reason not in UNRESPONSIVE_ATTACH:
+            return
+        if self.poll_trust():  # a revoked grant answers like a hung app: not the app's fault
+            self._quarantine_pid(app, reason)
+
+    def poll_trust(self) -> bool:
+        """Read the Accessibility grant (AC7.5) and act on a change: on revoke, detach every
+        observer (no IPC) and forget pending bursts; on restore, clear quarantines and attach
+        again, without a restart. Returns the current state.
+
+        ``AXIsProcessTrusted()`` is believed only when it says False: in a running process
+        it stays True through a revoke and a restore (owner probes, 2026-12-08), while real
+        AX calls answer -25211 at once and recover within a second. So the real signal is a
+        bounded probe read, rate-limited to ``trust_check_s``/``trust_probe_s``."""
+        if self._trusted_fn is None:
+            hint = True
+        else:
+            try:
+                hint = bool(self._trusted_fn())
+            except Exception:
+                hint = False  # cannot tell: fail closed, capture nothing
+        if not hint:
+            self._set_trusted(False, "hint")
+            return False
+        now = self._clock.monotonic_ms()
+        if self._probe is None:
+            if not self._trusted and (self._revoked_by == "hint" or now >= self._next_probe_ms):
+                self._set_trusted(True)  # no probe: retry; a -25211 revokes again
+            return self._trusted
+        if now < self._next_probe_ms:
+            return self._trusted
+        interval = self._config.trust_check_s if self._trusted else self._config.trust_probe_s
+        self._next_probe_ms = now + interval * 1000
+        target = self._probe_target()
+        if target is None:
+            if not self._trusted and self._revoked_by == "hint":
+                self._set_trusted(True)  # nothing to probe: the hint is all there is
+            return self._trusted
+        try:
+            result = self._probe(target)
+        except Exception:
+            result = "unknown"
+        if result == "revoked":
+            self._set_trusted(False, "api")
+        elif result == "trusted" and not self._trusted:
+            self._set_trusted(True)
+        return self._trusted
+
+    def _probe_target(self) -> int | None:
+        """A tracked app that is not denylisted (or nameless) or quarantined, in turn."""
+        pids = sorted(
+            a.pid
+            for a in self._apps.values()
+            if a.pid > 0
+            and a.bundle_id
+            and a.bundle_id not in self._denylist
+            and a.pid not in self._quarantine
+        )
+        if not pids:
+            return None
+        self._probe_turn += 1
+        return pids[self._probe_turn % len(pids)]
+
+    def _set_trusted(self, trusted: bool, by: str = "") -> None:
+        if trusted == self._trusted:
+            return
+        self._trusted = trusted
+        now = self._clock.monotonic_ms()
+        if not trusted:
+            self._revoked_by = by
+            self._next_probe_ms = now + self._config.trust_probe_s * 1000
+            self._counters["trust_revoked"] += 1
+            for app in list(self._apps.values()):
+                self._debouncer.forget(app.pid)
+                self._prepared.discard(app.pid)
+                if app.pid in self._observed:
+                    self._detach(app, gone=True)
+            TRUST_CHANGED(log, state=f"revoked ({by})", observing=0)
+            return
+        self._revoked_by = ""
+        self._next_probe_ms = now + self._config.trust_check_s * 1000
+        self._counters["trust_restored"] += 1
+        self._strikes.clear()
+        self._quarantine.clear()
+        for app in list(self._apps.values()):
+            if self._attachable(app):
+                self._attach(app)
+        TRUST_CHANGED(log, state="restored", observing=len(self._observed))
 
     def step(self) -> int:
         """Drain signals into the debouncer and capture every due burst. Returns events queued."""
+        trusted = self.poll_trust()
+        now = self._clock.monotonic_ms()
+        self._lift_quarantines(now)
         for s in self._signals.drain():
             app = self._apps.get(s.pid)
             if app is None:
                 self._counters["unknown_app"] += 1
             elif app.bundle_id in self._denylist:
                 self._counters["denylist"] += 1  # per signal, not logged: no work for these
+            elif not trusted:
+                self._counters["permission_missing"] += 1
+            elif s.pid in self._quarantine:
+                self._counters["quarantined"] += 1
             else:
                 self._debouncer.signal(s.pid, s.kind, s.at_ms)
         queued = 0
@@ -215,6 +412,7 @@ class CaptureService:
                 built = self._capture(app, burst)
             except _Drop as drop:
                 self._drop(app, drop.reason)
+                self._strike(app, drop.reason)
                 continue
             except Exception as exc:  # a bug must not lose the other popped bursts
                 EXTRACT_FAILED(
@@ -226,7 +424,8 @@ class CaptureService:
                 )
                 self._drop(app, "capture_error")
                 continue
-            self._outbox.push(built)
+            self._strikes.pop(app.pid, None)
+            self._outbox.push(_Queued(built, burst.last_ms))
             self._counters["queued"] += 1
             QUEUED(
                 log,
@@ -238,8 +437,21 @@ class CaptureService:
         return queued
 
     def next_due_ms(self) -> float | None:
-        """Monotonic time of the next debounce deadline, for the worker's wait (K6)."""
-        return self._debouncer.next_due_ms()
+        """Monotonic time of the next debounce deadline or quarantine end, for the worker's
+        wait (K6)."""
+        due = [self._debouncer.next_due_ms(), *self._quarantine.values()]
+        return min((d for d in due if d is not None), default=None)
+
+    def quarantined(self) -> frozenset[int]:
+        return frozenset(self._quarantine.copy())  # copy(): atomic under the GIL
+
+    def observed(self) -> frozenset[int]:
+        return frozenset(self._observed.copy())
+
+    def take_outbox(self) -> list[Built]:
+        """Pop everything queued, without publishing (``seesaw peek``, tests): the events
+        leave the service as values; nothing is sent anywhere."""
+        return [q.built for q in self._outbox.drain()]
 
     # --- asyncio thread -----------------------------------------------------------------------
 
@@ -247,7 +459,8 @@ class CaptureService:
         """Publish everything in the outbox. A failed publish is counted and dropped (K9 adds
         reconnect handling); the outbox stays bounded either way."""
         sent = 0
-        while (built := self._outbox.pop()) is not None:
+        while (queued := self._outbox.pop()) is not None:
+            built = queued.built
             try:
                 await publisher.publish(built.subject, built.data, built.id)
             except Exception as exc:
@@ -255,12 +468,20 @@ class CaptureService:
                 PUBLISH_FAILED(log, raw_id=built.id, error=type(exc).__name__)
                 continue
             self._counters["published"] += 1
+            with self._latency_lock:
+                self._latency.append(self._clock.monotonic_ms() - queued.settled_ms)
             sent += 1
         return sent
 
+    def latency_ms(self) -> list[float]:
+        """Recent focus-settled (the burst's last signal) to publish-acked latencies, in ms
+        (NFR-P1; heartbeats report their p50/p95 in K9)."""
+        with self._latency_lock:
+            return list(self._latency)
+
     def counters(self) -> Counter[str]:
         """A snapshot of event and drop counts by reason (DESIGN 11), for heartbeats."""
-        out = Counter(self._counters)
+        out = Counter(self._counters.copy())  # copy(): safe while the worker adds keys
         out["queue_overflow"] = self._signals.overflow
         out["outbox_overflow"] = self._outbox.overflow
         return out
@@ -268,11 +489,30 @@ class CaptureService:
     # --- internals ----------------------------------------------------------------------------
 
     def _capture(self, app: AppInfo, burst: Burst) -> Built:
-        pid = app.pid
         if app.bundle_id in self._denylist:
             raise _Drop("denylist")
         self._guard(app, "secure_input")
+        if not self.poll_trust():  # revoked mid-step: no AX call at all
+            raise _Drop("permission_missing")
         frame = None if self._frames is None else self._frames()  # after the cheap checks
+        try:
+            built = self._capture_frame(app, burst, frame)
+        except _Drop:
+            if frame is not None and frame.api_disabled:
+                self._revoked_by_frame()
+                raise _Drop("permission_missing") from None
+            raise
+        if frame is not None and frame.api_disabled:  # fail closed even if it "worked"
+            self._revoked_by_frame()
+            raise _Drop("permission_missing")
+        return built
+
+    def _revoked_by_frame(self) -> None:
+        """A frame's AX call answered -25211: the grant is gone (K6), whatever the hint."""
+        self._set_trusted(False, "api")
+
+    def _capture_frame(self, app: AppInfo, burst: Burst, frame: AxFrame | None) -> Built:
+        pid = app.pid
         try:
             adapter = self._adapters(app.bundle_id)
             if pid not in self._prepared:
@@ -291,6 +531,8 @@ class CaptureService:
 
         if extraction is None:
             raise _Drop("no_extraction")
+        if extraction.health == "timeout" and not extraction.private:
+            raise _Drop(self._no_answer(app, frame))  # FR-003: nothing trustworthy, drop
         self._guard(app, "secure_field", frame, closing=True)
         if extraction.private:
             raise _Drop("private_window")
@@ -321,7 +563,11 @@ class CaptureService:
         self, app: AppInfo, reason: str, frame: AxFrame | None = None, *, closing: bool = False
     ) -> None:
         """Drop the frame if the guard is up. A guard that raises counts as up (fail closed):
-        the frame is dropped under the guard's own reason and ``guard_error`` is counted."""
+        the frame is dropped under the guard's own reason and ``guard_error`` is counted.
+        A secure-field guard that is up only because its own reads got no answer drops the
+        frame as ``ax_timeout`` (K6): still dropped, but counted as the hung or slow app it
+        is, and it counts towards quarantine. ``secure_field`` means a secure field seen."""
+        before = 0 if frame is None else frame.timeouts
         try:
             up = (
                 self._secure_input()
@@ -339,7 +585,37 @@ class CaptureService:
             )
             up = True
         if up:
+            if frame is not None and reason == "secure_field" and frame.timeouts > before:
+                raise _Drop(self._no_answer(app, frame))
             raise _Drop(reason)
+
+    def _no_answer(self, app: AppInfo, frame: AxFrame | None) -> str:
+        """The counter for a frame that got no trustworthy answer (K6, owner observe run
+        2026-12-08). Only an unresponsive app is ``ax_timeout`` (a strike): a call that
+        timed out, or the deadline reached with a slow call. A big tree read quickly is
+        ``ax_budget``; an app that answered with an AX error is ``ax_error``. All three drop
+        the frame. Without frames (one plain reader) the cause is unknown: ``ax_timeout``.
+        A -25211 frame is left to ``_capture``, which makes it ``permission_missing``."""
+        if frame is None or frame.api_disabled:
+            return AX_TIMEOUT
+        trouble = frame.trouble or _UNKNOWN
+        if trouble.unresponsive:
+            counter = AX_TIMEOUT
+        elif trouble.reason == AX_ERROR:
+            counter = AX_ERROR
+        else:
+            counter = AX_BUDGET
+        NO_ANSWER(
+            log,
+            pid=app.pid,
+            bundle_id=app.bundle_id[:128],
+            counter=counter,
+            reason=trouble.reason,
+            nodes_visited=trouble.nodes,
+            slow_calls=trouble.slow_calls,
+            code=trouble.code,
+        )
+        return counter
 
     def _ax(self, frame: AxFrame | None, *, closing: bool = False) -> AxReader:
         return self._reader if frame is None else frame.reader(closing=closing)
@@ -353,6 +629,54 @@ class CaptureService:
     def _drop(self, app: AppInfo, reason: str) -> None:
         self._counters[reason] += 1
         DROPPED(log, pid=app.pid, bundle_id=app.bundle_id[:128], reason=reason)
+
+    def _strike(self, app: AppInfo, reason: str) -> None:
+        """Count consecutive ``ax_timeout`` frames; ``quarantine_after`` of them quarantine
+        the pid. Any other outcome means the app answered, and resets the count:
+        ``ax_budget`` and ``ax_error`` included (K6: big or erroring, not hung)."""
+        if reason != AX_TIMEOUT:
+            if reason != "permission_missing":
+                self._strikes.pop(app.pid, None)
+            return
+        if not self.poll_trust():
+            return  # a revoked grant looks like a hung app; the trust path handles it
+        strikes = self._strikes.get(app.pid, 0) + 1
+        self._strikes[app.pid] = strikes
+        if strikes >= self._config.quarantine_after:
+            self._quarantine_pid(app, AX_TIMEOUT)
+
+    def _quarantine_pid(self, app: AppInfo, reason: str) -> None:
+        self._strikes.pop(app.pid, None)
+        self._debouncer.forget(app.pid)
+        self._quarantine[app.pid] = self._clock.monotonic_ms() + self._config.quarantine_s * 1000
+        self._counters["quarantine"] += 1
+        QUARANTINED(
+            log,
+            pid=app.pid,
+            bundle_id=app.bundle_id[:128],
+            seconds=self._config.quarantine_s,
+            reason=reason,
+        )
+
+    def _lift_quarantines(self, now_ms: float) -> None:
+        for pid, until in list(self._quarantine.items()):
+            if until > now_ms:
+                continue
+            del self._quarantine[pid]
+            app = self._apps.get(pid)
+            if app is None:
+                continue
+            QUARANTINE_LIFTED(log, pid=pid, bundle_id=app.bundle_id[:128])
+            if self._attachable(app):
+                self._attach(app)
+
+    def _attachable(self, app: AppInfo) -> bool:
+        return (
+            self._trusted
+            and app.pid not in self._observed
+            and app.pid not in self._quarantine
+            and app.bundle_id not in self._denylist
+        )
 
     def _attach(self, app: AppInfo) -> None:
         try:
@@ -369,10 +693,10 @@ class CaptureService:
             return
         self._observed.add(app.pid)
 
-    def _detach(self, app: AppInfo) -> None:
+    def _detach(self, app: AppInfo, *, gone: bool = False) -> None:
         self._observed.discard(app.pid)
         try:
-            self._observers.detach(app.pid)
+            self._observers.detach(app.pid, gone=gone)
         except Exception as exc:
             self._counters["observer_error"] += 1
             OBSERVER_FAILED(

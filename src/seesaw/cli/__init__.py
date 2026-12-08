@@ -1,4 +1,4 @@
-"""``seesaw`` command line: provision | account-config | gate (DESIGN 8, 9)."""
+"""``seesaw`` command line: provision | account-config | gate (DESIGN 8, 9) | peek (dev, K6)."""
 
 from __future__ import annotations
 
@@ -93,7 +93,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("account-config", help="print the SEESAW account block for nats-server.conf")
     g = sub.add_parser("gate", help="run the gate (raw events -> payloads + memos) until SIGTERM")
     g.add_argument("--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL)")
+    k = sub.add_parser(
+        "peek",
+        help="dev: capture the frontmost app once and print it (never publishes)",
+    )
+    k.add_argument(
+        "--delay",
+        type=float,
+        default=3.0,
+        help="seconds to wait first, to switch to the app to capture (default 3)",
+    )
     args = parser.parse_args(argv)
+    if args.command == "peek":
+        from seesaw.capture.peek import run as peek
+
+        return peek(args.delay)
     if args.command == "provision":
         return asyncio.run(_provision(args.url))
     if args.command == "gate":

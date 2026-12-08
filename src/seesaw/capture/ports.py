@@ -87,6 +87,43 @@ class AxFrame(Protocol):
 
     def reader(self, *, closing: bool = False) -> AxReader: ...
 
+    @property
+    def timeouts(self) -> int:
+        """How many of this frame's readers so far got no trustworthy answer (``TIMED_OUT``:
+        the messaging timeout, the deadline, the node budget, any AX error but "absent").
+        K6 compares it before and after a guard: a guard that is up only because its reads
+        timed out drops the frame as ``ax_timeout``, not ``secure_field`` (still dropped)."""
+        ...
+
+    @property
+    def api_disabled(self) -> bool:
+        """Any AX call in this frame answered ``kAXErrorAPIDisabled``: the grant is gone.
+        The frame drops as ``permission_missing`` and the service revokes (K6), whatever
+        ``AXIsProcessTrusted()`` says."""
+        ...
+
+    @property
+    def trouble(self) -> AxTrouble | None:
+        """Why this frame's reads got no answer, or None if they always did (K6)."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class AxTrouble:
+    """Why a frame got ``TIMED_OUT`` (K6, owner observe run 2026-12-08). Metadata only."""
+
+    reason: str
+    """``call_timeout`` (-25204), ``deadline``, ``node_budget`` or ``ax_error``."""
+    unresponsive: bool
+    """True only for a ``call_timeout``, or a ``deadline`` reached with a slow call: the
+    only troubles that earn a quarantine strike."""
+    nodes: int
+    """Nodes the frame's readers made."""
+    slow_calls: int
+    """Calls that took ``ReaderLimits.slow_call_s`` or more."""
+    code: int | None
+    """The first AX error code behind an ``ax_error``."""
+
 
 AxFrames = Callable[[], AxFrame]
 """Starts a frame: what ``CaptureService(frames=...)`` takes (K5's ``axreader.AxFrames``)."""
@@ -130,11 +167,14 @@ AdapterResolver = Callable[[str], AppAdapter]
 
 
 class ObserverHost(Protocol):
-    """Per-pid AX observers (K6). Attach/detach may block on the target app; K6 runs them on
-    the worker with a messaging timeout and quarantines on failure."""
+    """Per-pid AX observers (K6). Called on the worker. ``attach`` only starts the work and
+    returns: the observer is created on the run-loop thread and its notifications are added
+    by later worker items, with a messaging timeout, retry and backoff. A pid whose attach
+    keeps timing out is reported back through ``CaptureService.observer_failed``.
+    ``detach(pid, gone=True)`` (the app terminated) makes no IPC to the app."""
 
     def attach(self, pid: int) -> None: ...
-    def detach(self, pid: int) -> None: ...
+    def detach(self, pid: int, *, gone: bool = False) -> None: ...
 
 
 class RawPublisher(Protocol):
@@ -165,3 +205,13 @@ SecureField = Callable[[AxReader, int], bool]
 
 IdFactory = Callable[[int], str]
 """Wall-clock ms -> a new ULID for the event."""
+
+Trusted = Callable[[], bool]
+"""``AXIsProcessTrusted()`` (K6), a hint only: its False is believed (startup, an ungranted
+terminal), but in a running process it stays True after a revoke and after a restore
+(owner probes 2026-12-08). Never the prompting variant."""
+
+TrustProbe = Callable[[int], str]
+"""One bounded real AX read against ``pid`` (``axreader.probe_trust``): ``"trusted"``,
+``"revoked"`` (-25211) or ``"unknown"``. How the service sees a revoke while idle, and a
+restore."""

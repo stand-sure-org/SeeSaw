@@ -19,8 +19,11 @@ mac = pytest.mark.skipif(sys.platform != "darwin", reason="PyObjC is macOS-only"
 
 def test_importing_the_reader_modules_does_not_import_pyobjc() -> None:
     code = (
-        "import sys, seesaw.capture.axreader, seesaw.capture.pyobjc_ax;"
-        "bad = [m for m in ('objc', 'ApplicationServices', 'Foundation') if m in sys.modules];"
+        "import sys, seesaw.capture.axreader, seesaw.capture.pyobjc_ax,"
+        " seesaw.capture.pyobjc_runloop, seesaw.capture.observer, seesaw.capture.runtime,"
+        " seesaw.capture.peek, seesaw.cli;"
+        "bad = [m for m in ('objc', 'ApplicationServices', 'Foundation', 'AppKit',"
+        " 'CoreFoundation') if m in sys.modules];"
         "sys.exit(1 if bad else 0)"
     )
     done = subprocess.run([sys.executable, "-c", code], check=False)  # noqa: S603

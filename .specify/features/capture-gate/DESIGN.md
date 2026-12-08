@@ -483,21 +483,22 @@ The fakes enforce these today; the real implementations must keep them, and each
   - Live against a private TextEdit: passed.
 - **Tests.**
   - `test_observer.py`, 16 tests, on fake time: run-loop creation versus worker IPC, the timeout before every add, stop at the first timeout, backoff then give up, retry recovery, -25209, -25207, -25211, a 2 s overrun, create failure, detach orderings, and the service quarantining and re-attaching.
-  - `test_quarantine.py`, 21 tests: the counters, quarantine, trust and latency.
-  - `test_runtime.py`, 11 tests on real threads:
+  - `test_quarantine.py`, 20 tests: the counters, quarantine, trust and latency.
+  - `test_runtime.py`, 10 tests on real threads:
     - **the PLAN's K6 review test.** A fake `add_notification` sleeping 2 s and ignoring its timeout runs on `ax-worker`, while the run loop creates the observer. About 1000 callback ticks during the block stay at p99 <= 5 ms, and the pid ends `observer_overrun`, then quarantined.
     - the realistic case: -25204 after 0.1 s, then backoff, then quarantine;
     - busy-worker latency;
     - publish from the `asyncio` thread;
     - revoke and restore over the threads;
     - a terminate with no IPC.
-  - `test_peek.py`, 9 tests.
+  - `test_peek.py`, 10 tests, including `app_info` (NSRunningApplication to `AppInfo`: regular apps only, a missing bundle id becomes `""`, which the denylist treats as denied).
   - `test_runtime_live.py` (`ax_live`):
     - attach plus `AXValueChanged` published, with fake and real pipelines;
     - a stopped app quarantined in about 620 ms with 2 retries and the observer released;
     - peek of a private TextEdit;
+    - `WorkspaceWatcher` seeing the private TextEdit's launch and terminate (it records only, attaches nothing);
     - the revoke/restore test, opt-in with `SEESAW_LIVE_REVOKE=1`.
-  - `uv run pytest --ax-live -m ax_live` on the owner's Mac, run by the agent: 13 passed, 2 skipped (K7's password field, and the owner's revoke step).
+  - `uv run pytest --ax-live -m ax_live` on the owner's Mac, run by the agent: 14 passed, 2 skipped (K7's password field, and the owner's revoke step).
 - **Mutation checks.** Each of these fails a test (24):
   - guard timeout not counted as `ax_timeout`;
   - `timeout` extraction published;
@@ -523,6 +524,8 @@ The fakes enforce these today; the real implementations must keep them, and each
   - peek writing a file;
   - peek importing `nats`;
   - peek skipping the trust check.
+- **Snapshots from other threads.** `counters()`, `observed()` and `quarantined()` copy with `dict.copy()`/`set.copy()`, which are atomic under the GIL, so a heartbeat (K9, asyncio thread) cannot hit "changed size during iteration" while the worker adds a key. The lazy-import test now also covers `pyobjc_runloop`, `observer`, `runtime`, `peek` and the CLI.
+- **Not run by the agent:** `accessory_app()` and `build_live()` attach to every regular app, so they only run in the owner's `observe`/`revoke` runs.
 - **Awaiting the owner:**
   - the live revoke/restore, with `SEESAW_LIVE_REVOKE=1 uv run pytest --ax-live -m ax_live -s -k revoke`, or `scripts/k6_bench.py revoke`, toggling the grant;
   - an `observe` run during normal use, for focus-to-raw on real app switches and the AX callback body under real load;

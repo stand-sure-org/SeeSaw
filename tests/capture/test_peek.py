@@ -193,3 +193,34 @@ def test_peek_module_builds_no_publisher() -> None:
     body = code.split('"""', 2)[2]  # skip the module docstring, which explains all this
     for word in ("nats", "RawPublisher", ".flush(", "AsyncBridge", "LoopThread", "open("):
         assert word not in body, word
+
+
+# --- NSWorkspace -> AppInfo (K6 pyobjc_runloop, no PyObjC needed) ---------------------------
+
+
+class _Running:
+    def __init__(self, pid: int, bundle: str | None, name: str | None, policy: int) -> None:
+        self._v = (pid, bundle, name, policy)
+
+    def processIdentifier(self) -> int:
+        return self._v[0]
+
+    def bundleIdentifier(self) -> str | None:
+        return self._v[1]
+
+    def localizedName(self) -> str | None:
+        return self._v[2]
+
+    def activationPolicy(self) -> int:
+        return self._v[3]
+
+
+def test_app_info_maps_regular_apps_only() -> None:
+    from seesaw.capture.pyobjc_runloop import app_info
+
+    assert app_info(_Running(7, "com.apple.TextEdit", "TextEdit", 0)) == AppInfo(
+        7, "com.apple.TextEdit", "TextEdit"
+    )
+    assert app_info(_Running(8, "com.example.menubar", "Menu", 1)) is None  # accessory
+    assert app_info(_Running(9, None, None, 0)) == AppInfo(9, "", "")  # fails closed later
+    assert app_info(None) is None

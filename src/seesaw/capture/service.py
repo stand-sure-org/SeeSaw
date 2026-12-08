@@ -351,10 +351,10 @@ class CaptureService:
         return min((d for d in due if d is not None), default=None)
 
     def quarantined(self) -> frozenset[int]:
-        return frozenset(self._quarantine)
+        return frozenset(self._quarantine.copy())  # copy(): atomic under the GIL
 
     def observed(self) -> frozenset[int]:
-        return frozenset(self._observed)
+        return frozenset(self._observed.copy())
 
     def take_outbox(self) -> list[Built]:
         """Pop everything queued, without publishing (``seesaw peek``, tests): the events
@@ -389,7 +389,7 @@ class CaptureService:
 
     def counters(self) -> Counter[str]:
         """A snapshot of event and drop counts by reason (DESIGN 11), for heartbeats."""
-        out = Counter(self._counters)
+        out = Counter(self._counters.copy())  # copy(): safe while the worker adds keys
         out["queue_overflow"] = self._signals.overflow
         out["outbox_overflow"] = self._outbox.overflow
         return out

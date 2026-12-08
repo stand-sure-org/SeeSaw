@@ -227,3 +227,43 @@ def test_live_trust_revoke_and_restore() -> None:
                 assert live.service.quarantined() == frozenset()
             finally:
                 live.close()
+
+
+class _Recorder:
+    """A ``CaptureRuntime`` stand-in that only records; nothing is attached or read."""
+
+    def __init__(self) -> None:
+        self.seen: list[tuple[str, int, str]] = []
+
+    def app_launched(self, app: AppInfo) -> None:
+        self.seen.append(("launch", app.pid, app.bundle_id))
+
+    def app_terminated(self, pid: int) -> None:
+        self.seen.append(("terminate", pid, ""))
+
+    def app_activated(self, pid: int) -> None:
+        self.seen.append(("activate", pid, ""))
+
+
+def test_live_workspace_watcher_sees_a_private_textedit_launch_and_terminate() -> None:
+    from seesaw.capture.pyobjc_runloop import WorkspaceWatcher
+
+    runloop = CFRunLoopRun()
+    rec = _Recorder()
+    watcher = WorkspaceWatcher(rec)  # type: ignore[arg-type]
+    watcher.start()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "k6-watch.txt"
+            path.write_text("k6 watch")
+            with textedit(path) as pid:
+                end = time.monotonic() + 5
+                while ("launch", pid, "com.apple.TextEdit") not in rec.seen:
+                    assert time.monotonic() < end, "launch not seen"
+                    runloop.spin(0.05)
+            end = time.monotonic() + 5
+            while ("terminate", pid, "") not in rec.seen:
+                assert time.monotonic() < end, "terminate not seen"
+                runloop.spin(0.05)
+    finally:
+        watcher.stop()

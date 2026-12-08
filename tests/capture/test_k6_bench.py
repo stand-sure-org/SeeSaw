@@ -59,3 +59,20 @@ def test_the_tally_groups_no_answer_drops_by_bundle_and_reason(
 def test_an_empty_tally_says_so(capsys: pytest.CaptureFixture[str]) -> None:
     _bench().NoAnswerTally().report()
     assert "none" in capsys.readouterr().out
+
+
+def test_the_tally_counts_observer_give_ups_per_bundle() -> None:
+    tally = _bench().NoAnswerTally({4242: "com.example.app"}.get)
+    observer_log = logging.getLogger("seesaw.capture.observer")
+    observer_log.addHandler(tally)
+    level = observer_log.level
+    observer_log.setLevel(logging.INFO)
+    try:
+        from seesaw.capture.observer import GAVE_UP
+
+        GAVE_UP(observer_log, pid=4242, reason="observer_error", code=-25200, elapsed_ms=1)
+        GAVE_UP(observer_log, pid=4242, reason="observer_error", code=-25200, elapsed_ms=1)
+    finally:
+        observer_log.removeHandler(tally)
+        observer_log.setLevel(level)
+    assert dict(tally.rows) == {("com.example.app", "attach", "observer_error", -25200): 2}

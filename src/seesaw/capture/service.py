@@ -171,6 +171,8 @@ class _Drop(Exception):
 
 AX_TIMEOUT = "ax_timeout"
 """The app did not answer (-25204, or the deadline ran out with slow calls): a strike."""
+UNRESPONSIVE_ATTACH = frozenset({"observer_timeout", "observer_overrun"})
+"""Observer give-up reasons that quarantine (K6, PR #27 review)."""
 AX_BUDGET = "ax_budget"
 """A big tree read quickly ran out the node budget or the deadline: dropped, no strike."""
 AX_ERROR = "ax_error"
@@ -279,8 +281,12 @@ class CaptureService:
         self._observers = observers
 
     def observer_failed(self, pid: int, reason: str) -> None:
-        """The observer host gave up attaching ``pid`` (its notifications kept timing out):
-        quarantine it. It is attached again when the quarantine ends (K6)."""
+        """The observer host gave up attaching ``pid``. Only an unresponsive app
+        (``observer_timeout``, ``observer_overrun``) is quarantined; it is attached again
+        when the quarantine ends (K6). Any other reason (``observer_error``: the app answered
+        an AX error; ``observer_create``) is counted and the pid is left unobserved but not
+        quarantined: its ``activate`` frames still flow, and the reader's ``ax_error`` path
+        handles them. It is attached again on a relaunch or a trust restore (PR #27 review)."""
         self._observed.discard(pid)
         if reason == "api_disabled":  # the grant is gone (-25211): not the app's fault
             self._set_trusted(False, "api")
@@ -288,7 +294,9 @@ class CaptureService:
         app = self._apps.get(pid)
         if app is None:
             return
-        self._counters["observer_timeout"] += 1
+        self._counters[reason] += 1
+        if reason not in UNRESPONSIVE_ATTACH:
+            return
         if self.poll_trust():  # a revoked grant answers like a hung app: not the app's fault
             self._quarantine_pid(app, reason)
 

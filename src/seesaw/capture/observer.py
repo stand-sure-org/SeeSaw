@@ -14,13 +14,17 @@ DESIGN 3 (Rules) and 4 "Workers and quarantine as built":
   So no extra thread or deadline is needed around the call. A call that still runs far past
   its timeout (``AttachPolicy.overrun_s``) is given up on at once, in case a future macOS
   stops honouring it.
-- The first timeout stops that pid's attach (no 6 x 100 ms per hung app). It is retried
-  after ``backoff_s`` (launching apps are often unresponsive); after the last retry the
-  host gives up and reports the pid (``on_failed``), and the service quarantines it.
+- The first failure stops that pid's attach (no 6 x 100 ms per hung app). A -25204 is
+  retried after each of ``backoff_s`` (launching apps are often unresponsive); after the
+  last retry the host gives up with ``observer_timeout`` (``on_failed``), and the service
+  quarantines the pid.
 - Error map: 0 and -25209 (already registered) mean subscribed, so a retry after a partial
   attach is idempotent; -25207/-25208 (unsupported) skip that notification, never fail the
-  app; -25211 (API disabled) goes to the trust path at once, no retries; everything else,
-  -25204 included, is retried, then given up.
+  app; -25211 (API disabled) goes to the trust path at once, no retries. Any other error
+  (-25200, -25202, a bridge exception) is an app that answered, not a hung one (PR #27
+  review, as for frames): retried ``error_retries`` times (once: -25202 is common while an
+  app launches), then given up with ``observer_error``. The service counts that and leaves
+  the pid unobserved but not quarantined, so its ``activate`` frames still flow.
 - A terminated app (``detach(pid, gone=True)``) gets no IPC: its observer is destroyed.
 
 The notification callback runs on the run-loop thread and must stay under 5 ms (NFR-P3): it
@@ -132,6 +136,10 @@ class AttachPolicy:
     """Delay before each retry; after the last, give up (the service quarantines)."""
     overrun_s: float = 0.5
     """A call that runs this much past its timeout is not trusted to honour it: give up."""
+    error_retries: int = 1
+    """Retries for an error that is not -25204 (the app answered), within ``backoff_s``;
+    then give up with ``observer_error`` (no quarantine). It is attached again only on a
+    relaunch or a trust restore, never in a loop."""
 
 
 @dataclass(slots=True)
@@ -142,6 +150,7 @@ class _Observer:
     subscribed: set[str] = field(default_factory=set)
     unsupported: set[str] = field(default_factory=set)
     attempt: int = 0
+    error_attempts: int = 0
     attached: bool = False
 
 
@@ -268,9 +277,14 @@ class AxObserverHost:
                 self._drop(pid, st)
                 self._give_up(pid, "api_disabled", err, elapsed)
                 return
-            if st.attempt < len(self._policy.backoff_s):
+            unresponsive = err == AX_CANNOT_COMPLETE
+            if st.attempt < len(self._policy.backoff_s) and (
+                unresponsive or st.error_attempts < self._policy.error_retries
+            ):
                 delay = self._policy.backoff_s[st.attempt]
                 st.attempt += 1
+                if not unresponsive:
+                    st.error_attempts += 1
                 self.stats["retry"] += 1
                 RETRY(
                     log,
@@ -283,7 +297,9 @@ class AxObserverHost:
                 self._scheduler.submit(partial(self._subscribe, pid, gen), delay)
                 return
             self._drop(pid, st)
-            self._give_up(pid, "observer_timeout", err, elapsed)
+            self._give_up(
+                pid, "observer_timeout" if unresponsive else "observer_error", err, elapsed
+            )
             return
         st.attached = True
         self.stats["attached"] += 1

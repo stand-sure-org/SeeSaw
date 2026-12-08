@@ -729,3 +729,52 @@ async def test_an_api_disabled_frame_logs_no_no_answer_line(caplog: Any) -> None
     frame(r)
     assert r.service.counters()["permission_missing"] == 1
     assert _no_answer_records(caplog) == []
+
+
+# --- PR #27 review: an observer attach that fails with an AX error is not a hung app -------
+
+
+async def test_observer_error_is_counted_not_quarantined_and_frames_still_flow() -> None:
+    api, _, _ = textedit_like(PID)
+    r = k6_rig(api)
+    r.service.observer_failed(PID, "observer_error")
+    assert r.service.quarantined() == frozenset()
+    counters = r.service.counters()
+    assert counters["quarantine"] == 0
+    assert counters["observer_error"] == 1
+    assert counters["observer_timeout"] == 0
+    assert PID not in r.service.observed()
+    assert frame(r, "activate") == 1
+    assert len(await published(r)) == 1
+
+
+def test_observer_error_is_not_attached_again_until_trust_is_restored() -> None:
+    api, _, _ = textedit_like(PID)
+    trust = Trust()
+    r = k6_rig(api, trust=trust)
+    r.service.observer_failed(PID, "observer_error")
+    for _ in range(3):
+        r.clock.advance(30_000)
+        r.service.step()
+    assert r.observers.attached == [PID]  # no retry loop
+    trust.on = False
+    r.service.step()
+    trust.on = True
+    r.service.step()
+    assert r.observers.attached == [PID, PID]
+
+
+def test_observer_create_failure_is_counted_not_quarantined() -> None:
+    api, _, _ = textedit_like(PID)
+    r = k6_rig(api)
+    r.service.observer_failed(PID, "observer_create")
+    assert r.service.quarantined() == frozenset()
+    assert r.service.counters()["observer_create"] == 1
+
+
+def test_observer_overrun_quarantines() -> None:
+    api, _, _ = textedit_like(PID)
+    r = k6_rig(api)
+    r.service.observer_failed(PID, "observer_overrun")
+    assert r.service.quarantined() == {PID}
+    assert r.service.counters()["observer_overrun"] == 1

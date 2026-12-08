@@ -221,6 +221,80 @@ def test_api_disabled_goes_to_the_trust_path_at_once() -> None:
     assert len(h.adds()) == 1  # no retries
 
 
+@pytest.mark.parametrize("code", [-25200, -25202])
+def test_a_fast_error_on_every_add_gives_up_as_observer_error_after_one_retry(code: int) -> None:
+    """PR #27 review: an app that answers an AX error is not hung. One retry (-25202 is
+    common while an app launches), then ``observer_error``; never the full backoff."""
+    h = make()
+    h.app.errors = {name: code for name in NOTIFICATIONS}
+    h.host.attach(PID)
+    h.pump()
+    assert h.failed == []
+    h.sched.advance(AttachPolicy().backoff_s[0] + 0.001)  # float-safe: due, not the next
+    h.pump()
+    assert h.failed == [(PID, "observer_error")]
+    assert len(h.adds()) == 2
+    assert [d for d in h.sched.delays if d] == [AttachPolicy().backoff_s[0]]
+    assert h.host.stats["observer_error"] == 1
+    assert h.host.stats["observer_timeout"] == 0
+    assert h.factory.destroyed == h.factory.created
+    for delay in AttachPolicy().backoff_s:
+        h.sched.advance(delay)
+        h.pump()
+    assert len(h.adds()) == 2  # no more retries, ever
+
+
+def test_a_bridge_exception_on_add_is_observer_error() -> None:
+    h = make()
+    h.app.raises = frozenset(NOTIFICATIONS)
+    h.host.attach(PID)
+    for delay in (0.0, *AttachPolicy().backoff_s):
+        h.sched.advance(delay)
+        h.pump()
+    assert h.failed == [(PID, "observer_error")]
+
+
+def test_an_element_that_went_away_while_launching_attaches_on_the_retry() -> None:
+    h = make()
+    h.app.errors = {NOTIFICATIONS[0]: -25202}
+    h.host.attach(PID)
+    h.pump()
+    h.app.errors = {}
+    h.sched.advance(AttachPolicy().backoff_s[0])
+    h.pump()
+    assert h.host.attached() == {PID}
+    assert h.failed == []
+
+
+def test_error_retries_zero_gives_up_at_once() -> None:
+    api, _, _ = textedit_like(PID)
+    runloop, sched, factory = ManualRunLoop(), ManualScheduler(api), FakeFactory()
+    policy = AttachPolicy(error_retries=0)
+    host = AxObserverHost(api, factory, runloop, sched, clock=api.clock, policy=policy)
+    failed: list[tuple[int, str]] = []
+    host.connect(lambda pid, n: None, lambda pid, r: failed.append((pid, r)))
+    api.apps[PID].errors = {NOTIFICATIONS[0]: -25200}
+    host.attach(PID)
+    while runloop.run() + sched.run_due():
+        pass
+    assert failed == [(PID, "observer_error")]
+
+
+def test_timeouts_then_an_error_still_count_the_error_retry() -> None:
+    """A -25204 uses the backoff; a later fast error gets its one retry, then gives up."""
+    h = make()
+    h.app.hung_attrs = frozenset({NOTIFICATIONS[0]})
+    h.host.attach(PID)
+    h.pump()
+    h.app.hung_attrs = frozenset()
+    h.app.errors = {NOTIFICATIONS[0]: -25200}
+    for delay in AttachPolicy().backoff_s[:2]:
+        h.sched.advance(delay + 0.001)
+        h.pump()
+    assert h.failed == [(PID, "observer_error")]
+    assert len(h.adds()) == 3
+
+
 class IgnoresTimeout(FakeAxApi):
     """An add that blocks 2 s whatever its timeout (what K6 found NOT to happen on macOS 27;
     the host must survive it if a later macOS does)."""

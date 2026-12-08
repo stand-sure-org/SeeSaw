@@ -60,18 +60,27 @@ def summary(label: str, xs_s: list[float]) -> str:
 
 
 class NoAnswerTally(logging.Handler):
-    """Counts ``capture_no_answer`` log lines per bundle id, counter and reason. The line is
-    metadata only (pid, bundle id, reason, nodes, slow calls, AX error code)."""
+    """Counts ``capture_no_answer`` log lines per bundle id, counter and reason, and observer
+    give-ups (``capture_observer_gave_up``: ``observer_error``, ``observer_timeout``, ...)
+    per bundle id, reason and code. Both lines are metadata only. The give-up line carries
+    a pid; ``bundle_of`` names it."""
 
-    def __init__(self) -> None:
+    def __init__(self, bundle_of: Callable[[int], str] = str) -> None:
         super().__init__(logging.INFO)
+        self.bundle_of = bundle_of
         self.rows: Counter[tuple[str, str, str, object]] = Counter()
         self.nodes: dict[tuple[str, str, str, object], int] = {}
 
     def emit(self, record: logging.LogRecord) -> None:
-        if getattr(record, "event", "") != "capture_no_answer":
-            return
+        event = getattr(record, "event", "")
         f = record.fields  # type: ignore[attr-defined]
+        if event == "capture_observer_gave_up":
+            key = (self.bundle_of(f["pid"]), "attach", f["reason"], f["code"])
+            self.rows[key] += 1
+            self.nodes.setdefault(key, 0)
+            return
+        if event != "capture_no_answer":
+            return
         key = (f["bundle_id"], f["counter"], f["reason"], f["code"])
         self.rows[key] += 1
         self.nodes[key] = max(self.nodes.get(key, 0), f["nodes_visited"])
@@ -80,7 +89,9 @@ class NoAnswerTally(logging.Handler):
         if not self.rows:
             print("no-answer drops: none")
             return
-        print("no-answer drops by bundle id (counter, reason, code, max nodes):")
+        print(
+            "no-answer drops and observer give-ups by bundle id (counter, reason, code, max nodes):"
+        )
         for (bundle, counter, reason, code), n in sorted(
             self.rows.items(), key=lambda kv: (kv[0][0], -kv[1])
         ):
@@ -278,6 +289,15 @@ def bench_textedit(edits: int) -> None:
 # --- observe / revoke ---------------------------------------------------------------------
 
 
+def bundle_of(pid: int) -> str:
+    """The bundle id of a running pid (metadata only), or the pid if it has gone."""
+    from AppKit import NSRunningApplication
+
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    bundle = None if app is None else app.bundleIdentifier()
+    return str(bundle) if bundle else f"pid {pid}"
+
+
 def bench_observe(seconds: float, *, revoke: bool) -> None:
     import signal
 
@@ -289,11 +309,12 @@ def bench_observe(seconds: float, *, revoke: bool) -> None:
     secure_input, secure_field = interim_guards()
     publisher = CountingPublisher()
     live = build_live(lambda loop: publisher, secure_input=secure_input, secure_field=secure_field)
-    tally = NoAnswerTally()
-    service_log = logging.getLogger("seesaw.capture.service")
-    service_log.addHandler(tally)
-    if not service_log.isEnabledFor(logging.INFO):
-        service_log.setLevel(logging.INFO)
+    tally = NoAnswerTally(bundle_of)
+    for name in ("seesaw.capture.service", "seesaw.capture.observer"):
+        logger = logging.getLogger(name)
+        logger.addHandler(tally)
+        if not logger.isEnabledFor(logging.INFO):
+            logger.setLevel(logging.INFO)
     body: list[float] = []
 
     def timed(pid: int, name: str) -> None:

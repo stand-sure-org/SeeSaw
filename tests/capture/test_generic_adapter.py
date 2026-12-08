@@ -418,21 +418,67 @@ def test_opt_in_generic_web_adapter_reads_a_web_area() -> None:
     assert adapter.adapter_id == "generic-web"
 
 
-def test_parent_chain_is_bounded_and_a_cycle_ends() -> None:
+def _assert_nothing_published(ex: Extraction, element: FakeNode) -> None:
+    assert ex.unsupported_browser
+    assert (ex.title, ex.document, ex.url, ex.text) == (None, None, None, None)
+    assert "AXSelectedText" not in element.reads
+    assert "AXValue" not in element.reads
+    assert "unsupported_browser" in ex.reasons
+
+
+def _chain(top: FakeNode, depth: int, element: FakeNode) -> list[FakeNode]:
+    """``depth`` AXGroups between ``top`` and ``element``, linked upward by ``AXParent``."""
+    nodes, parent = [], top
+    for _ in range(depth):
+        node = FakeNode(role="AXGroup", attrs={"AXParent": parent})
+        nodes.append(node)
+        parent = node
+    element.attrs["AXParent"] = parent
+    return nodes
+
+
+def test_parent_cycle_is_unproven_so_unsupported_browser() -> None:
+    """PR #24 review round 2: a chain that never reaches the window proves nothing."""
     a = FakeNode(role="AXGroup")
     b = FakeNode(role="AXGroup", attrs={"AXParent": a})
     a.attrs["AXParent"] = b
     element = text_area(value="plain")
     element.attrs["AXParent"] = a
-    ex = extract(FakeAxReader(window=window(), element=element))
+    _assert_nothing_published(extract(FakeAxReader(window=window(), element=element)), element)
+
+
+def test_web_area_deeper_than_max_depth_is_still_unsupported_browser() -> None:
+    win = window("Bank statement - Private Browsing")
+    web = FakeNode(role="AXWebArea", attrs={"AXParent": win})
+    element = text_area(value="balance 1,000", selected="account 12345678")
+    _chain(web, LIMITS.max_depth + 8, element)
+    _assert_nothing_published(extract(FakeAxReader(window=win, element=element)), element)
+
+
+@pytest.mark.parametrize("hop", [0, 1, 5, 20])
+def test_parent_timeout_at_any_hop_publishes_nothing(hop: int) -> None:
+    win = window("Bank statement - Private Browsing", document="file:///x")
+    element = text_area(value="x")
+    nodes = _chain(win, 25, element)
+    timed = element if hop == 0 else nodes[-hop]
+    timed.timeouts = frozenset({"AXParent"})
+    TIMEOUTS_SERVED.clear()
+    ex = extract(FakeAxReader(window=win, element=element))
+    _assert_nothing_published(ex, element)
+    assert ex.health == "timeout"
+
+
+def test_native_chain_reaching_the_window_is_read() -> None:
+    """No over-blocking: a native app whose chain ends at its AXWindow within the limit."""
+    win = window("Notes")
+    element = text_area(value="plain")
+    _chain(win, 10, element)
+    ex = extract(FakeAxReader(window=win, element=element))
+    assert not ex.unsupported_browser
+    assert (ex.title, ex.text) == ("Notes", "plain")
+
+
+def test_element_without_a_parent_attribute_is_read() -> None:
+    ex = extract(FakeAxReader(window=window("Notes"), element=text_area(value="plain")))
     assert not ex.unsupported_browser
     assert ex.text == "plain"
-
-
-def test_parent_timeout_ends_the_extraction_without_reading_text() -> None:
-    element = text_area(value="x", timeouts=frozenset({"AXParent"}))
-    TIMEOUTS_SERVED.clear()
-    ex = extract(FakeAxReader(window=window(), element=element))
-    assert ex.text is None
-    assert ex.health in ("partial", "timeout")
-    assert "AXValue" not in element.reads

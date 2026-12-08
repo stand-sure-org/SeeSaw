@@ -8,10 +8,12 @@ all further AX calls for the extraction. Secure fields are never read.
 
 **Unknown browsers (PR #24 review, defence in depth).** Before any text read, the focused
 element and its ``AXParent`` chain (at most ``max_depth`` hops, up to the window) are checked
-for an ``AXWebArea``. One found means a web page in an app with no browser adapter, so no
-private-window check: the extraction carries nothing and is flagged ``unsupported_browser``,
-which the service drops and counts. Electron apps show web areas too; the owner opts one in
-with an override to ``generic-web``, the same adapter with the check off.
+for an ``AXWebArea``. A chain that does not provably end without one (too deep, a cycle, a
+timeout) counts as one (fail closed). One found means a web page in an app with no browser
+adapter, so no private-window check: the extraction carries nothing (no title or document
+either) and is flagged ``unsupported_browser``, which the service drops and counts.
+Electron apps show web areas too; the owner opts one in with an override to ``generic-web``,
+the same adapter with the check off.
 """
 
 from __future__ import annotations
@@ -76,7 +78,7 @@ class GenericAdapter:
                 text=None,
                 text_source="none",
                 truncated=False,
-                health="empty",
+                health="timeout" if probe.timed_out else "empty",
                 reasons=probe.reasons,
                 nodes_visited=probe.nodes_visited,
                 unsupported_browser=True,
@@ -99,21 +101,28 @@ class GenericAdapter:
         )
 
     def _in_web_area(self, node: AxNode | None, probe: Probe) -> bool:
-        """The node or one of its ancestors is an ``AXWebArea``. Bounded by ``max_depth`` hops
-        (a cyclic parent chain ends there); a timeout ends it (the caller then reads nothing)."""
+        """Whether the node may be inside an ``AXWebArea``. Fail closed (PR #24 review round
+        2): "no" only when the ``AXParent`` chain provably ends, at the window or application
+        or at a node with no parent, without passing a web area. A chain longer than
+        ``max_depth`` hops (deep pages, or a cycle), a timeout, or a parent that is not a node
+        count as "yes". A secure field is never touched, not even for its parent (the
+        secure-field guard drops that frame)."""
         for _ in range(self.limits.max_depth):
             if node is None or node.role in STOP_ROLES or is_secure(node):
-                return False  # a secure field is never touched, not even for its parent
+                return False
             if node.role == WEB_AREA:
                 return True
             parent = probe.attr(node, "AXParent")
-            if probe.timed_out or parent is None or parent is TIMED_OUT:
+            if probe.timed_out or parent is TIMED_OUT:
+                return True
+            if parent is None:
                 return False
             if not hasattr(parent, "attr"):
-                return False
+                return True
             probe.nodes_visited += 1
             node = parent  # type: ignore[assignment]
-        return False
+        probe.limit("depth_limit")
+        return True
 
     def _text(self, node: AxNode | None, probe: Probe) -> tuple[str | None, TextSource, bool]:
         if node is None:

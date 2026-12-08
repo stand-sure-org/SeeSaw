@@ -175,3 +175,19 @@ def test_generic_web_is_available_to_overrides() -> None:
     r = default_registry({"com.tinyspeck.slackmacgap": "generic-web"})
     assert r("com.tinyspeck.slackmacgap").adapter_id == "generic-web"
     assert r("com.example.other").adapter_id == "generic"
+
+
+def test_parent_timeout_in_an_unknown_app_publishes_nothing_and_is_counted() -> None:
+    """PR #24 review round 2: a timed-out AXParent read published the window title."""
+    win = window("Statement - Private Browsing")
+    element = text_area(value="balance 1,000", timeouts=frozenset({"AXParent"}))
+    r = rig(reader=FakeAxReader(window=win, element=element), resolver=default_registry())
+    app = AppInfo(pid=TERMINAL.pid, bundle_id="com.example.unknownbrowser", name="Unknown")
+    r.service.on_launch(app)
+    r.service.signal(app.pid, "AXFocusedUIElementChanged")
+    r.clock.advance(1000)
+    r.service.step()
+    pub = FakePublisher()
+    asyncio.run(r.service.flush(pub))
+    assert pub.sent == []
+    assert r.service.counters()["unsupported_browser"] == 1

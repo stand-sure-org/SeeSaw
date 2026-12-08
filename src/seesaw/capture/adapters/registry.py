@@ -46,9 +46,12 @@ class AdapterRegistry:
         overrides: Mapping[str, str] | None = None,
         extra: Sequence[AppAdapter] = (),
     ) -> None:
-        """``extra`` adapters have no default route; overrides may name them."""
+        """``extra`` adapters have no default route; overrides may name them. A routed or extra
+        adapter may share the fallback's id (the explicitly routed ``generic``, which skips the
+        unknown-browser guard, PR #24); an override naming that id then gets it, not the
+        fallback, so only unrouted apps meet the guard."""
         self._fallback = fallback
-        by_id: dict[str, AppAdapter] = {fallback.adapter_id: fallback}
+        by_id: dict[str, AppAdapter] = {}
         for adapter in extra:
             if by_id.setdefault(adapter.adapter_id, adapter) is not adapter:
                 raise ValueError(f"adapter id {adapter.adapter_id!r} used by two adapters")
@@ -63,6 +66,7 @@ class AdapterRegistry:
             if key in table:
                 raise ValueError(f"duplicate bundle id {bundle_id!r} in adapter routes")
             table[key] = adapter
+        by_id.setdefault(fallback.adapter_id, fallback)
         seen: set[str] = set()
         for bundle_id, adapter_id in (overrides or {}).items():
             key = _key(bundle_id)
@@ -91,18 +95,41 @@ class AdapterRegistry:
         return MappingProxyType({k: a.adapter_id for k, a in self._table.items()})
 
 
+WEB_IDE_BUNDLE_IDS = (
+    "com.microsoft.VSCode",  # not verified on a local install (DESIGN 4)
+    "com.google.antigravity-ide",
+)
+"""Electron editors routed to ``generic-web``: they show web areas but have no private
+windows (owner decision, PR #24)."""
+
+NATIVE_IDE_BUNDLE_IDS = (
+    "com.jetbrains.rider",
+    "com.jetbrains.goland",
+    "com.jetbrains.pycharm",
+    "com.jetbrains.pycharm.ce",  # not verified on a local install
+    "com.jetbrains.intellij",  # not verified on a local install
+    "com.jetbrains.intellij.ce",  # not verified on a local install
+    "com.jetbrains.WebStorm",
+    "com.jetbrains.CLion",  # not verified on a local install
+    "com.jetbrains.datagrip",
+    "com.jetbrains.rustrover",
+)
+"""JetBrains IDEs routed to ``generic`` without the unknown-browser guard: native, not
+browsers, and their AX trees are too large for the window scan to cover (owner decision)."""
+
+
 def default_registry(overrides: Mapping[str, str] | None = None) -> AdapterRegistry:
     """The registry capture runs with: the terminals (K3) share one ``TerminalAdapter``; Chrome,
     Edge, Brave and Vivaldi get the Chromium browser adapter (id ``browser``, which a config
     override can give to another Chromium browser) and Safari its own (id ``safari``, no
-    wake) (K4)."""
+    wake) (K4). Electron editors get ``generic-web`` and JetBrains IDEs an explicitly routed
+    ``generic`` (PR #24); every other app falls back to ``generic`` with the unknown-browser
+    guard."""
     terminal = TerminalAdapter()
+    generic_web = GenericAdapter(adapter_id="generic-web", allow_web_area=True)
     routes: dict[str, AppAdapter] = dict.fromkeys(TERMINAL_BUNDLE_IDS, terminal)
     routes.update(dict.fromkeys(CHROMIUM_BUNDLE_IDS, chromium_adapter()))
     routes.update(dict.fromkeys(SAFARI_BUNDLE_IDS, safari_adapter()))
-    return AdapterRegistry(
-        GenericAdapter(),
-        routes=routes,
-        overrides=overrides,
-        extra=(GenericAdapter(adapter_id="generic-web", allow_web_area=True),),
-    )
+    routes.update(dict.fromkeys(WEB_IDE_BUNDLE_IDS, generic_web))
+    routes.update(dict.fromkeys(NATIVE_IDE_BUNDLE_IDS, GenericAdapter(allow_web_area=True)))
+    return AdapterRegistry(GenericAdapter(), routes=routes, overrides=overrides)

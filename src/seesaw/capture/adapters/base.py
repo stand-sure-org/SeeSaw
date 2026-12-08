@@ -110,33 +110,45 @@ def walk(
     ``depth_limit`` or ``fanout_limit``. The first timeout (a child list, or any read
     ``match`` makes through ``probe``) stops the walk: the app is not answering, and each
     further read could cost another messaging timeout."""
+    return search(root, match, limits, probe)[0]
+
+
+def search(
+    root: AxNode, match: Callable[[AxNode, Probe], bool], limits: WalkLimits, probe: Probe
+) -> tuple[AxNode | None, bool]:
+    """``walk``, also saying whether a miss is proof: ``(None, True)`` only when every node
+    below ``root`` was visited (no cap hit, no timeout). A cap or a timeout gives
+    ``(None, False)``; a match gives ``(node, True)``."""
     queue: deque[tuple[AxNode, int]] = deque([(root, 0)])
     visited = 0
+    complete = True
     while queue:
         node, depth = queue.popleft()
         if depth >= limits.max_depth:
             probe.limit("depth_limit")
+            complete = False
             continue
         kids = node.children(limits.max_children + 1)
         if kids is TIMED_OUT:
             probe.timeout("children_timeout")
-            return None
+            return None, False
         taken = list(islice(kids, limits.max_children + 1))  # the reader may ignore limit
         if len(taken) > limits.max_children:
             probe.limit("fanout_limit")
+            complete = False
             taken = taken[: limits.max_children]
         for child in taken:
             if visited >= limits.max_nodes:
                 probe.limit("node_budget")
-                return None
+                return None, False
             visited += 1
             probe.nodes_visited += 1
             if match(child, probe):
-                return child
+                return child, True
             if probe.timed_out:
-                return None
+                return None, False
             queue.append((child, depth + 1))
-    return None
+    return None, complete
 
 
 _WHITESPACE = re.compile(r"\s")
@@ -273,6 +285,7 @@ class Focus:
     title: str | None = None
     document: str | None = None
     element: AxNode | None = None
+    window: AxNode | None = None
 
 
 def _is_focused(node: AxNode, probe: Probe) -> bool:
@@ -293,6 +306,7 @@ def resolve_focus(reader: AxReader, pid: int, limits: WalkLimits, probe: Probe) 
         probe.timeout("window_timeout")
         return focus
     if win is not None:
+        focus.window = win
         probe.nodes_visited += 1
         focus.title = probe.text(win, "AXTitle")
         if probe.timed_out:

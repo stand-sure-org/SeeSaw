@@ -7,11 +7,16 @@ import json
 import logging
 
 import pytest
-from ax_fakes import FakeAxReader, text_area, window
+from ax_fakes import FakeAxReader, FakeNode, Many, text_area, window
 from capture_fakes import TERMINAL, FakeAdapter, FakePublisher, rig
 
 from seesaw.capture.adapters.generic import GenericAdapter
-from seesaw.capture.adapters.registry import AdapterRegistry, default_registry
+from seesaw.capture.adapters.registry import (
+    NATIVE_IDE_BUNDLE_IDS,
+    WEB_IDE_BUNDLE_IDS,
+    AdapterRegistry,
+    default_registry,
+)
 from seesaw.capture.ports import AdapterResolver, AppInfo
 from seesaw.contracts.models import RawEvent
 
@@ -116,6 +121,18 @@ def test_default_registry_falls_back_to_generic() -> None:
         "com.vivaldi.vivaldi.snapshot": "browser",
         "com.apple.safari": "safari",
         "com.apple.safaritechnologypreview": "safari",
+        "com.microsoft.vscode": "generic-web",
+        "com.google.antigravity-ide": "generic-web",
+        "com.jetbrains.rider": "generic",
+        "com.jetbrains.goland": "generic",
+        "com.jetbrains.pycharm": "generic",
+        "com.jetbrains.pycharm.ce": "generic",
+        "com.jetbrains.intellij": "generic",
+        "com.jetbrains.intellij.ce": "generic",
+        "com.jetbrains.webstorm": "generic",
+        "com.jetbrains.clion": "generic",
+        "com.jetbrains.datagrip": "generic",
+        "com.jetbrains.rustrover": "generic",
     }
 
 
@@ -191,3 +208,79 @@ def test_parent_timeout_in_an_unknown_app_publishes_nothing_and_is_counted() -> 
     asyncio.run(r.service.flush(pub))
     assert pub.sent == []
     assert r.service.counters()["unsupported_browser"] == 1
+
+
+# --- PR #24 owner decisions: editors are routed, so they never meet the guard -----------------
+
+
+@pytest.mark.parametrize(
+    ("bundle_id", "adapter_id"),
+    [
+        ("com.microsoft.VSCode", "generic-web"),
+        ("com.google.antigravity-ide", "generic-web"),
+        ("com.jetbrains.rider", "generic"),
+        ("com.jetbrains.goland", "generic"),
+        ("com.jetbrains.pycharm", "generic"),
+        ("com.jetbrains.pycharm.ce", "generic"),
+        ("com.jetbrains.intellij", "generic"),
+        ("com.jetbrains.WebStorm", "generic"),
+        ("com.jetbrains.CLion", "generic"),
+        ("com.jetbrains.datagrip", "generic"),
+        ("com.jetbrains.rustrover", "generic"),
+    ],
+)
+def test_editors_are_routed(bundle_id: str, adapter_id: str) -> None:
+    registry = default_registry()
+    assert registry(bundle_id).adapter_id == adapter_id
+    assert _key_of(bundle_id) in registry.routes
+
+
+def _key_of(bundle_id: str) -> str:
+    return bundle_id.strip().casefold()
+
+
+def test_every_listed_editor_is_routed_and_unrouted_apps_keep_the_guard() -> None:
+    registry = default_registry()
+    for bundle_id in (*WEB_IDE_BUNDLE_IDS, *NATIVE_IDE_BUNDLE_IDS):
+        assert registry(bundle_id).allow_web_area  # type: ignore[attr-defined]
+    fallback = registry("com.example.unknown")
+    assert fallback.adapter_id == "generic"
+    assert not fallback.allow_web_area  # type: ignore[attr-defined]
+    assert registry("com.jetbrains.rider") is not fallback
+
+
+def test_an_override_to_generic_is_an_explicit_route_without_the_guard() -> None:
+    registry = default_registry({"com.example.native": "generic"})
+    assert not registry("com.example.unrouted").allow_web_area  # type: ignore[attr-defined]
+    assert registry("com.example.native").allow_web_area  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("bundle_id", ["com.jetbrains.rider", "com.microsoft.VSCode"])
+def test_a_routed_editor_with_a_huge_window_tree_is_not_dropped(bundle_id: str) -> None:
+    kids = Many(10**6, lambda i: FakeNode(role="AXGroup", kids=[FakeNode(role="AXWebArea")]))
+    win = window("Project - main.py", kids=kids)
+    element = text_area(value="def main(): ...")
+    element.attrs["AXParent"] = win
+    ex = default_registry()(bundle_id).extract(FakeAxReader(window=win, element=element), 1)
+    assert not ex.unsupported_browser
+    assert (ex.title, ex.text) == ("Project - main.py", "def main(): ...")
+    assert kids.made == 0  # no window scan for a routed app
+
+
+def test_address_bar_in_an_unknown_browser_is_dropped_through_the_service() -> None:
+    field = FakeNode(role="AXTextField", attrs={"AXValue": "bank.example/statement"})
+    toolbar = FakeNode(role="AXToolbar", kids=[field])
+    win = window("Bank - Private Browsing", kids=[toolbar, FakeNode(role="AXWebArea")])
+    field.attrs["AXParent"] = toolbar
+    toolbar.attrs["AXParent"] = win
+    r = rig(reader=FakeAxReader(window=win, element=field), resolver=default_registry())
+    app = AppInfo(pid=TERMINAL.pid, bundle_id="com.example.newchromiumfork", name="Fork")
+    r.service.on_launch(app)
+    r.service.signal(app.pid, "AXFocusedUIElementChanged")
+    r.clock.advance(1000)
+    r.service.step()
+    pub = FakePublisher()
+    asyncio.run(r.service.flush(pub))
+    assert pub.sent == []
+    assert r.service.counters()["unsupported_browser"] == 1
+    assert "AXValue" not in field.reads

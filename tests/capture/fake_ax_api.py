@@ -6,11 +6,11 @@ CI: messaging timeouts, the deadline, the node budget, error mapping, and the se
 rule. Every IPC call is recorded in order (``calls``), so a test can prove that a secure
 element's value was never requested, not just never returned.
 
-Time is fake: a call costs ``cost_s``; a hung element (or a hung attribute) costs the
-messaging timeout last set on that element and answers ``kAXErrorCannotComplete``, as a
-``SIGSTOP``-ed TextEdit does (DESIGN 4 "Real AX reader as built"). An element with no
-timeout set costs the system default of 6 s, so a missing ``set_timeout`` shows up as a
-blown deadline.
+Time is fake: a call costs ``cost_s``. A call slower than its element's messaging timeout,
+or one to a hung element (or attribute), costs that timeout and answers
+``kAXErrorCannotComplete``, as HIServices does and as a ``SIGSTOP``-ed TextEdit does
+(DESIGN 4 "Real AX reader as built"). An element with no timeout set costs the system
+default of 6 s, so a missing ``set_timeout`` shows up as a blown deadline.
 """
 
 from __future__ import annotations
@@ -141,8 +141,10 @@ class FakeAxApi:
         self.sequence.append((kind, el))
         if name in el.raises:
             raise RuntimeError("bridge failure")
-        if el.hung or name in el.hung_attrs:
-            self.clock.t += self._timeout.get(id(el), SYSTEM_DEFAULT_TIMEOUT_S)
+        timeout = self._timeout.get(id(el), SYSTEM_DEFAULT_TIMEOUT_S)
+        if el.hung or name in el.hung_attrs or self.cost_s > timeout:
+            # a hung app, or one slower than the messaging timeout: the call gives up then
+            self.clock.t += timeout
             return AX_CANNOT_COMPLETE
         self.clock.t += self.cost_s
         if name in el.errors:

@@ -26,7 +26,7 @@ from ax_fakes import FakeAxReader, FakeNode, text_area, window
 from fake_ax_api import textedit_like
 
 from seesaw.capture.adapters.registry import default_registry
-from seesaw.capture.axreader import FrameReaders
+from seesaw.capture.axreader import AxFrames
 from seesaw.capture.ports import TIMED_OUT, AxReader
 
 TEXT = "SeeSaw K5 contract probe: hello from TextEdit"
@@ -79,7 +79,7 @@ def _port_fake(title: str) -> World:
 
 def _fake_api(title: str) -> World:
     api, _, _ = textedit_like(PID, title=title, text=TEXT)
-    readers = FrameReaders(api, clock=api.clock)
+    readers = AxFrames(api, clock=api.clock).reader
 
     @contextmanager
     def hang() -> Iterator[None]:
@@ -93,7 +93,7 @@ def _fake_api(title: str) -> World:
     def secure() -> tuple[AxReader, int, Callable[[], list[str]]]:
         sapi, _, field = textedit_like(PID, secure=True)
         return (
-            FrameReaders(sapi, clock=sapi.clock)(),
+            AxFrames(sapi, clock=sapi.clock).reader(),
             PID,
             lambda: sapi.reads_of(field),
         )
@@ -122,11 +122,11 @@ def live_textedit(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[in
 def _live(pid: int, title: str) -> World:
     from ax_live import stopped
 
-    from seesaw.capture.pyobjc_ax import frame_readers
+    from seesaw.capture.pyobjc_ax import ax_frames
 
     return World(
         name="reader_pyobjc_live",
-        readers=frame_readers(),
+        readers=ax_frames().reader,
         pid=pid,
         title=title,
         hang=lambda: stopped(pid),

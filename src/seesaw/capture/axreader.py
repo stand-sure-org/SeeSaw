@@ -4,8 +4,11 @@
 the handful of HIServices calls it needs. The PyObjC implementation of ``AxApi`` lives in
 ``seesaw.capture.pyobjc_ax`` and is imported lazily, so this module (and every test of it,
 against a recording fake) runs anywhere. One reader serves one frame: its deadline starts
-when it is made and its node budget is its own, so make a new one per frame (the service
-takes a factory, ``CaptureService(frame_reader=...)``).
+when it is made and its node budget is its own. ``AxFrames`` starts a frame: every reader
+from that frame also stops at the frame's deadline, so the whole frame (prepare, both
+secure-field guards, the extraction) holds the worker for ``deadline_s + guard_reserve_s``
+at most, and only the guard after the extraction may use the reserve
+(``CaptureService(frames=...)``).
 
 Rules (DESIGN 4 "Real AX reader as built"):
 
@@ -124,10 +127,16 @@ class ReaderLimits:
     a parent chain and a few singles fit); this catches an adapter that forgets its caps."""
     min_timeout_s: float = 0.01
     """Less time than this left: no call (a 0 timeout would mean the 6 s default)."""
+    guard_reserve_s: float = 0.15
+    """Frame time kept back for the secure-field guard after the extraction (its focus,
+    role and subrole reads), so a greedy extraction cannot starve it. The frame's budget is
+    ``deadline_s + guard_reserve_s``."""
 
     def __post_init__(self) -> None:
         if not 0 < self.min_timeout_s <= self.timeout_s <= self.deadline_s:
             raise ValueError("need 0 < min_timeout_s <= timeout_s <= deadline_s")
+        if not 0 <= self.guard_reserve_s <= self.deadline_s:
+            raise ValueError("guard_reserve_s must be between 0 and deadline_s")
         if self.max_nodes < 1:
             raise ValueError("max_nodes must be >= 1")
 
@@ -167,12 +176,16 @@ class BoundedAxReader:
         *,
         limits: ReaderLimits = ReaderLimits(),
         clock: Callable[[], float] = time.monotonic,
+        deadline_at: float | None = None,
     ) -> None:
+        """``deadline_at`` (on ``clock``) caps the reader's own deadline: the frame's."""
         self._api = api
         self._limits = limits
         self._clock = clock
         self._start = clock()
         self._deadline = self._start + limits.deadline_s
+        if deadline_at is not None:
+            self._deadline = min(self._deadline, deadline_at)
         self._apps: dict[int, _Node] = {}
         self._pid = 0
         self.nodes = 0
@@ -356,9 +369,29 @@ class BoundedAxReader:
         )
 
 
-class FrameReaders:
-    """``() -> BoundedAxReader`` with a fresh deadline and node budget per call: what
-    ``CaptureService(frame_reader=...)`` takes. The ``AxApi`` is shared."""
+class AxFrame:
+    """One frame (implements ``ports.AxFrame``): a fresh reader per AX use, all stopping at
+    the frame's deadline; the closing reader (the guard after) at the deadline plus the
+    reserve."""
+
+    def __init__(self, frames: AxFrames) -> None:
+        self._frames = frames
+        start = frames.clock()
+        self.deadline_at = start + frames.limits.deadline_s
+        self.closing_at = self.deadline_at + frames.limits.guard_reserve_s
+
+    def reader(self, *, closing: bool = False) -> BoundedAxReader:
+        f = self._frames
+        return BoundedAxReader(
+            f.api,
+            limits=f.limits,
+            clock=f.clock,
+            deadline_at=self.closing_at if closing else self.deadline_at,
+        )
+
+
+class AxFrames:
+    """Starts frames over one shared ``AxApi``: what ``CaptureService(frames=...)`` takes."""
 
     def __init__(
         self,
@@ -371,5 +404,9 @@ class FrameReaders:
         self.limits = limits
         self.clock = clock
 
-    def __call__(self) -> BoundedAxReader:
-        return BoundedAxReader(self.api, limits=self.limits, clock=self.clock)
+    def __call__(self) -> AxFrame:
+        return AxFrame(self)
+
+    def reader(self) -> BoundedAxReader:
+        """A reader in a frame of its own (tools and tests)."""
+        return self().reader()

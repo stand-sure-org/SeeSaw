@@ -200,7 +200,8 @@ def rig(
     denylist: Denylist | None = None,
     reader: AxReader | None = None,
     resolver: AdapterResolver | None = None,
-    frame_reader: Callable[[], AxReader] | None = None,
+    frames: Callable[[], Any] | None = None,
+    secure_field: Callable[[AxReader, int], bool] | None = None,
 ) -> Rig:
     """``reader`` and ``resolver`` swap in K2's fake AX trees and the real registry."""
     clock = FakeClock()
@@ -208,7 +209,7 @@ def rig(
     adapter = adapter or FakeAdapter()
     observers = FakeObservers()
     secure_input = Guard()
-    secure_field = Guard()
+    secure_field = secure_field or Guard()
     service = CaptureService(
         reader=reader,
         adapters=resolver or (lambda bundle_id: adapter),
@@ -220,6 +221,6 @@ def rig(
         new_id=Ids(),
         denylist=denylist or Denylist.default(),
         config=config or CaptureConfig(),
-        frame_reader=frame_reader,
+        frames=frames,
     )
     return Rig(service, clock, reader, adapter, observers, secure_input, secure_field)

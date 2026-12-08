@@ -18,8 +18,8 @@ from typing import Any
 from seesaw.capture.axreader import (
     AX_ILLEGAL_ARGUMENT,
     AX_SUCCESS,
+    AxFrames,
     ElementRef,
-    FrameReaders,
     ReaderLimits,
 )
 
@@ -108,6 +108,6 @@ def is_trusted() -> bool:
     return bool(AS.AXIsProcessTrusted())
 
 
-def frame_readers(limits: ReaderLimits | None = None) -> FrameReaders:
-    """Per-frame readers over one shared ``PyObjCAxApi`` (imports PyObjC now)."""
-    return FrameReaders(PyObjCAxApi(), limits=limits or ReaderLimits())
+def ax_frames(limits: ReaderLimits | None = None) -> AxFrames:
+    """Frames over one shared ``PyObjCAxApi`` (imports PyObjC now)."""
+    return AxFrames(PyObjCAxApi(), limits=limits or ReaderLimits())

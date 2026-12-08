@@ -611,3 +611,36 @@ def test_element_ref_is_opaque() -> None:
 def test_limits_reject_unsafe_values(kw: dict[str, float]) -> None:
     with pytest.raises(ValueError, match=r"must be|need"):
         ReaderLimits(**kw)  # type: ignore[arg-type]
+
+
+def test_frame_readers_share_the_frame_deadline_and_only_closing_gets_the_reserve() -> None:
+    from seesaw.capture.axreader import AxFrames
+
+    api, _, _ = textedit_like()
+    limits = ReaderLimits()
+    frame = AxFrames(api, limits=limits, clock=api.clock)()
+    api.clock.t += 0.3  # prepare and the guard before spent 300 ms
+    extract = frame.reader()
+    closing = frame.reader(closing=True)
+    api.clock.t += 0.095  # 5 ms of the frame deadline left: below the 10 ms floor
+    assert extract.focused_window(PID) is TIMED_OUT
+    assert extract.exhausted == "deadline"
+    assert is_node(closing.focused_window(PID))  # the reserve is still there
+    api.clock.t += limits.guard_reserve_s
+    assert frame.reader(closing=True).focused_window(PID) is TIMED_OUT
+
+
+def test_a_frame_reader_keeps_its_own_deadline_too() -> None:
+    from seesaw.capture.axreader import BoundedAxReader as Reader
+
+    api, _, _ = textedit_like()
+    reader = Reader(api, limits=ReaderLimits(), clock=api.clock, deadline_at=api.clock.t + 10)
+    api.clock.t += 0.395
+    assert reader.focused_window(PID) is TIMED_OUT
+
+
+def test_reserve_must_fit_the_deadline() -> None:
+    with pytest.raises(ValueError, match="guard_reserve_s"):
+        ReaderLimits(guard_reserve_s=-0.1)
+    with pytest.raises(ValueError, match="guard_reserve_s"):
+        ReaderLimits(guard_reserve_s=1.0)

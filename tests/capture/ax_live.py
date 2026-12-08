@@ -37,7 +37,7 @@ def _alive(pid: int) -> bool:
 @contextmanager
 def textedit(path: Path, timeout_s: float = 15.0) -> Iterator[int]:
     """Open ``path`` in a new TextEdit instance; yield its pid once its window answers AX."""
-    from seesaw.capture.pyobjc_ax import frame_readers
+    from seesaw.capture.pyobjc_ax import ax_frames
 
     before = _textedit_pids()
     subprocess.run(  # noqa: S603 - fixed argv, absolute path
@@ -53,7 +53,7 @@ def textedit(path: Path, timeout_s: float = 15.0) -> Iterator[int]:
     if not pid:
         raise RuntimeError("TextEdit did not start")
     try:
-        readers = frame_readers()
+        readers = ax_frames().reader
         while time.monotonic() < end:
             window = readers().focused_window(pid)
             if hasattr(window, "attr") and window.attr("AXTitle") == path.name:  # type: ignore[union-attr]

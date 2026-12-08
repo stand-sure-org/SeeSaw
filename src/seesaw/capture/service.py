@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NoReturn
 
@@ -25,6 +24,8 @@ from seesaw.capture.debounce import Burst, Debouncer
 from seesaw.capture.ports import (
     AdapterResolver,
     AppInfo,
+    AxFrame,
+    AxFrames,
     AxReader,
     Clock,
     IdFactory,
@@ -132,14 +133,15 @@ class CaptureService:
         new_id: IdFactory,
         denylist: Denylist,
         config: CaptureConfig = CaptureConfig(),
-        frame_reader: Callable[[], AxReader] | None = None,
+        frames: AxFrames | None = None,
     ) -> None:
-        """``frame_reader`` (K5) makes a fresh reader for each AX use in a frame: prepare,
-        the secure-field guard before and after the extraction, and the extraction. The
-        real reader's 400 ms deadline and node budget are per reader, so a spent extraction
-        cannot fail the guard after it. Without one, ``reader`` serves every use."""
+        """``frames`` (K5) starts one AX frame per capture. Each AX use in it (prepare, the
+        secure-field guard before and after the extraction, the extraction) gets a fresh
+        reader, so a spent extraction cannot fail the guard after it, but all share the
+        frame's deadline, and only the guard after may use the reserve kept for it. Without
+        ``frames``, ``reader`` serves every use."""
         self._reader = reader
-        self._frame_reader = frame_reader
+        self._frames = frames
         self._adapters = adapters
         self._observers = observers
         self._scrubber = scrubber
@@ -270,25 +272,26 @@ class CaptureService:
         if app.bundle_id in self._denylist:
             raise _Drop("denylist")
         self._guard(app, "secure_input")
+        frame = None if self._frames is None else self._frames()  # after the cheap checks
         try:
             adapter = self._adapters(app.bundle_id)
             if pid not in self._prepared:
-                adapter.prepare(self._ax(), pid)
+                adapter.prepare(self._ax(frame), pid)
                 self._prepared.add(pid)
         except Exception as exc:
             self._extract_failed(app, "prepare", exc)
-        self._guard(app, "secure_field")
+        self._guard(app, "secure_field", frame)
 
         started = self._clock.monotonic_ms()
         try:
-            extraction = adapter.extract(self._ax(), pid)
+            extraction = adapter.extract(self._ax(frame), pid)
         except Exception as exc:
             self._extract_failed(app, "extract", exc)
         elapsed_ms = max(0, round(self._clock.monotonic_ms() - started))
 
         if extraction is None:
             raise _Drop("no_extraction")
-        self._guard(app, "secure_field")
+        self._guard(app, "secure_field", frame, closing=True)
         if extraction.private:
             raise _Drop("private_window")
         if extraction.unsupported_browser:
@@ -314,14 +317,16 @@ class CaptureService:
         self._guard(app, "secure_input")  # may have turned on during the extraction (DESIGN 5)
         return built
 
-    def _guard(self, app: AppInfo, reason: str) -> None:
+    def _guard(
+        self, app: AppInfo, reason: str, frame: AxFrame | None = None, *, closing: bool = False
+    ) -> None:
         """Drop the frame if the guard is up. A guard that raises counts as up (fail closed):
         the frame is dropped under the guard's own reason and ``guard_error`` is counted."""
         try:
             up = (
                 self._secure_input()
                 if reason == "secure_input"
-                else self._secure_field(self._ax(), app.pid)
+                else self._secure_field(self._ax(frame, closing=closing), app.pid)
             )
         except Exception as exc:
             self._counters["guard_error"] += 1
@@ -336,8 +341,8 @@ class CaptureService:
         if up:
             raise _Drop(reason)
 
-    def _ax(self) -> AxReader:
-        return self._reader if self._frame_reader is None else self._frame_reader()
+    def _ax(self, frame: AxFrame | None, *, closing: bool = False) -> AxReader:
+        return self._reader if frame is None else frame.reader(closing=closing)
 
     def _extract_failed(self, app: AppInfo, stage: str, exc: Exception) -> NoReturn:
         EXTRACT_FAILED(

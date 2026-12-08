@@ -1,0 +1,375 @@
+"""The real ``AxReader`` (K5): bounded, timeout-aware, never raises, guards secure nodes.
+
+``BoundedAxReader`` implements the capture ports (``AxReader``/``AxNode``) over ``AxApi``,
+the handful of HIServices calls it needs. The PyObjC implementation of ``AxApi`` lives in
+``seesaw.capture.pyobjc_ax`` and is imported lazily, so this module (and every test of it,
+against a recording fake) runs anywhere. One reader serves one frame: its deadline starts
+when it is made and its node budget is its own, so make a new one per frame (the service
+takes a factory, ``CaptureService(frame_reader=...)``).
+
+Rules (DESIGN 4 "Real AX reader as built"):
+
+- **Messaging timeout.** Before every call, the element's timeout is set to
+  ``min(timeout_s, time left)``. ``0`` would mean "the system default" (6 s), so with less
+  than ``min_timeout_s`` left the call is not made.
+- **Deadline and node budget.** Past either, every call answers ``TIMED_OUT`` with no IPC.
+  Never ``None`` or ``()``: the generic adapter reads "absent" as proof (no parent, no
+  children, no web area), so an exhausted reader must look like a hung app, not an empty one.
+- **Errors.** Only ``kAXErrorNoValue`` and ``kAXErrorAttributeUnsupported`` mean absent
+  (``None``, or a leaf for children). Everything else, ``kAXErrorCannotComplete`` included,
+  and any exception from the bridge, is ``TIMED_OUT`` ("no trustworthy answer").
+- **Secure nodes.** Role and subrole are read when a node is made, before it is handed out.
+  If either read does not answer, the call that would have produced the node answers
+  ``TIMED_OUT``, so ``role``/``subrole``/``is_secure`` are always known. On a secure node
+  (role or subrole ``AXSecureTextField``) only structural attributes are read; anything
+  else, ``AXValue`` and ``AXSelectedText`` included, is ``None`` with no IPC. The value
+  never enters this process.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Protocol
+
+from seesaw.capture.ports import TIMED_OUT, AxNode, TimedOut
+from seesaw.log import EVENTS
+
+log = logging.getLogger(__name__)
+
+# AXError.h
+AX_SUCCESS = 0
+AX_FAILURE = -25200
+AX_ILLEGAL_ARGUMENT = -25201
+AX_INVALID_ELEMENT = -25202
+AX_CANNOT_COMPLETE = -25204
+AX_ATTRIBUTE_UNSUPPORTED = -25205
+AX_API_DISABLED = -25211
+AX_NO_VALUE = -25212
+AX_PARAMETERIZED_UNSUPPORTED = -25213
+
+ABSENT = frozenset({AX_NO_VALUE, AX_ATTRIBUTE_UNSUPPORTED, AX_PARAMETERIZED_UNSUPPORTED})
+"""The only errors that mean "no such value". Everything else is ``TIMED_OUT``."""
+
+SECURE_ROLE = "AXSecureTextField"
+SECURE_READABLE = frozenset(
+    {"AXRole", "AXSubrole", "AXRoleDescription", "AXParent", "AXWindow",
+     "AXTopLevelUIElement", "AXFocused", "AXEnabled"}
+)  # fmt: skip
+"""All a secure node answers (deny by default): structure, never content or labels."""
+
+EXHAUSTED = EVENTS.define(
+    4008,
+    "capture_ax_exhausted",
+    logging.INFO,
+    "AX frame for pid {pid} stopped: {reason} after {nodes} nodes, {elapsed_ms} ms",
+)
+AX_ERROR = EVENTS.define(
+    4009,
+    "capture_ax_error",
+    logging.DEBUG,
+    "AX {call} {attribute} failed (code {code}, {error})",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ElementRef:
+    """An opaque ``AXUIElementRef`` handle: ``AxApi`` returns element values wrapped in one
+    so they cannot be mistaken for plain values, and takes them back unchanged."""
+
+    raw: object
+
+
+class AxApi(Protocol):
+    """The HIServices calls the reader makes (the PyObjC adapter implements it). Values come
+    back converted: ``str``, ``bool``, ``int``, ``float``, ``ElementRef`` or ``None``."""
+
+    def application(self, pid: int) -> ElementRef:
+        """``AXUIElementCreateApplication``: local, no IPC."""
+        ...
+
+    def set_timeout(self, ref: ElementRef, seconds: float) -> None:
+        """``AXUIElementSetMessagingTimeout``: local, no IPC."""
+        ...
+
+    def copy(self, ref: ElementRef, name: str) -> tuple[int, object]:
+        """``AXUIElementCopyAttributeValue`` -> (error, converted value)."""
+        ...
+
+    def copy_range(
+        self, ref: ElementRef, name: str, start: int, count: int
+    ) -> tuple[int, list[ElementRef]]:
+        """``AXUIElementCopyAttributeValues``: at most ``count`` elements cross IPC."""
+        ...
+
+    def count(self, ref: ElementRef, name: str) -> tuple[int, int]:
+        """``AXUIElementGetAttributeValueCount`` -> (error, count)."""
+        ...
+
+    def write(self, ref: ElementRef, name: str, value: object) -> int:
+        """``AXUIElementSetAttributeValue`` -> error."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class ReaderLimits:
+    timeout_s: float = 0.1
+    """Per-call messaging timeout (FR-003, DESIGN 3)."""
+    deadline_s: float = 0.4
+    """Per-frame extraction deadline (DESIGN 3)."""
+    max_nodes: int = 1024
+    """Per-frame node backstop. The adapters' own walks stop at 200 nodes each (two walks,
+    a parent chain and a few singles fit); this catches an adapter that forgets its caps."""
+    min_timeout_s: float = 0.01
+    """Less time than this left: no call (a 0 timeout would mean the 6 s default)."""
+
+    def __post_init__(self) -> None:
+        if not 0 < self.min_timeout_s <= self.timeout_s <= self.deadline_s:
+            raise ValueError("need 0 < min_timeout_s <= timeout_s <= deadline_s")
+        if self.max_nodes < 1:
+            raise ValueError("max_nodes must be >= 1")
+
+
+_PLAIN = (str, bool, int, float)
+
+
+class _Node:
+    __slots__ = ("_reader", "ref", "role", "secure", "subrole")
+
+    def __init__(
+        self, reader: BoundedAxReader, ref: ElementRef, role: str | None, subrole: str | None
+    ) -> None:
+        self._reader = reader
+        self.ref = ref
+        self.role = role
+        self.subrole = subrole
+        self.secure = SECURE_ROLE in (role, subrole)
+
+    @property
+    def is_secure(self) -> bool:
+        return self.secure
+
+    def attr(self, name: str) -> object | TimedOut | None:
+        return self._reader._attr(self, name)
+
+    def children(self, limit: int) -> Sequence[AxNode] | TimedOut:
+        return self._reader._children(self, limit)
+
+
+class BoundedAxReader:
+    """One frame's ``AxReader``. Not thread-safe; make one per frame per worker."""
+
+    def __init__(
+        self,
+        api: AxApi,
+        *,
+        limits: ReaderLimits = ReaderLimits(),
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._api = api
+        self._limits = limits
+        self._clock = clock
+        self._start = clock()
+        self._deadline = self._start + limits.deadline_s
+        self._apps: dict[int, _Node] = {}
+        self._pid = 0
+        self.nodes = 0
+        """Nodes made so far (the app node is free)."""
+        self.exhausted: str | None = None
+        """``"deadline"`` or ``"node_budget"`` once the frame ran out."""
+
+    # --- AxReader ------------------------------------------------------------------------
+
+    def app(self, pid: int) -> AxNode:
+        return self._app(pid)
+
+    def _app(self, pid: int) -> _Node:
+        node = self._apps.get(pid)
+        if node is None:
+            self._pid = pid
+            try:
+                ref = self._api.application(pid)
+            except Exception as exc:
+                self._error("create", "application", None, exc)
+                ref = ElementRef(None)
+            node = self._apps[pid] = _Node(self, ref, "AXApplication", None)
+        return node
+
+    def focused_window(self, pid: int) -> AxNode | TimedOut | None:
+        return self._focus(pid, "AXFocusedWindow")
+
+    def focused_element(self, pid: int) -> AxNode | TimedOut | None:
+        return self._focus(pid, "AXFocusedUIElement")
+
+    def set_attr(self, node: AxNode, name: str, value: object) -> bool | TimedOut:
+        if not isinstance(node, _Node) or node._reader is not self or node.secure:
+            return False
+        if not self._arm(node.ref):
+            return TIMED_OUT
+        try:
+            err = self._api.write(node.ref, name, value)
+        except Exception as exc:
+            self._error("write", name, None, exc)
+            return False
+        if err == AX_SUCCESS:
+            return True
+        if err == AX_CANNOT_COMPLETE:
+            return TIMED_OUT
+        self._error("write", name, err, None)
+        return False
+
+    # --- internals -----------------------------------------------------------------------
+
+    def _focus(self, pid: int, name: str) -> AxNode | TimedOut | None:
+        value = self._attr(self._app(pid), name)
+        if value is TIMED_OUT or isinstance(value, _Node):
+            return value
+        return None
+
+    def _attr(self, node: _Node, name: str) -> object | TimedOut | None:
+        if node.secure and name not in SECURE_READABLE:
+            return None
+        got = self._copy(node.ref, name)
+        if got is TIMED_OUT or got is None:
+            return got
+        if isinstance(got, ElementRef):
+            return self._make(got)
+        return got if isinstance(got, _PLAIN) else None
+
+    def _children(self, node: _Node, limit: int) -> Sequence[AxNode] | TimedOut:
+        if limit <= 0 or node.secure:
+            return ()
+        if not self._arm(node.ref):
+            return TIMED_OUT
+        try:
+            err, refs = self._api.copy_range(node.ref, "AXChildren", 0, limit)
+        except Exception as exc:
+            self._error("copy_range", "AXChildren", None, exc)
+            return TIMED_OUT
+        if err in ABSENT:
+            return ()
+        if err == AX_ILLEGAL_ARGUMENT:
+            # HIServices' answer to a ranged read on a leaf (K5 live probe, TextEdit). It is
+            # only a leaf if the count says so: "absent" is proof to the adapters.
+            return () if self._count(node.ref, "AXChildren") == 0 else TIMED_OUT
+        if err != AX_SUCCESS:
+            self._error("copy_range", "AXChildren", err, None)
+            return TIMED_OUT
+        refs = [r for r in refs[:limit] if isinstance(r, ElementRef)]
+        if len(refs) > self._limits.max_nodes - self.nodes:
+            self._exhaust("node_budget")
+            return TIMED_OUT
+        out: list[AxNode] = []
+        for ref in refs:
+            child = self._make(ref)
+            if child is TIMED_OUT:
+                return TIMED_OUT
+            out.append(child)
+        return tuple(out)
+
+    def _make(self, ref: ElementRef) -> _Node | TimedOut:
+        """Wrap an element, reading its role and subrole first (the secure-node rule)."""
+        if self.nodes >= self._limits.max_nodes:
+            self._exhaust("node_budget")
+            return TIMED_OUT
+        self.nodes += 1
+        role = self._copy(ref, "AXRole")
+        if role is TIMED_OUT:
+            return TIMED_OUT
+        subrole = self._copy(ref, "AXSubrole")
+        if subrole is TIMED_OUT:
+            return TIMED_OUT
+        return _Node(
+            self,
+            ref,
+            role if isinstance(role, str) else None,
+            subrole if isinstance(subrole, str) else None,
+        )
+
+    def _copy(self, ref: ElementRef, name: str) -> object | TimedOut | None:
+        if not self._arm(ref):
+            return TIMED_OUT
+        try:
+            err, value = self._api.copy(ref, name)
+        except Exception as exc:
+            self._error("copy", name, None, exc)
+            return TIMED_OUT
+        if err == AX_SUCCESS:
+            return value
+        if err in ABSENT:
+            return None
+        if err != AX_CANNOT_COMPLETE:
+            self._error("copy", name, err, None)
+        return TIMED_OUT
+
+    def _count(self, ref: ElementRef, name: str) -> int | TimedOut:
+        if not self._arm(ref):
+            return TIMED_OUT
+        try:
+            err, n = self._api.count(ref, name)
+        except Exception as exc:
+            self._error("count", name, None, exc)
+            return TIMED_OUT
+        if err in ABSENT:
+            return 0
+        if err != AX_SUCCESS or not isinstance(n, int) or isinstance(n, bool):
+            self._error("count", name, err, None)
+            return TIMED_OUT
+        return n
+
+    def _arm(self, ref: ElementRef) -> bool:
+        """Set the element's messaging timeout for the next call; False if no call may be
+        made (deadline or node budget spent)."""
+        if self.exhausted is not None or ref.raw is None:
+            return False  # a None ref must never reach PyObjC: CFGetTypeID(NULL) crashes
+        left = self._deadline - self._clock()
+        if left < self._limits.min_timeout_s:
+            self._exhaust("deadline")
+            return False
+        try:
+            self._api.set_timeout(ref, min(self._limits.timeout_s, left))
+        except Exception as exc:
+            self._error("set_timeout", "-", None, exc)
+            return False
+        return True
+
+    def _exhaust(self, reason: str) -> None:
+        if self.exhausted is None:
+            self.exhausted = reason
+            EXHAUSTED(
+                log,
+                pid=self._pid,
+                reason=reason,
+                nodes=self.nodes,
+                elapsed_ms=round((self._clock() - self._start) * 1000),
+            )
+
+    def _error(self, call: str, attribute: str, code: int | None, exc: Exception | None) -> None:
+        AX_ERROR(
+            log,
+            call=call,
+            attribute=attribute[:64],
+            code=code,
+            error=type(exc).__name__ if exc is not None else "",
+        )
+
+
+class FrameReaders:
+    """``() -> BoundedAxReader`` with a fresh deadline and node budget per call: what
+    ``CaptureService(frame_reader=...)`` takes. The ``AxApi`` is shared."""
+
+    def __init__(
+        self,
+        api: AxApi,
+        *,
+        limits: ReaderLimits = ReaderLimits(),
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.api = api
+        self.limits = limits
+        self.clock = clock
+
+    def __call__(self) -> BoundedAxReader:
+        return BoundedAxReader(self.api, limits=self.limits, clock=self.clock)

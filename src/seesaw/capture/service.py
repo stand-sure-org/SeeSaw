@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NoReturn
 
@@ -131,8 +132,14 @@ class CaptureService:
         new_id: IdFactory,
         denylist: Denylist,
         config: CaptureConfig = CaptureConfig(),
+        frame_reader: Callable[[], AxReader] | None = None,
     ) -> None:
+        """``frame_reader`` (K5) makes a fresh reader for each AX use in a frame: prepare,
+        the secure-field guard before and after the extraction, and the extraction. The
+        real reader's 400 ms deadline and node budget are per reader, so a spent extraction
+        cannot fail the guard after it. Without one, ``reader`` serves every use."""
         self._reader = reader
+        self._frame_reader = frame_reader
         self._adapters = adapters
         self._observers = observers
         self._scrubber = scrubber
@@ -266,7 +273,7 @@ class CaptureService:
         try:
             adapter = self._adapters(app.bundle_id)
             if pid not in self._prepared:
-                adapter.prepare(self._reader, pid)
+                adapter.prepare(self._ax(), pid)
                 self._prepared.add(pid)
         except Exception as exc:
             self._extract_failed(app, "prepare", exc)
@@ -274,7 +281,7 @@ class CaptureService:
 
         started = self._clock.monotonic_ms()
         try:
-            extraction = adapter.extract(self._reader, pid)
+            extraction = adapter.extract(self._ax(), pid)
         except Exception as exc:
             self._extract_failed(app, "extract", exc)
         elapsed_ms = max(0, round(self._clock.monotonic_ms() - started))
@@ -314,7 +321,7 @@ class CaptureService:
             up = (
                 self._secure_input()
                 if reason == "secure_input"
-                else self._secure_field(self._reader, app.pid)
+                else self._secure_field(self._ax(), app.pid)
             )
         except Exception as exc:
             self._counters["guard_error"] += 1
@@ -328,6 +335,9 @@ class CaptureService:
             up = True
         if up:
             raise _Drop(reason)
+
+    def _ax(self) -> AxReader:
+        return self._reader if self._frame_reader is None else self._frame_reader()
 
     def _extract_failed(self, app: AppInfo, stage: str, exc: Exception) -> NoReturn:
         EXTRACT_FAILED(

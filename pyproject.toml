@@ -9,6 +9,7 @@ dependencies = [
     "google-re2>=1.1.20251105",
     "nats-py>=2.17,<3",
     "pydantic>=2.14,<3",
+    "pyobjc-framework-applicationservices>=13.1,<14 ; sys_platform == 'darwin'",
 ]
 
 [project.scripts]
@@ -33,6 +34,9 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
+markers = [
+    "ax_live: talks to real apps through Accessibility (K5); skipped unless --ax-live",
+]
 
 [tool.ruff]
 line-length = 100

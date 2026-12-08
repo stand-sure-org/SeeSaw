@@ -12,6 +12,7 @@ from capture_fakes import (
     TERMINAL,
     FakeAdapter,
     FakePublisher,
+    FakeReader,
     PassScrubber,
     RaisingScrubber,
     Rig,
@@ -618,3 +619,38 @@ async def test_relaunch_of_an_allowed_pid_does_not_double_attach() -> None:
     r.service.on_launch(TERMINAL)
     assert r.observers.attached == [TERMINAL.pid, TERMINAL.pid]
     assert r.observers.detached == [TERMINAL.pid]
+
+
+# --- K5: one fresh reader per AX use, so a deadline or node budget never spans uses ----------
+
+
+class _Recording:
+    """Hands out numbered readers and records which use got which."""
+
+    def __init__(self) -> None:
+        self.made: list[FakeReader] = []
+
+    def __call__(self) -> FakeReader:
+        reader = FakeReader()
+        self.made.append(reader)
+        return reader
+
+
+def test_frame_reader_gives_each_ax_use_a_fresh_reader() -> None:
+    """Each AX use in a frame (prepare, the secure-field guard before and after, extract)
+    gets its own reader, so an extraction that spent its deadline or node budget cannot
+    make the guard after it fail closed for no reason (K5)."""
+    readers = _Recording()
+    r = rig(frame_reader=readers)
+    one_event(r)
+    [(_, prepare), (_, extract)] = r.adapter.readers
+    [(guard_before, _), (guard_after, _)] = r.secure_field.args
+    assert [prepare, guard_before, extract, guard_after] == readers.made
+    assert len({id(x) for x in readers.made}) == 4
+    assert r.reader.calls == []
+
+
+def test_without_a_frame_reader_the_shared_reader_is_used() -> None:
+    r = rig()
+    one_event(r)
+    assert r.reader.calls

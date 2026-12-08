@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0",
+  "chains": {
+    "ab54d458-ec65-4d3e-aa3d-e2fc8c46f034": {
+      "branch": "chore/agent-commit-ledger",
+      "worktree": "/Volumes/Repos/SeeSaw",
+      "started_at": "2026-12-02T11:47:30.624120+00:00",
+      "agent": "claude-code",
+      "chain_hash": "sha256:dab12b0cb4a018ac48cd726317fb3d83666e0dce9cdb363667b73ae40b693c51",
+      "sealed": true,
+      "sealed_at": "2026-12-03T16:48:37.582577+00:00",
+      "sealed_by_identity": "chris@standsure.io"
+    },
+    "session-1796316517-main": {
+      "branch": "main",
+      "worktree": "/Users/christopheranderson/repos/SeeSaw",
+      "started_at": "2026-12-03T16:48:38.060719+00:00",
+      "agent": "unknown",
+      "chain_hash": "sha256:0e554db9cbab65f552e462b75d188fa6c94be22e7ff1a7d78b59fb20803073f7",
+      "sealed": true,
+      "sealed_at": "2026-12-08T17:30:16.191421+00:00",
+      "sealed_by_identity": "chris@standsure.io",
+      "sealed_by_commit": "41ac42e06b5d9ef4536264702d37232fafae491b"
+    }
+  }
+}

@@ -45,6 +45,28 @@ fi
 # Detect GPG signature - intent to cap/seal
 COMMIT_SIG_STATUS=$(git show -s --format='%G?' HEAD 2>/dev/null || echo "N")
 COMMIT_MSG=$(git show -s --format='%s' HEAD 2>/dev/null || echo "")
+# --- Re-derive the instruction from the ACTUAL commit (fix 2026-12-04) ---
+#
+# ledger-add.sh reads the instruction from .git/COMMIT_EDITMSG during
+# PRE-commit. git has not written the current message yet at that point, so the
+# file still holds the message of the last ATTEMPTED commit. After any aborted
+# commit the next entry is bound to a stale, unrelated instruction -- and that
+# wrong value is folded into entry_hash and therefore chain_hash, while
+# `claude-ledger verify` still reports "valid", because verify only checks that
+# the record is internally consistent, not that it is true.
+#
+# Observed in ~/dogs: commit c0af3e7 ("Add agent-git and ledger hardening
+# report") was recorded as "nidhoggr: correct documented legal range for
+# reversalWindow to [27s, 60s]" -- text that appears nowhere in git history.
+#
+# post-commit is the first moment the real message is authoritative, and this
+# script already recomputes entry_hash, so the correction is free here.
+# Truncation/whitespace handling mirrors ledger-add.sh so the two agree.
+REAL_INSTRUCTION=$(printf '%s' "$COMMIT_MSG" | sed 's/^[[:space:]]*//' | cut -c1-200)
+REAL_INSTRUCTION_HASH="sha256:$(printf '%s' "$REAL_INSTRUCTION" \
+    | (sha256sum 2>/dev/null || shasum -a 256) \
+    | cut -d' ' -f1)"
+
 
 # Finalize: patch the most-recent pending entry with commit_sha + diff_stat.
 if [[ ! "$COMMIT_MSG" =~ ^Seal\ agent\ work: ]]; then
@@ -60,6 +82,8 @@ if [[ ! "$COMMIT_MSG" =~ ^Seal\ agent\ work: ]]; then
     CHAIN_COMMIT_SHA="$COMMIT_SHA" \
     LEDGER_INSERTIONS="$INSERTIONS" \
     LEDGER_DELETIONS="$DELETIONS" \
+    LEDGER_REAL_INSTRUCTION="$REAL_INSTRUCTION" \
+    LEDGER_REAL_INSTRUCTION_HASH="$REAL_INSTRUCTION_HASH" \
     python3 - <<'PYEOF'
 import json, os, sys, hashlib
 
@@ -92,6 +116,20 @@ try:
         if entry.get('commit_sha') == 'pending':
             entry['commit_sha'] = commit_sha
             entry['diff_stat']  = {'insertions': insertions, 'deletions': deletions}
+
+            # Correct the instruction recorded by pre-commit from the stale
+            # COMMIT_EDITMSG. Keep what pre-commit saw, so the discrepancy is
+            # auditable rather than quietly overwritten.
+            real_instr = os.environ.get('LEDGER_REAL_INSTRUCTION', '')
+            real_hash  = os.environ.get('LEDGER_REAL_INSTRUCTION_HASH', '')
+            if real_instr and entry.get('instruction_summary') != real_instr:
+                entry['instruction_summary_precommit'] = entry.get('instruction_summary')
+                entry['instruction_hash_precommit'] = entry.get('instruction_hash')
+                entry['instruction_corrected_at'] = 'post-commit'
+            if real_instr:
+                entry['instruction_summary'] = real_instr
+            if real_hash:
+                entry['instruction_hash'] = real_hash
             
             if i > 0:
                 previous_hash = entries[i-1]['entry_hash']

@@ -284,6 +284,8 @@ class CaptureService:
         self._guard(app, "secure_field")
         if extraction.private:
             raise _Drop("private_window")
+        if extraction.unsupported_browser:
+            raise _Drop("unsupported_browser")
         ts_ms = self._clock.now_ms()
         try:
             built = build_raw_event(
@@ -329,7 +331,7 @@ class CaptureService:
 
     def _extract_failed(self, app: AppInfo, stage: str, exc: Exception) -> NoReturn:
         EXTRACT_FAILED(
-            log, bundle_id=app.bundle_id, pid=app.pid, stage=stage, error=type(exc).__name__
+            log, bundle_id=app.bundle_id[:128], pid=app.pid, stage=stage, error=type(exc).__name__
         )
         raise _Drop("extract_error") from None
 

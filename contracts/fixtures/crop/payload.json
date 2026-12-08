@@ -37,7 +37,7 @@
   },
   "privacy": {
     "redactions": [],
-    "scrubber": "gitleaks-8.30.1+seesaw-1"
+    "scrubber": "gitleaks-8.30.1+seesaw-2"
   },
   "lineage": {
     "raw_stream": "SEESAW_RAW",

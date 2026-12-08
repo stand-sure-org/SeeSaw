@@ -343,8 +343,17 @@ def test_sanitize_urls_in_text_is_idempotent(words: list[str]) -> None:
 
 @pytest.mark.parametrize(
     "hostile",
-    ["a." * 40_000, "a.a/" * 20_000, "https://" * 10_000, "data:" * 20_000, "%25" * 30_000],
-    ids=["dots", "dotted-paths", "schemes", "data", "encoded"],
+    [
+        "a." * 40_000,
+        "a.a/" * 20_000,
+        "https://" * 10_000,
+        "data:" * 20_000,
+        "%25" * 30_000,
+        "[" + ":" * 60_000 + "/",
+        "[" + "0:" * 30_000 + "/x",
+        "u:" + "@" * 30_000 + "[" + ":" * 30_000 + "/",
+    ],
+    ids=["dots", "dotted-paths", "schemes", "data", "encoded", "ipv6", "ipv6-hex", "userinfo"],
 )
 def test_hostile_titles_and_urls_stay_linear(hostile: str) -> None:
     """Word by word with anchored matches: no quadratic backtracking on a 64 KiB title."""
@@ -362,3 +371,142 @@ def test_scheme_less_host_with_query_or_fragment_and_no_slash_loses_the_token() 
         out = sanitize_urls_in_text(f"curl {word} | jq")
         assert token[4:16] not in out, out
         assert out.startswith("curl example.com")
+
+
+# --- external review 2026-12-07: scheme-less local hosts, userinfo, opaque schemes in text ------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("localhost:8080/cb?code=abc123#frag", "localhost:8080/cb?code="),
+        ("open localhost/x?state=s#t now", "open localhost/x?state= now"),
+        ("localhost:3000?token=abc", "localhost:3000?token="),
+        ("127.0.0.1:5000/login?token=xyz", "127.0.0.1:5000/login?token="),
+        ("(192.168.1.20/admin?pw=1)", "(192.168.1.20/admin?pw=)"),
+        ("[::1]:8080/a?b=c#d", "[::1]:8080/a?b="),
+        ("at [fe80::1%25en0]/x?y=z now", "at  now"),  # zone id: display_url fails closed
+        ("bob:hunter2@example.com/path?x=1", "example.com/path?x="),
+        ("ci:pw@localhost:8080/", "localhost:8080/"),
+        ("user:pw@10.0.0.5", "10.0.0.5"),
+        ("tok@github.com/org/repo", "github.com/org/repo"),
+        ("a@b@example.com/x", "example.com/x"),
+        ("write mailto:alice@example.com?subject=hi now", "write mailto: now"),
+        ("<mailto:alice@example.com>", "<mailto:>"),
+        ("call tel:+15551234567", "call tel:"),
+        ("sms:+15551234567?body=code", "sms:"),
+    ],
+)
+def test_scheme_less_local_hosts_userinfo_and_opaque_schemes(text: str, expected: str) -> None:
+    assert sanitize_urls_in_text(text) == expected
+    assert sanitize_urls_in_text(expected) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "meet at 10:30, back by 11:45",
+        "10:30/11:30 slots",
+        "aspect 16:9 or 4:3",
+        "ratio 1:2:3",
+        "route 10.0.0.0/8 via gw",
+        "version 1.2.3/4",
+        "mail alice@example.com about it",
+        "git@github.com:org/repo.git",
+        "Note: TODO: Hotel: x",
+        "telnet: no, Mailto: maybe",
+        "at 12:00/13:00?",
+        "localhost is fine",
+        "localhost:8080",
+        "127.0.0.1",
+        "see [1]/[2] refs",
+        "IPv6 ::1 or fe80::1",
+        "chapter 3:16/17",
+    ],
+)
+def test_prose_with_colons_and_at_signs_is_kept(text: str) -> None:
+    assert sanitize_urls_in_text(text) == text
+
+
+def test_scheme_less_userinfo_never_survives() -> None:
+    token = github_pat(seeded(61))
+    for word in (
+        f"{token}@github.com/org/repo",
+        f"x-access:{token}@github.com/org",
+        f"bob:{token}@localhost:8080/",
+        f"bob:{token}@127.0.0.1/",
+        f"bob:{token}@[::1]:8080/",
+        f"bob:{token}@example.com",
+    ):
+        out = sanitize_urls_in_text(f"clone {word} now")
+        assert token[4:16] not in out, (word, out)
+
+
+# --- PR #24 review round 1: trailing punctuation around scheme-less URLs ------------------------
+
+_PW = "hun" + "ter2"
+_TOKEN_VALUE = "Sx" + "9q" + "Lm4"
+URL_WORDS = {
+    f"admin:{_PW}@db.example.com": "db.example.com",
+    f"admin:{_PW}@10.0.0.1": "10.0.0.1",
+    f"admin:{_PW}@localhost:5432": "localhost:5432",
+    f"admin:{_PW}@[::1]:5432": "[::1]:5432",
+    f"localhost:8080/cb?code={_TOKEN_VALUE}": "localhost:8080/cb?code=",
+    f"10.0.0.1/x?token={_TOKEN_VALUE}": "10.0.0.1/x?token=",
+    f"example.com/x#{_TOKEN_VALUE}": "example.com/x",
+    f"mailto:alice@example.com?subject={_TOKEN_VALUE}": "mailto:",
+    f"https://admin:{_PW}@db.example.com/x": "https://db.example.com/x",
+}
+WRAPS = [("", ""), ("(", ")"), ("[", "]"), ("<", ">"), ('"', '"'), ("'", "'"), ("{", "}")]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"ssh admin:{_PW}@db.example.com, then", "ssh db.example.com, then"),
+        (f"(admin:{_PW}@db.example.com)", "(db.example.com)"),
+        (f"admin:{_PW}@10.0.0.1.", "10.0.0.1."),
+        (f"admin:{_PW}@localhost:5432;", "localhost:5432;"),
+        (f"admin:{_PW}@[::1]:5432]", "[::1]:5432]"),
+        ("mail alice@example.com.", "mail alice@example.com."),
+        ("see example.com.", "see example.com."),
+        ("(see example.com/docs)", "(see example.com/docs)"),
+        ("javascript:void(0)", "javascript:"),
+        ("open http://[::1] now", "open http://[::1] now"),
+        ("wiki en.example.org/wiki/Foo_(bar)", "wiki en.example.org/wiki/Foo_(bar)"),
+    ],
+)
+def test_trailing_punctuation_does_not_hide_a_url(text: str, expected: str) -> None:
+    assert sanitize_urls_in_text(text) == expected
+    assert sanitize_urls_in_text(expected) == expected
+
+
+@settings(max_examples=400, deadline=None)
+@given(
+    url=st.sampled_from(sorted(URL_WORDS)),
+    wrap=st.sampled_from(WRAPS),
+    trail=st.text(alphabet=",.;:!?)]}'\">", max_size=4),
+)
+def test_wrapped_and_punctuated_urls_never_leak(
+    url: str, wrap: tuple[str, str], trail: str
+) -> None:
+    text = f"x {wrap[0]}{url}{wrap[1]}{trail} y"
+    out = sanitize_urls_in_text(text)
+    assert _PW not in out, out
+    assert _TOKEN_VALUE not in out, out
+    assert "alice" not in out or not url.startswith("mailto"), out
+    assert out.endswith(f"{trail} y"), out
+    assert sanitize_urls_in_text(out) == out
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        f"admin:{_PW}@db_host!",  # host check fails: the userinfo still goes (fail closed)
+        f"admin:{_PW}@weird~host/x?k={_TOKEN_VALUE}",
+    ],
+)
+def test_userinfo_with_an_unparsed_host_fails_closed(word: str) -> None:
+    out = sanitize_urls_in_text(f"x {word} y")
+    assert _PW not in out, out
+    assert _TOKEN_VALUE not in out, out

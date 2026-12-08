@@ -27,7 +27,7 @@ def rng(seed: int = 7) -> random.Random:
 def test_all_vendored_regex_rules_compile() -> None:
     rules = load_rules()
     assert len(rules.rules) == 221  # 222 rules, pkcs12-file is path-only
-    assert rules.version == SCRUBBER_VERSION == "gitleaks-8.30.1+seesaw-1"
+    assert rules.version == SCRUBBER_VERSION == "gitleaks-8.30.1+seesaw-2"
     assert SCRUBBER.version == SCRUBBER_VERSION
 
 
@@ -67,12 +67,14 @@ def test_entropy_matches_gitleaks() -> None:
 @pytest.mark.parametrize("name", sorted(PLANTERS))
 def test_each_planted_kind_is_redacted(name: str) -> None:
     planted = PLANTERS[name](rng())
-    text, counts = SCRUBBER.scrub(f"before {planted} after")
+    # A Cookie header's value runs to the end of its line (DESIGN 5.1), so "after" goes there.
+    sep = "\n" if name == "cookie-header" else " "
+    text, counts = SCRUBBER.scrub(f"before {planted}{sep}after")
     assert secret_part(name, planted) not in text
     assert "[REDACTED:" in text
     assert sum(counts.values()) >= 1
     assert text.startswith("before ")
-    assert text.endswith(" after")
+    assert text.endswith(f"{sep}after")
 
 
 def test_marker_names_the_rule_and_counts_it() -> None:

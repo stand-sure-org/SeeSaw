@@ -5,19 +5,34 @@ cascading ``AXSelectedText`` -> ``AXValue`` -> ``AXText``; a blank or non-string
 through. If the app reports no focused element (Electron apps often don't), a bounded walk
 below the window looks for the node with ``AXFocused`` set. The first timeout anywhere stops
 all further AX calls for the extraction. Secure fields are never read.
+
+**Unknown browsers (PR #24 review, defence in depth).** Before any text read, the focused
+element and its ``AXParent`` chain (at most ``max_depth`` hops, up to the window) are checked
+for an ``AXWebArea``, and then so is the focused window's subtree, with the bounded walk
+(round 3: an address bar or no focus never passes a web area on the chain). A chain that does
+not provably end without one (too deep, a cycle, a timeout), a window scan that hits a cap
+or times out, and any timeout before the check all count as one (fail closed). One found
+means a web page in an app with no browser
+adapter, so no private-window check: the extraction carries nothing (no title or document
+either) and is flagged ``unsupported_browser``, which the service drops and counts.
+Electron apps show web areas too; they are routed (or overridden) to ``generic-web``, the
+same adapter with the check off. Only unrouted apps get the guard: an explicitly routed
+``generic`` (the JetBrains IDEs) has it off too.
 """
 
 from __future__ import annotations
 
 from seesaw.capture.adapters.base import (
+    Focus,
     Probe,
     WalkLimits,
     clip_text,
     health_of,
     is_secure,
     resolve_focus,
+    search,
 )
-from seesaw.capture.ports import AxNode, AxReader, Extraction
+from seesaw.capture.ports import TIMED_OUT, AxNode, AxReader, Extraction
 from seesaw.contracts.models import TextSource
 
 TEXT_CASCADE: tuple[tuple[str, TextSource], ...] = (
@@ -27,12 +42,27 @@ TEXT_CASCADE: tuple[tuple[str, TextSource], ...] = (
 )
 
 
+WEB_AREA = "AXWebArea"
+STOP_ROLES = frozenset({"AXWindow", "AXApplication"})
+
+
+def _is_web_area(node: AxNode, probe: Probe) -> bool:
+    return node.role == WEB_AREA
+
+
 class GenericAdapter:
-    adapter_id = "generic"
     version = "1.0.0"
 
-    def __init__(self, limits: WalkLimits | None = None) -> None:
+    def __init__(
+        self,
+        limits: WalkLimits | None = None,
+        *,
+        adapter_id: str = "generic",
+        allow_web_area: bool = False,
+    ) -> None:
         self.limits = limits or WalkLimits()
+        self.adapter_id = adapter_id
+        self.allow_web_area = allow_web_area
 
     def prepare(self, reader: AxReader, pid: int) -> None:
         """Nothing to wake for the generic case; makes no reader calls."""
@@ -45,6 +75,20 @@ class GenericAdapter:
         text: str | None = None
         source: TextSource = "none"
         truncated = False
+        if not self.allow_web_area and self._maybe_web_page(focus, probe):
+            probe.note("unsupported_browser")
+            return Extraction(
+                title=None,
+                document=None,
+                url=None,
+                text=None,
+                text_source="none",
+                truncated=False,
+                health="timeout" if probe.timed_out else "empty",
+                reasons=probe.reasons,
+                nodes_visited=probe.nodes_visited,
+                unsupported_browser=True,
+            )
         if not probe.timed_out:
             text, source, truncated = self._text(focus.element, probe)
         health = health_of(
@@ -61,6 +105,45 @@ class GenericAdapter:
             reasons=probe.reasons,
             nodes_visited=probe.nodes_visited,
         )
+
+    def _maybe_web_page(self, focus: Focus, probe: Probe) -> bool:
+        """Whether this may be a web page (DESIGN 4 "Unknown browsers"). Fail closed: "no"
+        needs proof, so a timeout anywhere so far (the title or document may then come from a
+        page nobody checked), a focus inside a web area (or a parent chain that does not
+        provably end), or a focused window whose subtree holds a web area or was not fully
+        covered by the bounded walk (a cap or a timeout) all count as "yes". The subtree
+        scan stops at the first web area. It covers an address bar or nothing focused (PR
+        #24 review round 3), and costs up to another ``max_nodes`` nodes."""
+        if probe.timed_out or self._in_web_area(focus.element, probe):
+            return True
+        if focus.window is None:
+            return False
+        found, complete = search(focus.window, _is_web_area, self.limits, probe)
+        return found is not None or not complete
+
+    def _in_web_area(self, node: AxNode | None, probe: Probe) -> bool:
+        """Whether the node may be inside an ``AXWebArea``. Fail closed (PR #24 review round
+        2): "no" only when the ``AXParent`` chain provably ends, at the window or application
+        or at a node with no parent, without passing a web area. A chain longer than
+        ``max_depth`` hops (deep pages, or a cycle), a timeout, or a parent that is not a node
+        count as "yes". A secure field is never touched, not even for its parent (the
+        secure-field guard drops that frame)."""
+        for _ in range(self.limits.max_depth):
+            if node is None or node.role in STOP_ROLES or is_secure(node):
+                return False
+            if node.role == WEB_AREA:
+                return True
+            parent = probe.attr(node, "AXParent")
+            if probe.timed_out or parent is TIMED_OUT:
+                return True
+            if parent is None:
+                return False
+            if not hasattr(parent, "attr"):
+                return True
+            probe.nodes_visited += 1
+            node = parent  # type: ignore[assignment]
+        probe.limit("depth_limit")
+        return True
 
     def _text(self, node: AxNode | None, probe: Probe) -> tuple[str | None, TextSource, bool]:
         if node is None:

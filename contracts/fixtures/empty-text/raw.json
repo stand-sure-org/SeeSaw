@@ -31,7 +31,7 @@
   "privacy": {
     "secure_input": false,
     "redactions": [],
-    "scrubber": "gitleaks-8.30.1+seesaw-1"
+    "scrubber": "gitleaks-8.30.1+seesaw-2"
   },
   "capture": {
     "version": "0.1.0",

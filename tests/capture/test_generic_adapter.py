@@ -39,6 +39,10 @@ from seesaw.contracts.models import Ax
 
 PID = 77
 LIMITS = WalkLimits()
+RAW = GenericAdapter(allow_web_area=True)
+"""The generic text cascade without the unknown-browser guard (an explicitly routed app), so
+the walk and timeout mechanics are tested on their own. The guarded default is pinned in the
+PR #24 review sections at the end."""
 
 
 def extract(reader: FakeAxReader, adapter: GenericAdapter | None = None) -> Extraction:
@@ -76,7 +80,12 @@ def test_value_falls_through_to_ax_text() -> None:
     element = FakeNode(role="AXGroup", attrs={"AXText": "from AXText"})
     ex = extract(FakeAxReader(window=window(), element=element))
     assert (ex.text, ex.text_source) == ("from AXText", "focused_value")
-    assert element.reads == ["AXSelectedText", "AXValue", "AXText"]
+    assert element.reads == [
+        "AXParent",
+        "AXSelectedText",
+        "AXValue",
+        "AXText",
+    ]  # web-area check first
 
 
 @pytest.mark.parametrize("value", [42, 3.5, True, b"bytes", ["a"], {"k": "v"}, object()])
@@ -150,7 +159,7 @@ def test_secure_node_found_by_the_walk_is_not_read() -> None:
 
 
 def test_focused_element_timeout_with_title_is_partial() -> None:
-    ex = extract(FakeAxReader(window=window("Mail"), element=TIMED_OUT))
+    ex = extract(FakeAxReader(window=window("Mail"), element=TIMED_OUT), RAW)
     assert (ex.health, ex.title, ex.text) == ("partial", "Mail", None)
     assert "focus_timeout" in ex.reasons
 
@@ -169,7 +178,7 @@ def _fresh_timeouts() -> None:
 
 def test_window_timeout_makes_no_further_reader_calls() -> None:
     reader = FakeAxReader(window=TIMED_OUT, element=text_area("never read"))
-    ex = extract(reader)
+    ex = extract(reader, RAW)
     assert reader.calls == ["focused_window"]
     assert ex.health == "timeout"
     assert ex.reasons == ("window_timeout",)
@@ -179,7 +188,7 @@ def test_window_timeout_makes_no_further_reader_calls() -> None:
 def test_selected_text_timeout_stops_the_cascade_as_partial() -> None:
     element = text_area(value="body", timeouts=frozenset({"AXSelectedText"}))
     ex = extract(FakeAxReader(window=window(), element=element))
-    assert element.reads == ["AXSelectedText"]
+    assert element.reads == ["AXParent", "AXSelectedText"]
     assert len(TIMEOUTS_SERVED) == 1
     assert (ex.text, ex.text_source, ex.health) == (None, "none", "partial")
     assert "attr_timeout" in ex.reasons
@@ -190,7 +199,7 @@ def test_every_attribute_timing_out_costs_exactly_one_timeout() -> None:
     win = FakeNode(role="AXWindow", timeouts=every)
     element = FakeNode(role="AXTextArea", timeouts=every)
     reader = FakeAxReader(window=win, element=element)
-    ex = extract(reader)
+    ex = extract(reader, RAW)
     assert reader.calls == ["focused_window"]
     assert win.reads == ["AXTitle"]
     assert element.reads == []
@@ -203,20 +212,20 @@ def test_every_attribute_timing_out_costs_exactly_one_timeout() -> None:
 def test_document_timeout_after_a_title_is_partial_and_stops() -> None:
     win = window("Pages", timeouts=frozenset({"AXDocument"}))
     reader = FakeAxReader(window=win, element=text_area("never read"))
-    ex = extract(reader)
+    ex = extract(reader, RAW)
     assert reader.calls == ["focused_window"]
     assert (ex.title, ex.health) == ("Pages", "partial")
 
 
 def test_children_timeout_during_walk_is_partial() -> None:
-    ex = extract(FakeAxReader(window=window("Slack", kids=TIMED_OUT)))
+    ex = extract(FakeAxReader(window=window("Slack", kids=TIMED_OUT)), RAW)
     assert ex.health == "partial"
     assert "children_timeout" in ex.reasons
 
 
 def test_focused_attribute_timeout_during_the_walk_is_partial_and_stops_the_walk() -> None:
     hung = [FakeNode(role="AXGroup", timeouts=frozenset({"AXFocused"})) for _ in range(10)]
-    ex = extract(FakeAxReader(window=window("Electron", kids=hung)))
+    ex = extract(FakeAxReader(window=window("Electron", kids=hung)), RAW)
     assert ex.health == "partial"
     assert "attr_timeout" in ex.reasons
     assert sum(1 for node in hung if node.reads) == 1  # a hung app is not walked further
@@ -247,14 +256,14 @@ def focused_leaf(value: str = "found it") -> FakeNode:
 def test_walk_finds_the_focused_descendant_when_focus_is_not_reported() -> None:
     other = FakeNode(role="AXButton", attrs={"AXFocused": False})
     root = window("Code", kids=[other, FakeNode(role="AXGroup", kids=[focused_leaf()])])
-    ex = extract(FakeAxReader(window=root))
+    ex = extract(FakeAxReader(window=root), RAW)
     assert (ex.text, ex.text_source, ex.health) == ("found it", "focused_value", "ok")
     assert ex.nodes_visited == 4  # window + button + group + leaf
 
 
 def test_very_deep_tree_stops_at_the_depth_limit_without_recursion() -> None:
     depth = sys.getrecursionlimit() * 10
-    ex = extract(FakeAxReader(window=window(kids=lambda: [chain(depth, focused_leaf())])))
+    ex = extract(FakeAxReader(window=window(kids=lambda: [chain(depth, focused_leaf())])), RAW)
     assert ex.text is None
     assert ex.health == "partial"
     assert "depth_limit" in ex.reasons
@@ -269,7 +278,7 @@ def test_shallow_chain_is_walked_to_its_leaf() -> None:
 def test_huge_fanout_reads_at_most_max_children_per_node() -> None:
     kids = Many(10**9, lambda i: FakeNode(role="AXCell"))
     root = window(kids=kids)
-    ex = extract(FakeAxReader(window=root))
+    ex = extract(FakeAxReader(window=root), RAW)
     assert kids.made <= LIMITS.max_children + 1
     assert all(limit <= LIMITS.max_children + 1 for limit in root.child_limits)
     assert ex.nodes_visited == 1 + LIMITS.max_children  # the window plus one fan-out
@@ -281,14 +290,14 @@ def test_huge_tree_stops_at_the_node_budget() -> None:
     def wide() -> FakeNode:
         return FakeNode(role="AXGroup", kids=lambda: Many(10**6, lambda i: wide()))
 
-    ex = extract(FakeAxReader(window=window(kids=lambda: Many(10**6, lambda i: wide()))))
+    ex = extract(FakeAxReader(window=window(kids=lambda: Many(10**6, lambda i: wide()))), RAW)
     assert ex.nodes_visited <= LIMITS.max_nodes + 2
     assert "node_budget" in ex.reasons
     assert ex.health == "partial"
 
 
 def test_cyclic_tree_terminates() -> None:
-    ex = extract(FakeAxReader(window=window(kids=lambda: [cyclic()])))
+    ex = extract(FakeAxReader(window=window(kids=lambda: [cyclic()])), RAW)
     assert ex.nodes_visited <= LIMITS.max_nodes + 2
     assert ex.health == "partial"
 
@@ -296,7 +305,9 @@ def test_cyclic_tree_terminates() -> None:
 def test_custom_limits_are_honoured() -> None:
     small = WalkLimits(max_nodes=3, max_depth=2, max_children=2)
     kids = Many(50, lambda i: FakeNode(role="AXCell"))
-    ex = extract(FakeAxReader(window=window(kids=kids)), GenericAdapter(limits=small))
+    ex = extract(
+        FakeAxReader(window=window(kids=kids)), GenericAdapter(limits=small, allow_web_area=True)
+    )
     assert ex.nodes_visited <= small.max_nodes + 2
     assert kids.made <= small.max_children + 1
 
@@ -350,7 +361,7 @@ def test_any_hostile_tree_gives_a_valid_bounded_extraction(seed: int) -> None:
     win = hostile_tree(rng)
     element = hostile_tree(rng) if rng.random() < 0.5 else None  # half the time: walk
     reader = FakeAxReader(window=win, element=element)  # type: ignore[arg-type]
-    ex = extract(reader)
+    ex = extract(reader, RAW)
     assert ex.nodes_visited <= LIMITS.max_nodes + 2
     assert len(set(ex.reasons)) == len(ex.reasons)
     for value in (ex.title, ex.document, ex.text):
@@ -360,3 +371,239 @@ def test_any_hostile_tree_gives_a_valid_bounded_extraction(seed: int) -> None:
     assert len(TIMEOUTS_SERVED) <= 1  # the first timeout ends the extraction's AX calls
     if TIMEOUTS_SERVED:  # no path may swallow a timeout: it must reach ax_health
         assert ex.health in ("partial", "timeout")
+
+
+# --- PR #24 review round 1: an unknown browser reaching the generic adapter --------------------
+
+
+def _web_page(focused: FakeNode) -> tuple[FakeNode, FakeNode]:
+    """A window > web area > group > ``focused`` chain, linked upward with ``AXParent``."""
+    win = window("Bank statement - Private Browsing")
+    web = FakeNode(role="AXWebArea", attrs={"AXURL": "https://bank.example/", "AXParent": win})
+    group = FakeNode(role="AXGroup", attrs={"AXParent": web})
+    focused.attrs["AXParent"] = group
+    return win, web
+
+
+def test_focus_inside_a_web_area_is_an_unsupported_browser_and_nothing_is_read() -> None:
+    element = text_area(value="balance 1,000", selected="account 12345678")
+    win, _ = _web_page(element)
+    ex = extract(FakeAxReader(window=win, element=element))
+    assert ex.unsupported_browser
+    assert (ex.title, ex.document, ex.url, ex.text) == (None, None, None, None)
+    assert "AXSelectedText" not in element.reads
+    assert "AXValue" not in element.reads
+    assert "unsupported_browser" in ex.reasons
+
+
+def test_focused_web_area_itself_is_an_unsupported_browser() -> None:
+    web = FakeNode(role="AXWebArea", attrs={"AXValue": "page text"})
+    ex = extract(FakeAxReader(window=window("Page"), element=web))
+    assert ex.unsupported_browser
+    assert web.reads == []
+
+
+def test_web_area_found_by_the_focus_walk_is_an_unsupported_browser() -> None:
+    leaf = text_area(value="typed")
+    leaf.attrs["AXFocused"] = True
+    web = FakeNode(role="AXWebArea", kids=[leaf])
+    leaf.attrs["AXParent"] = web
+    ex = extract(FakeAxReader(window=window("Page", kids=[web]), element=None))
+    assert ex.unsupported_browser
+    assert ex.text is None
+
+
+def test_opt_in_generic_web_adapter_reads_a_web_area() -> None:
+    """An Electron app the owner routes to ``generic-web`` (DESIGN 4) is read as before."""
+    element = text_area(value="message draft")
+    win, _ = _web_page(element)
+    adapter = GenericAdapter(adapter_id="generic-web", allow_web_area=True)
+    ex = extract(FakeAxReader(window=win, element=element), adapter)
+    assert not ex.unsupported_browser
+    assert ex.text == "message draft"
+    assert adapter.adapter_id == "generic-web"
+
+
+def _assert_nothing_published(ex: Extraction, element: FakeNode) -> None:
+    assert ex.unsupported_browser
+    assert (ex.title, ex.document, ex.url, ex.text) == (None, None, None, None)
+    assert "AXSelectedText" not in element.reads
+    assert "AXValue" not in element.reads
+    assert "unsupported_browser" in ex.reasons
+
+
+def _chain(top: FakeNode, depth: int, element: FakeNode) -> list[FakeNode]:
+    """``depth`` AXGroups between ``top`` and ``element``, linked upward by ``AXParent``."""
+    nodes, parent = [], top
+    for _ in range(depth):
+        node = FakeNode(role="AXGroup", attrs={"AXParent": parent})
+        nodes.append(node)
+        parent = node
+    element.attrs["AXParent"] = parent
+    return nodes
+
+
+def test_parent_cycle_is_unproven_so_unsupported_browser() -> None:
+    """PR #24 review round 2: a chain that never reaches the window proves nothing."""
+    a = FakeNode(role="AXGroup")
+    b = FakeNode(role="AXGroup", attrs={"AXParent": a})
+    a.attrs["AXParent"] = b
+    element = text_area(value="plain")
+    element.attrs["AXParent"] = a
+    _assert_nothing_published(extract(FakeAxReader(window=window(), element=element)), element)
+
+
+def test_web_area_deeper_than_max_depth_is_still_unsupported_browser() -> None:
+    win = window("Bank statement - Private Browsing")
+    web = FakeNode(role="AXWebArea", attrs={"AXParent": win})
+    element = text_area(value="balance 1,000", selected="account 12345678")
+    _chain(web, LIMITS.max_depth + 8, element)
+    _assert_nothing_published(extract(FakeAxReader(window=win, element=element)), element)
+
+
+@pytest.mark.parametrize("hop", [0, 1, 5, 20])
+def test_parent_timeout_at_any_hop_publishes_nothing(hop: int) -> None:
+    win = window("Bank statement - Private Browsing", document="file:///x")
+    element = text_area(value="x")
+    nodes = _chain(win, 25, element)
+    timed = element if hop == 0 else nodes[-hop]
+    timed.timeouts = frozenset({"AXParent"})
+    TIMEOUTS_SERVED.clear()
+    ex = extract(FakeAxReader(window=win, element=element))
+    _assert_nothing_published(ex, element)
+    assert ex.health == "timeout"
+
+
+def test_native_chain_reaching_the_window_is_read() -> None:
+    """No over-blocking: a native app whose chain ends at its AXWindow within the limit."""
+    win = window("Notes")
+    element = text_area(value="plain")
+    _chain(win, 10, element)
+    ex = extract(FakeAxReader(window=win, element=element))
+    assert not ex.unsupported_browser
+    assert (ex.title, ex.text) == ("Notes", "plain")
+
+
+def test_element_without_a_parent_attribute_is_read() -> None:
+    ex = extract(FakeAxReader(window=window("Notes"), element=text_area(value="plain")))
+    assert not ex.unsupported_browser
+    assert ex.text == "plain"
+
+
+# --- PR #24 review round 3: the guard covers the focused window, not just the focus ----------
+
+
+def _browser_window(**kids_kw: object) -> tuple[FakeNode, FakeNode]:
+    """An unlisted browser's private window: a toolbar with the address bar, plus the page."""
+    field = FakeNode(role="AXTextField", attrs={"AXValue": "bank.example/statement"})
+    toolbar = FakeNode(role="AXToolbar", kids=[field])
+    page = FakeNode(role="AXWebArea", attrs={"AXValue": "balance 1,000"})
+    win = window("Bank - Private Browsing", document="https://bank.example/", kids=[toolbar, page])
+    field.attrs["AXParent"] = toolbar
+    toolbar.attrs["AXParent"] = win
+    return win, field
+
+
+def _dropped(ex: Extraction) -> None:
+    assert ex.unsupported_browser
+    assert (ex.title, ex.document, ex.url, ex.text) == (None, None, None, None)
+    assert "unsupported_browser" in ex.reasons
+
+
+def test_address_bar_focus_in_an_unknown_browser_is_dropped() -> None:
+    win, field = _browser_window()
+    _dropped(extract(FakeAxReader(window=win, element=field)))
+    assert "AXValue" not in field.reads
+
+
+def test_nothing_focused_in_an_unknown_browser_is_dropped() -> None:
+    win, field = _browser_window()
+    field.attrs["AXFocused"] = False
+    _dropped(extract(FakeAxReader(window=win)))
+    assert "AXValue" not in field.reads
+
+
+def test_web_area_beyond_the_scan_budget_is_dropped() -> None:
+    """The scan cannot prove absence, so it fails closed (DESIGN 4 "Unknown browsers")."""
+    small = WalkLimits(max_nodes=5)
+    filler = [FakeNode(role="AXGroup") for _ in range(10)]
+    page = FakeNode(role="AXWebArea")
+    element = text_area(value="plain")
+    win = window("Browser", kids=[*filler, page])
+    element.attrs["AXParent"] = win
+    ex = extract(FakeAxReader(window=win, element=element), GenericAdapter(limits=small))
+    _dropped(ex)
+    assert "node_budget" in ex.reasons
+    assert ex.nodes_visited == 3 + small.max_nodes  # window, focus, one hop, then the cap
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        pytest.param(lambda: FakeAxReader(window=window("Bank", document="d"), element=TIMED_OUT),
+                     id="focused_element"),
+        pytest.param(lambda: FakeAxReader(
+            window=window("Bank", timeouts=frozenset({"AXDocument"})), element=text_area("x")),
+                     id="document"),
+        pytest.param(lambda: FakeAxReader(window=TIMED_OUT, element=text_area("x")), id="window"),
+        pytest.param(lambda: FakeAxReader(window=window("Bank", kids=TIMED_OUT)),
+                     id="children"),
+    ],
+)  # fmt: skip
+def test_a_timeout_before_the_proof_publishes_no_metadata(reader: object) -> None:
+    ex = extract(reader())  # type: ignore[operator]
+    _dropped(ex)
+    assert ex.health == "timeout"
+
+
+def test_small_native_window_fully_covered_by_the_scan_is_read() -> None:
+    field = FakeNode(role="AXTextField", attrs={"AXValue": "hello"})
+    group = FakeNode(role="AXGroup", kids=[field, FakeNode(role="AXButton")])
+    win = window("Notes", kids=[group])
+    field.attrs["AXParent"] = group
+    group.attrs["AXParent"] = win
+    ex = extract(FakeAxReader(window=win, element=field))
+    assert not ex.unsupported_browser
+    assert (ex.title, ex.text, ex.health) == ("Notes", "hello", "ok")
+
+
+def test_small_native_window_with_the_focus_found_by_the_walk_is_read() -> None:
+    other = FakeNode(role="AXButton", attrs={"AXFocused": False})
+    root = window("Code", kids=[other, FakeNode(role="AXGroup", kids=[focused_leaf()])])
+    ex = extract(FakeAxReader(window=root))
+    assert (ex.text, ex.health) == ("found it", "ok")
+    assert ex.nodes_visited == 4 + 3  # the focus walk, then the scan of the same 3 nodes
+
+
+@pytest.mark.parametrize(
+    "kids",
+    [
+        pytest.param(lambda: Many(10**6, lambda i: FakeNode(role="AXCell")), id="fanout"),
+        pytest.param(lambda: [chain(LIMITS.max_depth + 5, FakeNode())], id="depth"),
+        pytest.param(lambda: [cyclic()], id="cycle"),
+    ],
+)
+def test_native_window_too_large_to_scan_is_dropped(kids: object) -> None:
+    """The accepted trade-off (DESIGN 4): an unrouted native app whose window tree exceeds the
+    walk caps cannot be proven page-free and is dropped. Route it to keep it."""
+    element = text_area(value="plain")
+    win = window("Big native app", kids=kids)  # type: ignore[arg-type]
+    element.attrs["AXParent"] = win
+    _dropped(extract(FakeAxReader(window=win, element=element)))
+    assert "AXValue" not in element.reads
+
+
+@settings(max_examples=150, deadline=None)
+@given(seed=st.integers(0, 2**32 - 1))
+def test_any_hostile_tree_guarded_publishes_nothing_or_was_proven(seed: int) -> None:
+    rng = seeded(seed)
+    TIMEOUTS_SERVED.clear()
+    win = hostile_tree(rng)
+    element = hostile_tree(rng) if rng.random() < 0.5 else None
+    ex = extract(FakeAxReader(window=win, element=element))  # type: ignore[arg-type]
+    assert ex.nodes_visited <= 2 * LIMITS.max_nodes + LIMITS.max_depth + 2
+    assert len(TIMEOUTS_SERVED) <= 1
+    if ex.unsupported_browser:
+        _dropped(ex)
+    elif TIMEOUTS_SERVED:  # proven page-free first; only the text read then timed out
+        assert ex.text is None

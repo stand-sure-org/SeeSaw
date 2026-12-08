@@ -53,3 +53,56 @@ def test_lookup_uses_a_precomputed_casefolded_set() -> None:
     d = Denylist.default().with_extra(["Com.Example.Vault"])
     assert d.folded == frozenset(b.casefold() for b in d.bundle_ids)
     assert "com.example.vault" in d
+
+
+# --- external review 2026-12-07 ------------------------------------------------------------------
+
+AUTH_PROMPTS = (
+    "com.apple.SecurityAgent",
+    "com.apple.CoreAuthenticationUI",
+    "com.apple.LocalAuthentication.UIAgent",
+    "org.keepassxc.keepassxc",
+)
+UNSUPPORTED_BROWSERS = (
+    "org.mozilla.firefox",
+    "org.mozilla.firefoxdeveloperedition",
+    "org.mozilla.nightly",
+    "app.zen-browser.zen",
+    "com.kagi.kagimacOS",
+    "company.thebrowser.Browser",
+    # PR #24 review round 1: Firefox-engine, WebKit and Chromium browsers with no known
+    # private-window marker.
+    "org.torproject.torbrowser",
+    "net.mullvad.mullvadbrowser",
+    "io.gitlab.librewolf-community.librewolf",
+    "org.mozilla.librewolf",
+    "net.waterfox.waterfox",
+    "org.waterfoxproject.waterfox",
+    "one.ablaze.floorp",
+    "com.duckduckgo.macos.browser",
+    "com.operasoftware.Opera",
+    "com.operasoftware.OperaGX",
+    "com.operasoftware.OperaNext",
+    "com.operasoftware.OperaDeveloper",
+    "com.pushplaylabs.sidekick",
+    "company.thebrowser.dia",
+)
+
+
+@pytest.mark.parametrize("bundle_id", AUTH_PROMPTS)
+def test_default_covers_system_auth_prompts_and_keepassxc(bundle_id: str) -> None:
+    assert bundle_id in Denylist.default()
+
+
+@pytest.mark.parametrize("bundle_id", UNSUPPORTED_BROWSERS)
+def test_browsers_without_an_adapter_are_denied_by_default(bundle_id: str) -> None:
+    """No adapter means no private-window check: fail closed rather than fall to generic."""
+    assert bundle_id in Denylist.default()
+    assert bundle_id.upper() in Denylist.default()
+
+
+def test_supported_browsers_are_not_denied() -> None:
+    from seesaw.capture.adapters.browser import CHROMIUM_BUNDLE_IDS, SAFARI_BUNDLE_IDS
+
+    for bundle_id in (*CHROMIUM_BUNDLE_IDS, *SAFARI_BUNDLE_IDS):
+        assert bundle_id not in Denylist.default()

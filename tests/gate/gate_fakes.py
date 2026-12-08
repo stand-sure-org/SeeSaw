@@ -116,7 +116,7 @@ class FakePublisher:
 
 @dataclass
 class FakeScrubber:
-    version: str = "gitleaks-8.30.1+seesaw-1"
+    version: str = "gitleaks-8.30.1+seesaw-2"
     secret: str | None = None
     explode: bool = False
 
@@ -226,7 +226,7 @@ def raw_event(
         "privacy": {
             "secure_input": False,
             "redactions": [],
-            "scrubber": "gitleaks-8.30.1+seesaw-1",
+            "scrubber": "gitleaks-8.30.1+seesaw-2",
         },
         "capture": {"version": "0.1.0", "debounced_from": 1},
     }

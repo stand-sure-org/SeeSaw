@@ -201,8 +201,19 @@ def display_url(url: str, *, _depth: int = 0) -> str | None:
 _WORD = re.compile(r"\S+")
 _LEADING = re.compile(r"[^\w]*")
 _SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
-_OPAQUE_START = re.compile(r"(?i)(?<![A-Za-z0-9+.-])(?:data|javascript|blob|view-source):")
-_HOST_PREFIX = re.compile(r"(?:[\w-]+\.)+[A-Za-z]{2,}(?::\d{1,5})?")
+_OPAQUE_START = re.compile(
+    # A finite list, never any "word:" ("Note:", "TODO:"): schemes with no "//" that carry
+    # an address or a payload. ``display_url`` keeps only the scheme of the last six.
+    r"(?i)(?<![A-Za-z0-9+.-])"
+    r"(?:data|javascript|blob|view-source|mailto|tel|sms|callto|facetime(?:-audio)?|sips?):"
+)
+_HOST_PREFIX = re.compile(
+    # A dotted name, localhost, IPv4, or a bracketed IPv6 address (with a ":" in it, so "[1]"
+    # is not one), and a port. Bare IPv6 is not taken: it would swallow "10:30". The first
+    # class has no ":", so the two runs cannot trade characters (no quadratic backtracking).
+    r"(?:(?:[\w-]+\.)+[A-Za-z]{2,}|(?i:localhost)|\d{1,3}(?:\.\d{1,3}){3}"
+    r"|\[[0-9A-Fa-f.]*:[^\]\s/?#]*\])(?::\d{1,5})?"
+)
 
 
 def _url_start(word: str) -> int | None:
@@ -223,26 +234,90 @@ def _url_start(word: str) -> int | None:
     return min(starts, default=None)
 
 
+_TRAILING = ",.;:!?)]}'\">"
+"""Sentence punctuation and closers after a URL (PR #24 review): peeled off before matching
+and put back after, so ``admin:pw@host,`` or ``(localhost/x?k=v)`` is still a URL."""
+_IPV6_CHARS = frozenset("0123456789abcdefABCDEF:.")
+
+
+def _split_trailing(word: str) -> tuple[str, str]:
+    """``word`` without its trailing punctuation, and that punctuation. A ``]`` that closes an
+    IPv6 bracket in the word, or a ``)`` that closes a ``(`` inside the URL itself
+    (``Foo_(bar)``), is given back to the word."""
+    core = word.rstrip(_TRAILING)
+    tail = word[len(core) :]
+    lead = _LEADING.match(core)
+    body = core[lead.end() if lead else 0 :]
+    if tail[:1] == "]":
+        open_at = core.rfind("[")
+        inside = core[open_at + 1 :]
+        if open_at >= 0 and ":" in inside and all(c in _IPV6_CHARS for c in inside):
+            core, tail = core + "]", tail[1:]
+    elif tail[:1] == ")" and body.count("(") > body.count(")"):
+        core, tail = core + ")", tail[1:]
+    return core, tail
+
+
 def _sanitize_word(word: str) -> str:
+    core, tail = _split_trailing(word)
+    if not core:
+        return word
+    shown = _sanitize_core(core)
+    return word if shown == core else shown + tail
+
+
+def _sanitize_core(word: str) -> str:
     start = _url_start(word)
     if start is not None:
-        return word[:start] + (display_url(word[start:]) or "")
+        shown = display_url(word[start:]) or ""
+        # Nothing removed ("Mailto:" in prose): keep the word as written.
+        return word if shown.lower() == word[start:].lower() else word[:start] + shown
     lead = _LEADING.match(word)
     at = lead.end() if lead else 0
-    # The host ends at the first "/", "?" or "#" (PR #23 review: "example.com?token=x").
+    bracket = word.rfind("[", 0, at)  # "[::1]:8080/": the leading run ate the IPv6 bracket
+    for begin in (bracket, at) if bracket >= 0 else (at,):
+        shown = _scheme_less(word, begin)
+        if shown is not None:
+            return shown
+    return _drop_userinfo(word, at)
+
+
+def _drop_userinfo(word: str, at: int) -> str:
+    """Fail closed (PR #24 review): a ``user:pass@`` with something after the "@" loses the
+    userinfo, and any query or fragment, even when the host did not parse."""
+    ends = [i for i in (word.find(c, at) for c in "/?#") if i >= 0]
+    end = min(ends, default=len(word))
+    userinfo, at_sign, host = word[at:end].rpartition("@")
+    if not (at_sign and ":" in userinfo and any(c.isalnum() for c in host)):
+        return word
+    rest = word[at + len(userinfo) + 1 :]
+    return word[:at] + re.split(r"[?#]", rest, maxsplit=1)[0]
+
+
+def _scheme_less(word: str, at: int) -> str | None:
+    """``word`` with a scheme-less URL from ``at`` reduced, or None if it is not one.
+
+    ``[userinfo@]host[:port]`` then ``/``, ``?`` or ``#``; or, with no path, a userinfo
+    that holds a ":" (``user:pass@host``), which an email address cannot. The userinfo runs to
+    the last "@" before the path (WHATWG) and is dropped."""
+    # The authority ends at the first "/", "?" or "#" (PR #23 review: "example.com?token=x").
     ends = [i for i in (word.find(c, at) for c in "/?#") if i >= 0]
     slash = min(ends, default=-1)
     if word[slash : slash + 1] in ("?", "#") and not any(c.isalnum() for c in word[slash:]):
-        return word  # "Did you try example.com?" is a sentence, not a query
-    if slash > at and _HOST_PREFIX.fullmatch(word, at, slash):
-        # A scheme-less host/path, as Chrome titles an untitled page.
-        shown = display_url("http://" + word[at:])
-        if shown is None:
-            return word[:at]
-        shown = shown[len("http://") :]
-        # Nothing removed (only the host lowercased): keep the word as written.
-        return word if shown.lower() == word[at:].lower() else word[:at] + shown
-    return word
+        return None  # "Did you try example.com?" is a sentence, not a query
+    end = slash if slash >= 0 else len(word)
+    userinfo, at_sign, host = word[at:end].rpartition("@")
+    if slash < 0 and not (at_sign and ":" in userinfo):
+        return None  # "alice@example.com", "localhost:8080": nothing to remove
+    if not host or not _HOST_PREFIX.fullmatch(host):
+        return None
+    # A scheme-less host/path, as Chrome titles an untitled page.
+    shown = display_url("http://" + word[at:])
+    if shown is None:
+        return word[:at]
+    shown = shown[len("http://") :]
+    # Nothing removed (only the host lowercased): keep the word as written.
+    return word if shown.lower() == word[at:].lower() else word[:at] + shown
 
 
 def sanitize_urls_in_text(text: str) -> str:

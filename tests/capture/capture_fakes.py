@@ -83,13 +83,16 @@ class FakeAdapter:
     raises: BaseException | None = None
     prepared: list[int] = field(default_factory=list)
     extracted: list[int] = field(default_factory=list)
+    readers: list[tuple[str, AxReader]] = field(default_factory=list)
 
     def prepare(self, reader: AxReader, pid: int) -> None:
         self.prepared.append(pid)
+        self.readers.append(("prepare", reader))
         reader.focused_window(pid)  # real adapters touch the tree here (Chromium wake)
 
     def extract(self, reader: AxReader, pid: int) -> Extraction | None:
         self.extracted.append(pid)
+        self.readers.append(("extract", reader))
         reader.focused_element(pid)
         if self.during_extract is not None:
             self.during_extract()
@@ -149,9 +152,11 @@ class Guard:
     def __init__(self, on: bool = False) -> None:
         self.on = on
         self.checks = 0
+        self.args: list[tuple[object, ...]] = []
 
-    def __call__(self, *_: object) -> bool:
+    def __call__(self, *args: object) -> bool:
         self.checks += 1
+        self.args.append(args)
         return self.on
 
 
@@ -195,6 +200,8 @@ def rig(
     denylist: Denylist | None = None,
     reader: AxReader | None = None,
     resolver: AdapterResolver | None = None,
+    frames: Callable[[], Any] | None = None,
+    secure_field: Callable[[AxReader, int], bool] | None = None,
 ) -> Rig:
     """``reader`` and ``resolver`` swap in K2's fake AX trees and the real registry."""
     clock = FakeClock()
@@ -202,7 +209,7 @@ def rig(
     adapter = adapter or FakeAdapter()
     observers = FakeObservers()
     secure_input = Guard()
-    secure_field = Guard()
+    secure_field = secure_field or Guard()
     service = CaptureService(
         reader=reader,
         adapters=resolver or (lambda bundle_id: adapter),
@@ -214,5 +221,6 @@ def rig(
         new_id=Ids(),
         denylist=denylist or Denylist.default(),
         config=config or CaptureConfig(),
+        frames=frames,
     )
     return Rig(service, clock, reader, adapter, observers, secure_input, secure_field)

@@ -133,6 +133,7 @@ def test_default_registry_falls_back_to_generic() -> None:
         "com.jetbrains.clion": "generic",
         "com.jetbrains.datagrip": "generic",
         "com.jetbrains.rustrover": "generic",
+        "com.jetbrains.dataspell": "generic",
     }
 
 

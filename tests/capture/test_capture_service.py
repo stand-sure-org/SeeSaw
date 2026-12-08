@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import jsonschema
 import pytest
@@ -12,16 +13,20 @@ from capture_fakes import (
     TERMINAL,
     FakeAdapter,
     FakePublisher,
+    FakeReader,
     PassScrubber,
     RaisingScrubber,
     Rig,
     extraction,
     rig,
 )
+from fake_ax_api import FakeAxApi, textedit_like
 from planted import github_pat, seeded
 
 from seesaw import __version__
-from seesaw.capture.ports import AppInfo
+from seesaw.capture.adapters.registry import default_registry
+from seesaw.capture.axreader import AxFrames, ReaderLimits
+from seesaw.capture.ports import TIMED_OUT, AppInfo, AxReader, Extraction
 from seesaw.capture.service import CaptureConfig
 from seesaw.contracts.models import RawEvent
 from seesaw.privacy.denylist import Denylist
@@ -618,3 +623,126 @@ async def test_relaunch_of_an_allowed_pid_does_not_double_attach() -> None:
     r.service.on_launch(TERMINAL)
     assert r.observers.attached == [TERMINAL.pid, TERMINAL.pid]
     assert r.observers.detached == [TERMINAL.pid]
+
+
+# --- K5: one time budget per frame, a fresh reader per AX use (PR #25 review round 1) --------
+
+SLOW_PID = 4242
+TEXTEDIT = AppInfo(pid=SLOW_PID, bundle_id="com.apple.TextEdit", name="TextEdit")
+
+
+class SecureFocus:
+    """A K7-shaped secure-field predicate: a focus that did not answer counts as secure."""
+
+    def __init__(self) -> None:
+        self.seen: list[object] = []
+
+    def __call__(self, reader: AxReader, pid: int) -> bool:
+        el = reader.focused_element(pid)
+        self.seen.append(el)
+        return el is TIMED_OUT or (el is not None and el.is_secure)
+
+
+class Greedy(FakeAdapter):
+    """An extraction that reads until its reader stops answering (spends the whole budget)."""
+
+    def extract(self, reader: AxReader, pid: int) -> Extraction | None:
+        self.extracted.append(pid)
+        while reader.focused_window(pid) is not TIMED_OUT:
+            pass
+        return self.result
+
+
+def _frame_rig(api: FakeAxApi, **kw: Any) -> tuple[Rig, SecureFocus, ReaderLimits]:
+    limits = ReaderLimits()
+    guard = SecureFocus()
+    r = rig(frames=AxFrames(api, limits=limits, clock=api.clock), secure_field=guard, **kw)
+    r.service.on_launch(TEXTEDIT)
+    r.service.signal(TEXTEDIT.pid, "AXFocusedWindowChanged")
+    return r, guard, limits
+
+
+async def test_a_slow_app_holds_the_worker_for_one_frame_budget_at_most() -> None:
+    """Every call answers in 90 ms (slow, not hung). Prepare, both guards and the extraction
+    together stay within deadline_s + guard_reserve_s, and nothing is published unguarded:
+    the frame is dropped, or published as ``timeout`` after the guard after it said no."""
+    api, _, _ = textedit_like(SLOW_PID, filler=40)
+    api.cost_s = 0.09
+    r, guard, limits = _frame_rig(api, resolver=default_registry())
+    start = api.clock.t
+    settle(r)
+    assert api.clock.t - start <= limits.deadline_s + limits.guard_reserve_s + 1e-9
+    events = await published(r)
+    if events:
+        assert len(guard.seen) == 2
+        assert all(json.loads(data)["ax"]["health"] == "timeout" for _, data, _ in events)
+    else:
+        assert sum(r.service.counters().values()) >= 1
+
+
+async def test_the_reserve_keeps_the_guard_after_a_greedy_extraction() -> None:
+    """An extraction that spends its whole deadline cannot starve the secure-field check
+    after it: that guard gets the reserve, reads the focus and the frame is published."""
+    api, _, _ = textedit_like(SLOW_PID)
+    api.cost_s = 0.005
+    r, guard, limits = _frame_rig(api, adapter=Greedy())
+    start = api.clock.t
+    settle(r)
+    assert api.clock.t - start <= limits.deadline_s + limits.guard_reserve_s + 1e-9
+    assert len(guard.seen) == 2
+    assert all(el is not TIMED_OUT and el is not None for el in guard.seen), guard.seen
+    assert len(await published(r)) == 1
+
+
+async def test_a_starved_guard_after_fails_closed() -> None:
+    """With a frame budget too small for the guard after, it answers TIMED_OUT and the frame
+    is dropped as secure_field, never published unguarded."""
+    api, _, _ = textedit_like(SLOW_PID)
+    api.cost_s = 0.005
+    limits = ReaderLimits(guard_reserve_s=0.0)
+    guard = SecureFocus()
+    r = rig(
+        frames=AxFrames(api, limits=limits, clock=api.clock), secure_field=guard, adapter=Greedy()
+    )
+    r.service.on_launch(TEXTEDIT)
+    r.service.signal(TEXTEDIT.pid, "AXFocusedWindowChanged")
+    settle(r)
+    assert guard.seen[-1] is TIMED_OUT
+    assert await published(r) == []
+    assert r.service.counters()["secure_field"] == 1
+
+
+class _RecordingFrames:
+    def __init__(self) -> None:
+        self.frames: list[list[tuple[bool, FakeReader]]] = []
+
+    def __call__(self) -> _RecordingFrames:
+        self.frames.append([])
+        return self
+
+    def reader(self, *, closing: bool = False) -> FakeReader:
+        reader = FakeReader()
+        self.frames[-1].append((closing, reader))
+        return reader
+
+
+def test_each_ax_use_gets_a_fresh_reader_from_one_frame() -> None:
+    """Each AX use (prepare, the guard before, extract, the guard after) gets its own reader,
+    so a spent extraction cannot fail the guard after it; all come from one frame, and only
+    the guard after may use the reserve."""
+    frames = _RecordingFrames()
+    r = rig(frames=frames)
+    one_event(r)
+    [frame] = frames.frames
+    [(_, prepare), (_, extract)] = r.adapter.readers
+    [(guard_before, _), (guard_after, _)] = r.secure_field.args
+    assert [reader for _, reader in frame] == [prepare, guard_before, extract, guard_after]
+    assert [closing for closing, _ in frame] == [False, False, False, True]
+    assert len({id(reader) for _, reader in frame}) == 4
+    assert r.reader.calls == []
+
+
+def test_without_frames_the_shared_reader_is_used() -> None:
+    r = rig()
+    one_event(r)
+    assert r.reader.calls

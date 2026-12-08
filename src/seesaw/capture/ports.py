@@ -78,6 +78,20 @@ class AxReader(Protocol):
         ...
 
 
+class AxFrame(Protocol):
+    """One frame's AX time budget (K5, PR #25 review round 1). Each AX use in the frame
+    (prepare, the secure-field guard before, extract, the guard after) gets its own reader,
+    so a spent extraction cannot fail the guard after it, but all of them share one frame
+    deadline, so a slow app holds the worker for one budget at most. Only the guard after
+    (``closing``) may use the reserve kept back for it."""
+
+    def reader(self, *, closing: bool = False) -> AxReader: ...
+
+
+AxFrames = Callable[[], AxFrame]
+"""Starts a frame: what ``CaptureService(frames=...)`` takes (K5's ``axreader.AxFrames``)."""
+
+
 @dataclass(frozen=True, slots=True)
 class Extraction:
     """An adapter's normalised result (FR-005). Raw AX objects never leave the adapter."""

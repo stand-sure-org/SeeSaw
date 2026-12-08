@@ -113,6 +113,7 @@ NATIVE_IDE_BUNDLE_IDS = (
     "com.jetbrains.CLion",  # not verified on a local install
     "com.jetbrains.datagrip",
     "com.jetbrains.rustrover",
+    "com.jetbrains.dataspell",
 )
 """JetBrains IDEs routed to ``generic`` without the unknown-browser guard: native, not
 browsers, and their AX trees are too large for the window scan to cover (owner decision)."""

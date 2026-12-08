@@ -93,6 +93,9 @@ class Extraction:
     nodes_visited: int = 0
     private: bool = False
     """Best-effort private/incognito window (FR-024); such frames are never published."""
+    unsupported_browser: bool = False
+    """A web page in an app with no browser adapter, so no private-window check (PR #24
+    review): never published, counted as ``unsupported_browser``."""
 
 
 class AppAdapter(Protocol):

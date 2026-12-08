@@ -234,7 +234,39 @@ def _url_start(word: str) -> int | None:
     return min(starts, default=None)
 
 
+_TRAILING = ",.;:!?)]}'\">"
+"""Sentence punctuation and closers after a URL (PR #24 review): peeled off before matching
+and put back after, so ``admin:pw@host,`` or ``(localhost/x?k=v)`` is still a URL."""
+_IPV6_CHARS = frozenset("0123456789abcdefABCDEF:.")
+
+
+def _split_trailing(word: str) -> tuple[str, str]:
+    """``word`` without its trailing punctuation, and that punctuation. A ``]`` that closes an
+    IPv6 bracket in the word, or a ``)`` that closes a ``(`` inside the URL itself
+    (``Foo_(bar)``), is given back to the word."""
+    core = word.rstrip(_TRAILING)
+    tail = word[len(core) :]
+    lead = _LEADING.match(core)
+    body = core[lead.end() if lead else 0 :]
+    if tail[:1] == "]":
+        open_at = core.rfind("[")
+        inside = core[open_at + 1 :]
+        if open_at >= 0 and ":" in inside and all(c in _IPV6_CHARS for c in inside):
+            core, tail = core + "]", tail[1:]
+    elif tail[:1] == ")" and body.count("(") > body.count(")"):
+        core, tail = core + ")", tail[1:]
+    return core, tail
+
+
 def _sanitize_word(word: str) -> str:
+    core, tail = _split_trailing(word)
+    if not core:
+        return word
+    shown = _sanitize_core(core)
+    return word if shown == core else shown + tail
+
+
+def _sanitize_core(word: str) -> str:
     start = _url_start(word)
     if start is not None:
         shown = display_url(word[start:]) or ""
@@ -247,7 +279,19 @@ def _sanitize_word(word: str) -> str:
         shown = _scheme_less(word, begin)
         if shown is not None:
             return shown
-    return word
+    return _drop_userinfo(word, at)
+
+
+def _drop_userinfo(word: str, at: int) -> str:
+    """Fail closed (PR #24 review): a ``user:pass@`` with something after the "@" loses the
+    userinfo, and any query or fragment, even when the host did not parse."""
+    ends = [i for i in (word.find(c, at) for c in "/?#") if i >= 0]
+    end = min(ends, default=len(word))
+    userinfo, at_sign, host = word[at:end].rpartition("@")
+    if not (at_sign and ":" in userinfo and any(c.isalnum() for c in host)):
+        return word
+    rest = word[at + len(userinfo) + 1 :]
+    return word[:at] + re.split(r"[?#]", rest, maxsplit=1)[0]
 
 
 def _scheme_less(word: str, at: int) -> str | None:

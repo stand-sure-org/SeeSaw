@@ -35,6 +35,25 @@ DEFAULT_BUNDLE_IDS: frozenset[str] = frozenset(
         "app.zen-browser.zen",
         "com.kagi.kagimacOS",
         "company.thebrowser.Browser",
+        # PR #24 review round 1. Firefox engine (Tor Browser: every window is private),
+        # WebKit without Safari's marker (DuckDuckGo), and Chromium browsers whose private
+        # windows have no known marker (Opera, Sidekick, Dia). Ids not checked against an
+        # installed Info.plist (Dia's was); alternates listed where builds differ. The
+        # generic adapter's web-area guard backs this list up (DESIGN 4).
+        "org.torproject.torbrowser",
+        "net.mullvad.mullvadbrowser",
+        "io.gitlab.librewolf-community.librewolf",
+        "org.mozilla.librewolf",
+        "net.waterfox.waterfox",
+        "org.waterfoxproject.waterfox",
+        "one.ablaze.floorp",
+        "com.duckduckgo.macos.browser",
+        "com.operasoftware.Opera",
+        "com.operasoftware.OperaGX",
+        "com.operasoftware.OperaNext",
+        "com.operasoftware.OperaDeveloper",
+        "com.pushplaylabs.sidekick",
+        "company.thebrowser.dia",
     }
 )
 

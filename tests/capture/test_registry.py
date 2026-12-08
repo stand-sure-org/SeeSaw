@@ -111,6 +111,9 @@ def test_default_registry_falls_back_to_generic() -> None:
         "com.microsoft.edgemac.canary": "browser",
         "com.brave.browser.beta": "browser",
         "com.brave.browser.nightly": "browser",
+        "org.chromium.chromium": "browser",
+        "org.chromium.thorium": "browser",
+        "com.vivaldi.vivaldi.snapshot": "browser",
         "com.apple.safari": "safari",
         "com.apple.safaritechnologypreview": "safari",
     }
@@ -144,3 +147,31 @@ def test_capture_service_with_registry_and_generic_adapter_publishes_a_valid_eve
     assert doc["window"]["title"] == "notes.md"
     assert doc["ax"]["health"] == "ok"
     assert doc["ax"]["nodes_visited"] == 2
+
+
+def test_unknown_app_showing_a_web_area_is_dropped_as_unsupported_browser() -> None:
+    """PR #24 review round 1: a browser on neither list falls to the generic adapter, which
+    drops it rather than publish a window it cannot check for private browsing."""
+    from ax_fakes import FakeNode
+
+    win = window("Statement - Private")
+    web = FakeNode(role="AXWebArea", attrs={"AXParent": win})
+    element = text_area(value="balance 1,000")
+    element.attrs["AXParent"] = web
+    r = rig(reader=FakeAxReader(window=win, element=element), resolver=default_registry())
+    app = AppInfo(pid=TERMINAL.pid, bundle_id="com.example.unknownbrowser", name="Unknown")
+    r.service.on_launch(app)
+    r.service.signal(app.pid, "AXFocusedUIElementChanged")
+    r.clock.advance(1000)
+    r.service.step()
+    pub = FakePublisher()
+    asyncio.run(r.service.flush(pub))
+    assert pub.sent == []
+    assert r.service.counters()["unsupported_browser"] == 1
+    assert "AXValue" not in element.reads
+
+
+def test_generic_web_is_available_to_overrides() -> None:
+    r = default_registry({"com.tinyspeck.slackmacgap": "generic-web"})
+    assert r("com.tinyspeck.slackmacgap").adapter_id == "generic-web"
+    assert r("com.example.other").adapter_id == "generic"

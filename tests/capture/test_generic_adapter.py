@@ -76,7 +76,12 @@ def test_value_falls_through_to_ax_text() -> None:
     element = FakeNode(role="AXGroup", attrs={"AXText": "from AXText"})
     ex = extract(FakeAxReader(window=window(), element=element))
     assert (ex.text, ex.text_source) == ("from AXText", "focused_value")
-    assert element.reads == ["AXSelectedText", "AXValue", "AXText"]
+    assert element.reads == [
+        "AXParent",
+        "AXSelectedText",
+        "AXValue",
+        "AXText",
+    ]  # web-area check first
 
 
 @pytest.mark.parametrize("value", [42, 3.5, True, b"bytes", ["a"], {"k": "v"}, object()])
@@ -179,7 +184,7 @@ def test_window_timeout_makes_no_further_reader_calls() -> None:
 def test_selected_text_timeout_stops_the_cascade_as_partial() -> None:
     element = text_area(value="body", timeouts=frozenset({"AXSelectedText"}))
     ex = extract(FakeAxReader(window=window(), element=element))
-    assert element.reads == ["AXSelectedText"]
+    assert element.reads == ["AXParent", "AXSelectedText"]
     assert len(TIMEOUTS_SERVED) == 1
     assert (ex.text, ex.text_source, ex.health) == (None, "none", "partial")
     assert "attr_timeout" in ex.reasons
@@ -360,3 +365,74 @@ def test_any_hostile_tree_gives_a_valid_bounded_extraction(seed: int) -> None:
     assert len(TIMEOUTS_SERVED) <= 1  # the first timeout ends the extraction's AX calls
     if TIMEOUTS_SERVED:  # no path may swallow a timeout: it must reach ax_health
         assert ex.health in ("partial", "timeout")
+
+
+# --- PR #24 review round 1: an unknown browser reaching the generic adapter --------------------
+
+
+def _web_page(focused: FakeNode) -> tuple[FakeNode, FakeNode]:
+    """A window > web area > group > ``focused`` chain, linked upward with ``AXParent``."""
+    win = window("Bank statement - Private Browsing")
+    web = FakeNode(role="AXWebArea", attrs={"AXURL": "https://bank.example/", "AXParent": win})
+    group = FakeNode(role="AXGroup", attrs={"AXParent": web})
+    focused.attrs["AXParent"] = group
+    return win, web
+
+
+def test_focus_inside_a_web_area_is_an_unsupported_browser_and_nothing_is_read() -> None:
+    element = text_area(value="balance 1,000", selected="account 12345678")
+    win, _ = _web_page(element)
+    ex = extract(FakeAxReader(window=win, element=element))
+    assert ex.unsupported_browser
+    assert (ex.title, ex.document, ex.url, ex.text) == (None, None, None, None)
+    assert "AXSelectedText" not in element.reads
+    assert "AXValue" not in element.reads
+    assert "unsupported_browser" in ex.reasons
+
+
+def test_focused_web_area_itself_is_an_unsupported_browser() -> None:
+    web = FakeNode(role="AXWebArea", attrs={"AXValue": "page text"})
+    ex = extract(FakeAxReader(window=window("Page"), element=web))
+    assert ex.unsupported_browser
+    assert web.reads == []
+
+
+def test_web_area_found_by_the_focus_walk_is_an_unsupported_browser() -> None:
+    leaf = text_area(value="typed")
+    leaf.attrs["AXFocused"] = True
+    web = FakeNode(role="AXWebArea", kids=[leaf])
+    leaf.attrs["AXParent"] = web
+    ex = extract(FakeAxReader(window=window("Page", kids=[web]), element=None))
+    assert ex.unsupported_browser
+    assert ex.text is None
+
+
+def test_opt_in_generic_web_adapter_reads_a_web_area() -> None:
+    """An Electron app the owner routes to ``generic-web`` (DESIGN 4) is read as before."""
+    element = text_area(value="message draft")
+    win, _ = _web_page(element)
+    adapter = GenericAdapter(adapter_id="generic-web", allow_web_area=True)
+    ex = extract(FakeAxReader(window=win, element=element), adapter)
+    assert not ex.unsupported_browser
+    assert ex.text == "message draft"
+    assert adapter.adapter_id == "generic-web"
+
+
+def test_parent_chain_is_bounded_and_a_cycle_ends() -> None:
+    a = FakeNode(role="AXGroup")
+    b = FakeNode(role="AXGroup", attrs={"AXParent": a})
+    a.attrs["AXParent"] = b
+    element = text_area(value="plain")
+    element.attrs["AXParent"] = a
+    ex = extract(FakeAxReader(window=window(), element=element))
+    assert not ex.unsupported_browser
+    assert ex.text == "plain"
+
+
+def test_parent_timeout_ends_the_extraction_without_reading_text() -> None:
+    element = text_area(value="x", timeouts=frozenset({"AXParent"}))
+    TIMEOUTS_SERVED.clear()
+    ex = extract(FakeAxReader(window=window(), element=element))
+    assert ex.text is None
+    assert ex.health in ("partial", "timeout")
+    assert "AXValue" not in element.reads

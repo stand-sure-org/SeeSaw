@@ -9,7 +9,7 @@ Lookups are case-insensitive, like the denylist. Bad configuration fails at buil
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 
 from seesaw.capture.adapters.browser import (
@@ -44,9 +44,14 @@ class AdapterRegistry:
         *,
         routes: Mapping[str, AppAdapter] | None = None,
         overrides: Mapping[str, str] | None = None,
+        extra: Sequence[AppAdapter] = (),
     ) -> None:
+        """``extra`` adapters have no default route; overrides may name them."""
         self._fallback = fallback
         by_id: dict[str, AppAdapter] = {fallback.adapter_id: fallback}
+        for adapter in extra:
+            if by_id.setdefault(adapter.adapter_id, adapter) is not adapter:
+                raise ValueError(f"adapter id {adapter.adapter_id!r} used by two adapters")
         table: dict[str, AppAdapter] = {}
         for bundle_id, adapter in (routes or {}).items():
             known = by_id.setdefault(adapter.adapter_id, adapter)
@@ -95,4 +100,9 @@ def default_registry(overrides: Mapping[str, str] | None = None) -> AdapterRegis
     routes: dict[str, AppAdapter] = dict.fromkeys(TERMINAL_BUNDLE_IDS, terminal)
     routes.update(dict.fromkeys(CHROMIUM_BUNDLE_IDS, chromium_adapter()))
     routes.update(dict.fromkeys(SAFARI_BUNDLE_IDS, safari_adapter()))
-    return AdapterRegistry(GenericAdapter(), routes=routes, overrides=overrides)
+    return AdapterRegistry(
+        GenericAdapter(),
+        routes=routes,
+        overrides=overrides,
+        extra=(GenericAdapter(adapter_id="generic-web", allow_web_area=True),),
+    )

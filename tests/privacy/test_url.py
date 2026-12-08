@@ -383,7 +383,7 @@ def test_scheme_less_host_with_query_or_fragment_and_no_slash_loses_the_token() 
         ("open localhost/x?state=s#t now", "open localhost/x?state= now"),
         ("localhost:3000?token=abc", "localhost:3000?token="),
         ("127.0.0.1:5000/login?token=xyz", "127.0.0.1:5000/login?token="),
-        ("(192.168.1.20/admin?pw=1)", "(192.168.1.20/admin?pw="),  # ")" is in the value
+        ("(192.168.1.20/admin?pw=1)", "(192.168.1.20/admin?pw=)"),
         ("[::1]:8080/a?b=c#d", "[::1]:8080/a?b="),
         ("at [fe80::1%25en0]/x?y=z now", "at  now"),  # zone id: display_url fails closed
         ("bob:hunter2@example.com/path?x=1", "example.com/path?x="),
@@ -392,7 +392,7 @@ def test_scheme_less_host_with_query_or_fragment_and_no_slash_loses_the_token() 
         ("tok@github.com/org/repo", "github.com/org/repo"),
         ("a@b@example.com/x", "example.com/x"),
         ("write mailto:alice@example.com?subject=hi now", "write mailto: now"),
-        ("<mailto:alice@example.com>", "<mailto:"),  # the ">" goes with the address
+        ("<mailto:alice@example.com>", "<mailto:>"),
         ("call tel:+15551234567", "call tel:"),
         ("sms:+15551234567?body=code", "sms:"),
     ],
@@ -440,3 +440,73 @@ def test_scheme_less_userinfo_never_survives() -> None:
     ):
         out = sanitize_urls_in_text(f"clone {word} now")
         assert token[4:16] not in out, (word, out)
+
+
+# --- PR #24 review round 1: trailing punctuation around scheme-less URLs ------------------------
+
+_PW = "hun" + "ter2"
+_TOKEN_VALUE = "Sx" + "9q" + "Lm4"
+URL_WORDS = {
+    f"admin:{_PW}@db.example.com": "db.example.com",
+    f"admin:{_PW}@10.0.0.1": "10.0.0.1",
+    f"admin:{_PW}@localhost:5432": "localhost:5432",
+    f"admin:{_PW}@[::1]:5432": "[::1]:5432",
+    f"localhost:8080/cb?code={_TOKEN_VALUE}": "localhost:8080/cb?code=",
+    f"10.0.0.1/x?token={_TOKEN_VALUE}": "10.0.0.1/x?token=",
+    f"example.com/x#{_TOKEN_VALUE}": "example.com/x",
+    f"mailto:alice@example.com?subject={_TOKEN_VALUE}": "mailto:",
+    f"https://admin:{_PW}@db.example.com/x": "https://db.example.com/x",
+}
+WRAPS = [("", ""), ("(", ")"), ("[", "]"), ("<", ">"), ('"', '"'), ("'", "'"), ("{", "}")]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"ssh admin:{_PW}@db.example.com, then", "ssh db.example.com, then"),
+        (f"(admin:{_PW}@db.example.com)", "(db.example.com)"),
+        (f"admin:{_PW}@10.0.0.1.", "10.0.0.1."),
+        (f"admin:{_PW}@localhost:5432;", "localhost:5432;"),
+        (f"admin:{_PW}@[::1]:5432]", "[::1]:5432]"),
+        ("mail alice@example.com.", "mail alice@example.com."),
+        ("see example.com.", "see example.com."),
+        ("(see example.com/docs)", "(see example.com/docs)"),
+        ("javascript:void(0)", "javascript:"),
+        ("open http://[::1] now", "open http://[::1] now"),
+        ("wiki en.example.org/wiki/Foo_(bar)", "wiki en.example.org/wiki/Foo_(bar)"),
+    ],
+)
+def test_trailing_punctuation_does_not_hide_a_url(text: str, expected: str) -> None:
+    assert sanitize_urls_in_text(text) == expected
+    assert sanitize_urls_in_text(expected) == expected
+
+
+@settings(max_examples=400, deadline=None)
+@given(
+    url=st.sampled_from(sorted(URL_WORDS)),
+    wrap=st.sampled_from(WRAPS),
+    trail=st.text(alphabet=",.;:!?)]}'\">", max_size=4),
+)
+def test_wrapped_and_punctuated_urls_never_leak(
+    url: str, wrap: tuple[str, str], trail: str
+) -> None:
+    text = f"x {wrap[0]}{url}{wrap[1]}{trail} y"
+    out = sanitize_urls_in_text(text)
+    assert _PW not in out, out
+    assert _TOKEN_VALUE not in out, out
+    assert "alice" not in out or not url.startswith("mailto"), out
+    assert out.endswith(f"{trail} y"), out
+    assert sanitize_urls_in_text(out) == out
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        f"admin:{_PW}@db_host!",  # host check fails: the userinfo still goes (fail closed)
+        f"admin:{_PW}@weird~host/x?k={_TOKEN_VALUE}",
+    ],
+)
+def test_userinfo_with_an_unparsed_host_fails_closed(word: str) -> None:
+    out = sanitize_urls_in_text(f"x {word} y")
+    assert _PW not in out, out
+    assert _TOKEN_VALUE not in out, out

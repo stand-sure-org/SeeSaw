@@ -70,6 +70,22 @@ UNSUPPORTED_BROWSERS = (
     "app.zen-browser.zen",
     "com.kagi.kagimacOS",
     "company.thebrowser.Browser",
+    # PR #24 review round 1: Firefox-engine, WebKit and Chromium browsers with no known
+    # private-window marker.
+    "org.torproject.torbrowser",
+    "net.mullvad.mullvadbrowser",
+    "io.gitlab.librewolf-community.librewolf",
+    "org.mozilla.librewolf",
+    "net.waterfox.waterfox",
+    "org.waterfoxproject.waterfox",
+    "one.ablaze.floorp",
+    "com.duckduckgo.macos.browser",
+    "com.operasoftware.Opera",
+    "com.operasoftware.OperaGX",
+    "com.operasoftware.OperaNext",
+    "com.operasoftware.OperaDeveloper",
+    "com.pushplaylabs.sidekick",
+    "company.thebrowser.dia",
 )
 
 

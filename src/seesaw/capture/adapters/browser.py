@@ -76,6 +76,12 @@ CHROMIUM_BUNDLE_IDS: tuple[str, ...] = (
     "com.microsoft.edgemac.Canary",
     "com.brave.Browser.beta",
     "com.brave.Browser.nightly",
+    # PR #24 review round 1: Chromium builds that keep Chromium's private-window titles
+    # (Ungoogled Chromium ships as org.chromium.Chromium too). Ids not checked against an
+    # installed Info.plist; E1 confirms them with the markers.
+    "org.chromium.Chromium",
+    "org.chromium.Thorium",
+    "com.vivaldi.Vivaldi.snapshot",
 )
 """Routed to ``browser`` by default (PR #23 review): without a route these fall to the generic
 adapter, which has no private-window check. Arc stays out (DECISION D6) and, like the browsers

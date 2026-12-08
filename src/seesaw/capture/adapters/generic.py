@@ -5,6 +5,13 @@ cascading ``AXSelectedText`` -> ``AXValue`` -> ``AXText``; a blank or non-string
 through. If the app reports no focused element (Electron apps often don't), a bounded walk
 below the window looks for the node with ``AXFocused`` set. The first timeout anywhere stops
 all further AX calls for the extraction. Secure fields are never read.
+
+**Unknown browsers (PR #24 review, defence in depth).** Before any text read, the focused
+element and its ``AXParent`` chain (at most ``max_depth`` hops, up to the window) are checked
+for an ``AXWebArea``. One found means a web page in an app with no browser adapter, so no
+private-window check: the extraction carries nothing and is flagged ``unsupported_browser``,
+which the service drops and counts. Electron apps show web areas too; the owner opts one in
+with an override to ``generic-web``, the same adapter with the check off.
 """
 
 from __future__ import annotations
@@ -17,7 +24,7 @@ from seesaw.capture.adapters.base import (
     is_secure,
     resolve_focus,
 )
-from seesaw.capture.ports import AxNode, AxReader, Extraction
+from seesaw.capture.ports import TIMED_OUT, AxNode, AxReader, Extraction
 from seesaw.contracts.models import TextSource
 
 TEXT_CASCADE: tuple[tuple[str, TextSource], ...] = (
@@ -27,12 +34,23 @@ TEXT_CASCADE: tuple[tuple[str, TextSource], ...] = (
 )
 
 
+WEB_AREA = "AXWebArea"
+STOP_ROLES = frozenset({"AXWindow", "AXApplication"})
+
+
 class GenericAdapter:
-    adapter_id = "generic"
     version = "1.0.0"
 
-    def __init__(self, limits: WalkLimits | None = None) -> None:
+    def __init__(
+        self,
+        limits: WalkLimits | None = None,
+        *,
+        adapter_id: str = "generic",
+        allow_web_area: bool = False,
+    ) -> None:
         self.limits = limits or WalkLimits()
+        self.adapter_id = adapter_id
+        self.allow_web_area = allow_web_area
 
     def prepare(self, reader: AxReader, pid: int) -> None:
         """Nothing to wake for the generic case; makes no reader calls."""
@@ -45,6 +63,24 @@ class GenericAdapter:
         text: str | None = None
         source: TextSource = "none"
         truncated = False
+        if (
+            not probe.timed_out
+            and not self.allow_web_area
+            and self._in_web_area(focus.element, probe)
+        ):
+            probe.note("unsupported_browser")
+            return Extraction(
+                title=None,
+                document=None,
+                url=None,
+                text=None,
+                text_source="none",
+                truncated=False,
+                health="empty",
+                reasons=probe.reasons,
+                nodes_visited=probe.nodes_visited,
+                unsupported_browser=True,
+            )
         if not probe.timed_out:
             text, source, truncated = self._text(focus.element, probe)
         health = health_of(
@@ -61,6 +97,23 @@ class GenericAdapter:
             reasons=probe.reasons,
             nodes_visited=probe.nodes_visited,
         )
+
+    def _in_web_area(self, node: AxNode | None, probe: Probe) -> bool:
+        """The node or one of its ancestors is an ``AXWebArea``. Bounded by ``max_depth`` hops
+        (a cyclic parent chain ends there); a timeout ends it (the caller then reads nothing)."""
+        for _ in range(self.limits.max_depth):
+            if node is None or node.role in STOP_ROLES or is_secure(node):
+                return False  # a secure field is never touched, not even for its parent
+            if node.role == WEB_AREA:
+                return True
+            parent = probe.attr(node, "AXParent")
+            if probe.timed_out or parent is None or parent is TIMED_OUT:
+                return False
+            if not hasattr(parent, "attr"):
+                return False
+            probe.nodes_visited += 1
+            node = parent  # type: ignore[assignment]
+        return False
 
     def _text(self, node: AxNode | None, probe: Probe) -> tuple[str | None, TextSource, bool]:
         if node is None:

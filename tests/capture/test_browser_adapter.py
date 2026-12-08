@@ -696,6 +696,10 @@ CHROMIUM_CHANNELS = (
     "com.microsoft.edgemac.Canary",
     "com.brave.Browser.beta",
     "com.brave.Browser.nightly",
+    # PR #24 review round 1: Chromium builds that keep Chromium's private-window titles.
+    "org.chromium.Chromium",
+    "org.chromium.Thorium",
+    "com.vivaldi.Vivaldi.snapshot",
 )
 
 

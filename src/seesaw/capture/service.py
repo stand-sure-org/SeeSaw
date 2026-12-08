@@ -284,6 +284,8 @@ class CaptureService:
         self._guard(app, "secure_field")
         if extraction.private:
             raise _Drop("private_window")
+        if extraction.unsupported_browser:
+            raise _Drop("unsupported_browser")
         ts_ms = self._clock.now_ms()
         try:
             built = build_raw_event(

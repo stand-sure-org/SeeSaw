@@ -654,6 +654,7 @@ The fakes enforce these today; the real implementations must keep them, and each
 
   At the end it prints the counters and PASS or FAIL. It never prints captured content.
   - `password`: the probe window. Every frame must drop: `secure_input` while the field is key in the active app (AppKit turns secure input on), else `secure_field`.
+  - The verdict counts only frames where a guard condition held (secure input on, or the focus seen as secure). A probe frame captured before the field takes focus is shown but is not a leak, since it holds no secret. If no frame had a guard up, the verdict is INCONCLUSIVE (exit 1), never PASS.
   - `secure-input`: the frontmost app. With Terminal > Secure Keyboard Entry on and Terminal in front, every frame must drop as `secure_input`.
 - **Mutation checks.** Each of these fails a test (5):
   - the answer cached after the first call;

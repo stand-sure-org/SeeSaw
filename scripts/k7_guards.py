@@ -8,16 +8,19 @@ counters are shown.
         Opens ``scripts/secure_field_window.py`` (a window titled "SeeSaw K7 probe" whose
         focused element is a password field with a synthetic value) and captures THAT app
         once a second. Click into the field if the window did not come to the front. Every
-        frame must be dropped: ``secure_input`` while the field is key in the active app
-        (AppKit turns secure event input on), else ``secure_field``.
+        frame with the field focused must be dropped: ``secure_input`` while the field is
+        key in the active app (AppKit turns secure event input on), else ``secure_field``.
 
     uv run python scripts/k7_guards.py secure-input [--seconds 30]
         Captures the FRONTMOST app once a second. Turn on Terminal > Secure Keyboard Entry
         and bring Terminal to the front while it runs: those frames must drop as
         ``secure_input``. Switch back to see capture resume.
 
-Exit status: 0 if no frame was captured while a guard should have been up, 1 otherwise,
-2 if not on macOS or not trusted for Accessibility.
+Exit status: 0 if no frame was captured while a guard should have been up (secure input
+on, or the focus seen as secure) and at least one such frame was tested; 1 if one leaked,
+or if no guard was ever up (inconclusive: e.g. the field never took focus); 2 if not on
+macOS or not trusted for Accessibility. A frame of the probe captured before its field
+takes focus is not a leak (it holds no secret) and is shown as captured.
 """
 
 from __future__ import annotations
@@ -45,7 +48,8 @@ def watch(
 ) -> int:
     """One frame a second for ``target()`` (an ``AppInfo`` or None). Prints the guard state
     and the drop reasons; returns the number of frames captured while
-    ``expect_suppressed(secure_input_on, is_probe)`` said they must not be."""
+    ``expect_suppressed(secure_input_on, focus_secure)`` said they must not be. Returns -1
+    (inconclusive) if no tick ever had a guard condition to test."""
     from seesaw.capture.guards import CarbonSecureInput, focus_is_secure, secure_input_holder
     from seesaw.capture.peek import PeekDeps, capture_service
     from seesaw.capture.pyobjc_ax import ax_frames, is_trusted
@@ -67,6 +71,7 @@ def watch(
     service = capture_service(deps)
     launched: set[int] = set()
     leaks = 0
+    tested = 0
     end = time.monotonic() + seconds
     tick = 0
     while time.monotonic() < end:
@@ -94,7 +99,8 @@ def watch(
         captured = len(service.take_outbox())  # dropped unread: nothing is printed or sent
         delta = service.counters() - before
         outcome = "captured (not published)" if captured else _reasons(delta)
-        must = expect_suppressed(on, bundle == PROBE_BUNDLE)
+        must = expect_suppressed(on, field)
+        tested += must
         if captured and must:
             leaks += 1
             outcome += "  <-- LEAK: a guard should have been up"
@@ -104,8 +110,14 @@ def watch(
         )
     counters = service.counters()
     print("counters:", {k: counters[k] for k in SHOWN} | {"queued": counters["queued"]})
-    print("PASS: suppressed every frame it had to" if not leaks else f"FAIL: {leaks} leaked")
-    return leaks
+    if leaks:
+        print(f"FAIL: {leaks} leaked")
+        return leaks
+    if not tested:
+        print("INCONCLUSIVE: no guard was ever up (no secure focus, no secure input)")
+        return -1
+    print(f"PASS: suppressed all {tested} frames that had a guard up")
+    return 0
 
 
 def _reasons(delta: Counter[str]) -> str:
@@ -129,7 +141,7 @@ def password(seconds: float) -> int:
             return 1
         app = AppInfo(int(line.split()[1]), PROBE_BUNDLE, "SeeSaw K7 probe")
         print("probe window up: click into its password field if it is not in front")
-        return watch(seconds, lambda: app, expect_suppressed=lambda on, probe: probe)
+        return watch(seconds, lambda: app, expect_suppressed=lambda on, field: on or field)
     finally:
         proc.terminate()
         proc.wait(timeout=5)
@@ -139,7 +151,7 @@ def secure_input_mode(seconds: float) -> int:
     from seesaw.capture.pyobjc_runloop import frontmost_app
 
     print("turn on Terminal > Secure Keyboard Entry, then bring Terminal to the front")
-    return watch(seconds, frontmost_app, expect_suppressed=lambda on, probe: on)
+    return watch(seconds, frontmost_app, expect_suppressed=lambda on, field: on)
 
 
 def run(argv: list[str]) -> int:
@@ -154,7 +166,7 @@ def run(argv: list[str]) -> int:
         print("k7_guards: macOS only", file=sys.stderr)
         return 2
     leaks = password(args.seconds) if args.mode == "password" else secure_input_mode(args.seconds)
-    return 1 if leaks else 0
+    return 1 if leaks else 0  # -1 (inconclusive) also exits 1
 
 
 if __name__ == "__main__":

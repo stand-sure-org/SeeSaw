@@ -26,6 +26,7 @@ from seesaw.capture.axreader import (
     BoundedAxReader,
     ElementRef,
     ReaderLimits,
+    may_omit,
 )
 from seesaw.capture.ports import TIMED_OUT, AxReader
 
@@ -511,6 +512,16 @@ ROLES = st.sampled_from(
 )
 
 
+def _real_errors(errors: dict[str, int]) -> dict[str, int]:
+    """A role or subrole that answers "absent" is taken at its word (K5), so the fake would
+    hide the role it holds: for those two reads only real errors are drawn."""
+    absent = (AX_NO_VALUE, AX_ATTRIBUTE_UNSUPPORTED)
+    return {
+        k: (AX_FAILURE if k in ("AXRole", "AXSubrole") and v in absent else v)
+        for k, v in errors.items()
+    }
+
+
 @st.composite
 def hostile_api(draw: st.DrawFn) -> tuple[FakeAxApi, list[FakeEl]]:
     n = draw(st.integers(1, 40))
@@ -523,13 +534,23 @@ def hostile_api(draw: st.DrawFn) -> tuple[FakeAxApi, list[FakeEl]]:
                 role=role,
                 subrole="AXSecureTextField" if secure_sub else None,
                 attrs={"AXValue": f"secret-{i}", "AXSelectedText": f"sel-{i}", "AXTitle": "t"},
-                errors=draw(
-                    st.dictionaries(
-                        st.sampled_from(
-                            ["AXTitle", "AXParent", "AXChildren", "AXValue", "AXFocused"]
-                        ),
-                        ERRORS,
-                        max_size=2,
+                errors=_real_errors(
+                    draw(
+                        st.dictionaries(
+                            st.sampled_from(
+                                [
+                                    "AXTitle",
+                                    "AXParent",
+                                    "AXChildren",
+                                    "AXValue",
+                                    "AXFocused",
+                                    "AXRole",
+                                    "AXSubrole",
+                                ]
+                            ),
+                            ERRORS,
+                            max_size=2,
+                        )
                     )
                 ),
                 hung=draw(st.integers(0, 9)) == 0,
@@ -570,9 +591,11 @@ def test_hostile_trees_are_bounded_and_secure(
     # bounded: deadline plus at most one call's timeout, and the node budget
     assert api.clock.t - start <= 0.4 + 0.1 + 1e-9
     assert reader.nodes <= max_nodes
-    # secure: no value-bearing read ever reached a secure element
+    # secure: no value-bearing read ever reached a secure element, except the residual risk
+    # the owner accepted in issue #28 (a secure subrole hidden by a fast subrole error on a
+    # role that cannot take text input; a text-input role keeps failing closed)
     for node in nodes:
-        if "AXSecureTextField" in (node.role, node.subrole):
+        if "AXSecureTextField" in (node.role, node.subrole) and not _accepted_risk(node):
             assert not set(api.reads_of(node)) & set(VALUE_ATTRS), node
     # role and subrole come first on every element that is read at all
     for node in nodes:
@@ -580,6 +603,17 @@ def test_hostile_trees_are_bounded_and_secure(
         values = [r for r in reads if r in VALUE_ATTRS]
         if values:
             assert reads[:2] == ["AXRole", "AXSubrole"]
+
+
+def _accepted_risk(node: FakeEl) -> bool:
+    """Issue #28: an ``AXSecureTextField`` subrole on a role that may publish, hidden by a
+    -25200/-25202 on the subrole read. Accepted by the owner (provisional); see DESIGN 4
+    "Issue #28 as built"."""
+    return (
+        node.role != "AXSecureTextField"
+        and node.errors.get("AXSubrole") in (AX_FAILURE, AX_INVALID_ELEMENT)
+        and may_omit(node.role)
+    )
 
 
 def _all(root: FakeEl) -> list[FakeEl]:

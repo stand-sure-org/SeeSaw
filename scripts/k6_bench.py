@@ -29,6 +29,7 @@ publisher that keeps no content.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import random
 import string
@@ -100,18 +101,53 @@ class NoAnswerTally(logging.Handler):
             print(f"  {bundle[:60]:60} {n:4}x {counter:10} {reason:12}{code_s} nodes<={nodes}")
 
 
-class CountingPublisher:
+class OutcomeTally(logging.Handler):
+    """Every frame's outcome per bundle id: ``capture_dropped`` lines by reason, plus
+    ``published`` from the counting publisher (issue #28 acceptance: an app that stopped
+    dropping must be seen to publish). Bundle ids and reasons only, never content."""
+
     def __init__(self) -> None:
+        super().__init__(logging.INFO)
+        self.rows: Counter[tuple[str, str]] = Counter()
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if getattr(record, "event", "") != "capture_dropped":
+            return
+        f = record.fields  # type: ignore[attr-defined]
+        self.rows[(f["bundle_id"], f["reason"])] += 1
+
+    def published(self, bundle_id: str) -> None:
+        self.rows[(bundle_id, "published")] += 1
+
+    def report(self) -> None:
+        if not self.rows:
+            print("outcomes by bundle id: none")
+            return
+        by_bundle: dict[str, list[tuple[str, int]]] = {}
+        for (bundle, outcome), n in self.rows.items():
+            by_bundle.setdefault(bundle, []).append((outcome, n))
+        print("outcomes by bundle id:")
+        for bundle in sorted(by_bundle):
+            parts = sorted(by_bundle[bundle], key=lambda kv: (kv[0] != "published", -kv[1]))
+            print(f"  {bundle[:60]:60} " + " ".join(f"{o}={n}" for o, n in parts))
+
+
+class CountingPublisher:
+    def __init__(self, outcomes: OutcomeTally | None = None) -> None:
         self.count = 0
+        self.outcomes = outcomes
 
     async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
         self.count += 1
+        if self.outcomes is not None:
+            self.outcomes.published(str(json.loads(data)["app"]["bundle_id"]))
 
 
-def interim_guards() -> tuple[Callable[[], bool], Callable[..., bool]]:
-    from seesaw.capture.peek import focus_is_secure, secure_input_live
+def live_guards() -> tuple[Callable[[], bool], Callable[..., bool]]:
+    """The real K7 guards."""
+    from seesaw.capture.guards import CarbonSecureInput, focus_is_secure
 
-    return secure_input_live, focus_is_secure
+    return CarbonSecureInput(), focus_is_secure
 
 
 # --- callback ---------------------------------------------------------------------------
@@ -212,7 +248,7 @@ def bench_textedit(edits: int) -> None:
 
     if not is_trusted():
         sys.exit("k6_bench textedit: this terminal is not trusted for Accessibility")
-    secure_input, secure_field = interim_guards()
+    secure_input, secure_field = live_guards()
     frames = ax_frames()
     clock = SystemClock()
     runloop = CFRunLoopRun()
@@ -306,13 +342,15 @@ def bench_observe(seconds: float, *, revoke: bool) -> None:
 
     if not revoke and not is_trusted():
         sys.exit("k6_bench observe: this terminal is not trusted for Accessibility")
-    secure_input, secure_field = interim_guards()
-    publisher = CountingPublisher()
+    secure_input, secure_field = live_guards()
+    outcomes = OutcomeTally()
+    publisher = CountingPublisher(outcomes)
     live = build_live(lambda loop: publisher, secure_input=secure_input, secure_field=secure_field)
     tally = NoAnswerTally(bundle_of)
     for name in ("seesaw.capture.service", "seesaw.capture.observer"):
         logger = logging.getLogger(name)
         logger.addHandler(tally)
+        logger.addHandler(outcomes)
         if not logger.isEnabledFor(logging.INFO):
             logger.setLevel(logging.INFO)
     body: list[float] = []
@@ -342,6 +380,7 @@ def bench_observe(seconds: float, *, revoke: bool) -> None:
     print(f"published (counted, not sent): {publisher.count}")
     print({k: v for k, v in live.service.counters().items() if v})
     tally.report()
+    outcomes.report()
 
 
 def run(argv: list[str]) -> None:

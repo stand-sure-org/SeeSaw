@@ -76,6 +76,21 @@ ABSENT = frozenset({AX_NO_VALUE, AX_ATTRIBUTE_UNSUPPORTED, AX_PARAMETERIZED_UNSU
 """The only errors that mean "no such value". Everything else is ``TIMED_OUT``."""
 
 SECURE_ROLE = "AXSecureTextField"
+WEB_AREA_ROLE = "AXWebArea"
+TEXT_INPUT_ROLES = frozenset({"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"})
+"""Roles that can take text input, so may be a password field (``AXSecureTextField`` is a
+subrole): an ``AXSubrole`` error on one of them still fails closed (issue #28)."""
+OMITTABLE_ERRORS = frozenset({AX_FAILURE, AX_INVALID_ELEMENT})
+"""The fast errors (-25200, -25202) that may leave an optional attribute out (issue #28)."""
+STRICT_ATTRIBUTES = frozenset(
+    {"AXRole", "AXChildren", "AXParent", "AXFocusedUIElement", "AXFocusedWindow", "AXWindow",
+     "AXTopLevelUIElement", "AXMainWindow"}
+)  # fmt: skip
+"""Never optional (issue #28): an error on any of these is ``TIMED_OUT``, whoever asks."""
+LENIENT_LINKS = frozenset({"AXFocusedUIElement", "AXFocusedWindow"})
+"""Element-valued attributes whose node may be made with an omittable ``AXSubrole`` error
+(as children may). Every other link, ``AXParent`` above all (the parent chain), makes its
+node strictly."""
 SECURE_READABLE = frozenset(
     {"AXRole", "AXSubrole", "AXRoleDescription", "AXParent", "AXWindow",
      "AXTopLevelUIElement", "AXFocused", "AXEnabled"}
@@ -188,8 +203,24 @@ class _Node:
     def attr(self, name: str) -> object | TimedOut | None:
         return self._reader._attr(self, name)
 
+    def optional_attr(self, name: str) -> object | TimedOut | None:
+        return self._reader._attr(self, name, optional=True)
+
+    @property
+    def may_omit(self) -> bool:
+        """Issue #28: a node whose role is known, is not ``AXWebArea`` and cannot take text
+        input may lose an optional attribute to a fast error instead of failing closed."""
+        return may_omit(self.role)
+
     def children(self, limit: int) -> Sequence[AxNode] | TimedOut:
         return self._reader._children(self, limit)
+
+
+def may_omit(role: str | None) -> bool:
+    """Issue #28 (owner decision 2026-12-08): the roles whose optional attributes may be
+    left out on a fast error. The role must be known, not ``AXWebArea``, and not a role
+    that can take text input."""
+    return role is not None and role != WEB_AREA_ROLE and role not in TEXT_INPUT_ROLES
 
 
 class BoundedAxReader:
@@ -282,14 +313,18 @@ class BoundedAxReader:
             return value
         return None
 
-    def _attr(self, node: _Node, name: str) -> object | TimedOut | None:
+    def _attr(self, node: _Node, name: str, *, optional: bool = False) -> object | TimedOut | None:
+        """``optional`` (issue #28): a fast error (-25200/-25202) on a node that may publish
+        leaves this attribute out (``None``) instead of answering ``TIMED_OUT``. Never for
+        ``STRICT_ATTRIBUTES``; an element it yields is still made strictly."""
         if node.secure and name not in SECURE_READABLE:
             return None
-        got = self._copy(node.ref, name)
+        omit = optional and node.may_omit and name not in STRICT_ATTRIBUTES
+        got = self._copy(node.ref, name, omit=omit)
         if got is TIMED_OUT or got is None:
             return got
         if isinstance(got, ElementRef):
-            return self._make(got)
+            return self._make(got, lenient=name in LENIENT_LINKS)
         return got if isinstance(got, _PLAIN) else None
 
     def _children(self, node: _Node, limit: int) -> Sequence[AxNode] | TimedOut:
@@ -322,14 +357,19 @@ class BoundedAxReader:
             return self._timed_out()
         out: list[AxNode] = []
         for ref in refs:
-            child = self._make(ref)
+            child = self._make(ref, lenient=True)
             if child is TIMED_OUT:
                 return self._timed_out()
             out.append(child)
         return tuple(out)
 
-    def _make(self, ref: ElementRef) -> _Node | TimedOut:
-        """Wrap an element, reading its role and subrole first (the secure-node rule)."""
+    def _make(self, ref: ElementRef, *, lenient: bool = False) -> _Node | TimedOut:
+        """Wrap an element, reading its role and subrole first (the secure-node rule). A
+        role that does not answer is ``TIMED_OUT``. With ``lenient`` (a child or a focus,
+        never a parent: issue #28), a fast error on the subrole of a node that may publish
+        (``may_omit``) leaves the subrole unknown; on a text-input role, an ``AXWebArea`` or
+        an unknown role it is still ``TIMED_OUT``, so a password field is never handed out
+        unchecked."""
         if self.nodes >= self._limits.max_nodes:
             self._exhaust(NODE_BUDGET)
             return self._timed_out()
@@ -337,17 +377,15 @@ class BoundedAxReader:
         role = self._copy(ref, "AXRole")
         if role is TIMED_OUT:
             return self._timed_out()
-        subrole = self._copy(ref, "AXSubrole")
+        role = role if isinstance(role, str) else None
+        subrole = self._copy(ref, "AXSubrole", omit=lenient and may_omit(role))
         if subrole is TIMED_OUT:
             return self._timed_out()
-        return _Node(
-            self,
-            ref,
-            role if isinstance(role, str) else None,
-            subrole if isinstance(subrole, str) else None,
-        )
+        return _Node(self, ref, role, subrole if isinstance(subrole, str) else None)
 
-    def _copy(self, ref: ElementRef, name: str) -> object | TimedOut | None:
+    def _copy(self, ref: ElementRef, name: str, *, omit: bool = False) -> object | TimedOut | None:
+        """``omit``: a fast error in ``OMITTABLE_ERRORS`` answers ``None`` (left out, issue
+        #28) instead of ``TIMED_OUT``; it is logged, and it is not a frame trouble."""
         if not self._arm(ref):
             return self._timed_out()
         try:
@@ -363,6 +401,8 @@ class BoundedAxReader:
             return self._disabled()
         if err != AX_CANNOT_COMPLETE:
             self._error("copy", name, err, None)
+        if omit and err in OMITTABLE_ERRORS:
+            return None
         return self._failed(err)
 
     def _count(self, ref: ElementRef, name: str) -> int | TimedOut:

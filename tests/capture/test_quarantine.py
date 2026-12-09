@@ -1,7 +1,7 @@
 """K6: ``ax_timeout`` (FR-003), the per-pid quarantine, and trust revoke/restore (AC7.5).
 
 The service runs over the real ``AxFrames``/``BoundedAxReader`` and the recording fake API,
-with a K7-shaped secure-field predicate (a focus that does not answer counts as secure).
+with the real K7 secure-field predicate (a focus that does not answer counts as secure).
 Each shape of AX trouble lands in exactly one counter (DESIGN 4 "Workers and quarantine as
 built"):
 
@@ -24,7 +24,8 @@ from fake_ax_api import FakeAxApi, FakeEl, textedit_like
 
 from seesaw.capture.adapters.registry import default_registry
 from seesaw.capture.axreader import AxFrames, ReaderLimits
-from seesaw.capture.ports import TIMED_OUT, AppInfo, AxReader
+from seesaw.capture.guards import focus_is_secure
+from seesaw.capture.ports import AppInfo, AxReader
 from seesaw.capture.service import CaptureConfig
 
 PID = 4242
@@ -32,15 +33,15 @@ TEXTEDIT = AppInfo(pid=PID, bundle_id="com.apple.TextEdit", name="TextEdit")
 
 
 class SecureFocus:
-    """K7-shaped: a focus that did not answer counts as secure (fail closed)."""
+    """The real K7 predicate (``guards.focus_is_secure``: a focus that did not answer counts
+    as secure, fail closed), counting its calls."""
 
     def __init__(self) -> None:
         self.calls = 0
 
     def __call__(self, reader: AxReader, pid: int) -> bool:
         self.calls += 1
-        el = reader.focused_element(pid)
-        return el is TIMED_OUT or (el is not None and el.is_secure)
+        return focus_is_secure(reader, pid)
 
 
 class Trust:
@@ -572,11 +573,17 @@ async def test_a_frame_that_saw_api_disabled_is_never_published() -> None:
 # which made the extraction health ``timeout``, which struck. Every call took under 20 ms.
 
 
-def _finder_like(code: int = -25200, attr: str = "AXSubrole") -> FakeAxApi:
+def _finder_like(
+    code: int = -25200, attr: str = "AXSubrole", role: str = "AXTextField"
+) -> FakeAxApi:
+    """One node in the window's subtree answers ``code`` for ``attr``. Since issue #28 a
+    subrole error on a node that cannot take text input only leaves the subrole out (see
+    ``test_ax_error_rules.py``); on a text input (the default here) it still fails closed."""
     api, window, _ = textedit_like(PID)
     kids = window.kids
     assert isinstance(kids, list)
-    kids[-1].errors = {attr: code}  # one node in the window's subtree
+    kids[-1].role = role
+    kids[-1].errors = {attr: code}
     return api
 
 
@@ -655,6 +662,7 @@ async def test_an_ax_error_frame_resets_the_strikes() -> None:
     frame(r)
     api.apps[PID].hung = False
     kids = api.apps[PID].attrs["AXFocusedWindow"].kids  # type: ignore[union-attr]
+    kids[-1].role = "AXTextField"  # issue #28: still fails closed on a text input
     kids[-1].errors = {"AXSubrole": -25200}
     frame(r)
     hang(api)
@@ -675,6 +683,7 @@ async def test_each_no_answer_drop_logs_its_cause_as_metadata_only(caplog: Any) 
     api, window, _ = textedit_like(PID, title="secret-title.txt", text="secret body")
     kids = window.kids
     assert isinstance(kids, list)
+    kids[-1].role = "AXTextField"  # issue #28: still fails closed on a text input
     kids[-1].errors = {"AXSubrole": -25200}
     r = k6_rig(api)
     frame(r)

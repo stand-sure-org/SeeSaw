@@ -108,10 +108,11 @@ class CountingPublisher:
         self.count += 1
 
 
-def interim_guards() -> tuple[Callable[[], bool], Callable[..., bool]]:
-    from seesaw.capture.peek import focus_is_secure, secure_input_live
+def live_guards() -> tuple[Callable[[], bool], Callable[..., bool]]:
+    """The real K7 guards."""
+    from seesaw.capture.guards import CarbonSecureInput, focus_is_secure
 
-    return secure_input_live, focus_is_secure
+    return CarbonSecureInput(), focus_is_secure
 
 
 # --- callback ---------------------------------------------------------------------------
@@ -212,7 +213,7 @@ def bench_textedit(edits: int) -> None:
 
     if not is_trusted():
         sys.exit("k6_bench textedit: this terminal is not trusted for Accessibility")
-    secure_input, secure_field = interim_guards()
+    secure_input, secure_field = live_guards()
     frames = ax_frames()
     clock = SystemClock()
     runloop = CFRunLoopRun()
@@ -306,7 +307,7 @@ def bench_observe(seconds: float, *, revoke: bool) -> None:
 
     if not revoke and not is_trusted():
         sys.exit("k6_bench observe: this terminal is not trusted for Accessibility")
-    secure_input, secure_field = interim_guards()
+    secure_input, secure_field = live_guards()
     publisher = CountingPublisher()
     live = build_live(lambda loop: publisher, secure_input=secure_input, secure_field=secure_field)
     tally = NoAnswerTally(bundle_of)

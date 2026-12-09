@@ -14,9 +14,9 @@ loop is entered beyond spinning it during the delay. No file is written. The tes
 and checks that no socket is opened, no file is opened for writing, and ``nats`` is never
 imported.
 
-Guards are **interim** until K7: the secure field is the K7 shape (a focus that does not
-answer, or an ``AXSecureTextField``, counts as secure), and secure input is
-``IsSecureEventInputEnabled()`` read via ctypes (a failure counts as on). K7 replaces both.
+The guards are the real ones (K7, ``seesaw.capture.guards``): ``focus_is_secure`` (a
+focus, role or subrole that does not answer, or an ``AXSecureTextField``, is secure) and
+``CarbonSecureInput`` (``IsSecureEventInputEnabled()`` via ctypes; a failure counts as on).
 
 Exit codes: 0 an event was captured; 4 the frame was dropped (reason printed); 3 this process
 is not trusted for Accessibility (``AXIsProcessTrusted()`` says so, or an AX call answered
@@ -33,8 +33,9 @@ from dataclasses import dataclass
 from typing import TextIO
 
 from seesaw.capture.adapters.registry import default_registry
+from seesaw.capture.guards import CarbonSecureInput, focus_is_secure
 from seesaw.capture.ids import new_ulid
-from seesaw.capture.ports import TIMED_OUT, AppInfo, AxFrames, AxReader, SecureInput
+from seesaw.capture.ports import AppInfo, AxFrames, SecureInput
 from seesaw.capture.runtime import SystemClock
 from seesaw.capture.service import CaptureConfig, CaptureService
 from seesaw.privacy.denylist import Denylist
@@ -58,12 +59,6 @@ class PeekDeps:
     """Wait out the delay; the live one spins the run loop so NSWorkspace stays current."""
 
 
-def focus_is_secure(reader: AxReader, pid: int) -> bool:
-    """Interim secure-field guard (K7 shape): no answer, or a secure field, is secure."""
-    el = reader.focused_element(pid)
-    return el is TIMED_OUT or (el is not None and el.is_secure)
-
-
 class _NoObservers:
     """Peek observes nothing: no AXObserver, no notification IPC."""
 
@@ -74,16 +69,10 @@ class _NoObservers:
         return None
 
 
-def peek(deps: PeekDeps, *, delay_s: float, out: TextIO, err: TextIO) -> int:
-    if not deps.trusted():
-        print(UNTRUSTED, file=err)
-        return 3
-    deps.wait(max(0.0, delay_s))
-    app = deps.frontmost()
-    if app is None:
-        print("seesaw peek: no frontmost regular app", file=err)
-        return 1
-    service = CaptureService(
+def capture_service(deps: PeekDeps) -> CaptureService:
+    """The real pipeline with no publisher and no observers: events leave it only through
+    ``take_outbox``. Peek and ``scripts/k7_guards.py`` use it."""
+    return CaptureService(
         reader=deps.frames().reader(),
         adapters=default_registry(),
         observers=_NoObservers(),
@@ -97,6 +86,23 @@ def peek(deps: PeekDeps, *, delay_s: float, out: TextIO, err: TextIO) -> int:
         frames=deps.frames,
         trusted=deps.trusted,
     )
+
+
+def drop_reasons(service: CaptureService) -> list[str]:
+    """The drop reasons counted so far (bookkeeping counters left out)."""
+    return sorted(k for k, v in service.counters().items() if v and k not in _NOT_REASONS)
+
+
+def peek(deps: PeekDeps, *, delay_s: float, out: TextIO, err: TextIO) -> int:
+    if not deps.trusted():
+        print(UNTRUSTED, file=err)
+        return 3
+    deps.wait(max(0.0, delay_s))
+    app = deps.frontmost()
+    if app is None:
+        print("seesaw peek: no frontmost regular app", file=err)
+        return 1
+    service = capture_service(deps)
     service.on_launch(app)
     service.signal(app.pid, "activate")
     time.sleep(0.005)  # past the 1 ms debounce
@@ -106,7 +112,7 @@ def peek(deps: PeekDeps, *, delay_s: float, out: TextIO, err: TextIO) -> int:
         print(UNTRUSTED, file=err)  # an AX call answered -25211: the hint was stale
         return 3
     if not events:
-        reasons = sorted(k for k, v in service.counters().items() if v and k not in _NOT_REASONS)
+        reasons = drop_reasons(service)
         doc = {"app": app.bundle_id, "pid": app.pid, "dropped": reasons or ["nothing_due"]}
         print(json.dumps(doc), file=out)
         return 4
@@ -114,16 +120,6 @@ def peek(deps: PeekDeps, *, delay_s: float, out: TextIO, err: TextIO) -> int:
         print(f"# subject {built.subject} (not published: seesaw peek never publishes)", file=out)
         print(json.dumps(json.loads(built.data), indent=2, ensure_ascii=False), file=out)
     return 0
-
-
-def secure_input_live() -> bool:
-    """Interim (K7 owns the real one): ``IsSecureEventInputEnabled()`` from Carbon."""
-    import ctypes
-
-    carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
-    fn = carbon.IsSecureEventInputEnabled
-    fn.restype = ctypes.c_bool
-    return bool(fn())
 
 
 def _live_deps() -> PeekDeps | None:
@@ -144,7 +140,7 @@ def _live_deps() -> PeekDeps | None:
         frames=ax_frames(),
         frontmost=frontmost_app,
         trusted=is_trusted,
-        secure_input=secure_input_live,
+        secure_input=CarbonSecureInput(),
         wait=wait,
     )
 

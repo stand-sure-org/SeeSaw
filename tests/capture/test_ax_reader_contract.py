@@ -5,7 +5,8 @@ Worlds:
 - ``port_fake``: ``ax_fakes.FakeAxReader``, the fake every adapter test uses.
 - ``reader_fake_api``: the real ``BoundedAxReader`` over the recording ``FakeAxApi`` (CI).
 - ``reader_pyobjc_live``: the real ``BoundedAxReader`` over PyObjC against a private
-  TextEdit instance (``ax_live``: opt-in, needs the Accessibility grant).
+  TextEdit instance (``ax_live``: opt-in, needs the Accessibility grant). Its secure world
+  (K7) is a real password field, ``scripts/secure_field_window.py``.
 
 Each world shows a TextEdit-shaped app: a window titled ``TITLE`` whose focused text area
 holds ``TEXT``. Two contracts do not apply to the port fake, which is hostile on purpose
@@ -119,10 +120,19 @@ def live_textedit(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[in
         yield pid, path.name
 
 
-def _live(pid: int, title: str) -> World:
+def _live(pid: int, title: str, request: pytest.FixtureRequest) -> World:
     from ax_live import stopped
 
     from seesaw.capture.pyobjc_ax import ax_frames
+
+    def secure() -> tuple[AxReader, int, Callable[[], list[str]]]:
+        """K7: a real password field (``scripts/secure_field_window.py``), read through a
+        recording API, so the test proves its value was never requested over IPC."""
+        spid = request.getfixturevalue("live_password")
+        from ax_live import RecordingApi
+
+        api = RecordingApi()
+        return AxFrames(api).reader(), spid, lambda: list(api.names)
 
     return World(
         name="reader_pyobjc_live",
@@ -132,7 +142,16 @@ def _live(pid: int, title: str) -> World:
         hang=lambda: stopped(pid),
         now=time.monotonic,
         slack_s=0.15,
+        secure=secure,
     )
+
+
+@pytest.fixture(scope="module")
+def live_password() -> Iterator[int]:
+    from ax_live import password_window
+
+    with password_window() as pid:
+        yield pid
 
 
 @pytest.fixture(
@@ -149,7 +168,7 @@ def world(request: pytest.FixtureRequest) -> World:
     if request.param == "reader_fake_api":
         return _fake_api(title)
     pid, name = request.getfixturevalue("live_textedit")
-    return _live(pid, name)
+    return _live(pid, name, request)
 
 
 def node(x: object) -> FakeNode:
@@ -241,12 +260,7 @@ def test_hung_app_answers_timed_out_within_bounds(world: World) -> None:
 
 def test_secure_value_is_never_requested(world: World) -> None:
     if world.secure is None:
-        reason = (
-            "the port fake does not protect secure nodes on purpose"
-            if world.name == "port_fake"
-            else "needs a live password field: K7's manual check"
-        )
-        pytest.skip(reason)
+        pytest.skip("the port fake does not protect secure nodes on purpose")
     reader, pid, reads = world.secure()
     el = node(reader.focused_element(pid))
     assert el.is_secure

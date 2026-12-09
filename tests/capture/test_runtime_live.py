@@ -25,7 +25,7 @@ from functools import partial
 from pathlib import Path
 
 import pytest
-from ax_live import stopped, textedit
+from ax_live import RecordingApi, password_window, stopped, textedit
 from capture_fakes import FakeAdapter, Guard, Ids, PassScrubber
 
 pytestmark = pytest.mark.ax_live
@@ -34,9 +34,10 @@ if sys.platform != "darwin":  # collected on Linux, skipped there by conftest
     pytest.skip("macOS only", allow_module_level=True)
 
 from seesaw.capture.adapters.registry import default_registry  # noqa: E402
-from seesaw.capture.axreader import probe_trust  # noqa: E402
+from seesaw.capture.axreader import AxFrames, probe_trust  # noqa: E402
+from seesaw.capture.guards import CarbonSecureInput, focus_is_secure  # noqa: E402
 from seesaw.capture.observer import AttachPolicy, AxObserverHost  # noqa: E402
-from seesaw.capture.peek import PeekDeps, focus_is_secure, peek, secure_input_live  # noqa: E402
+from seesaw.capture.peek import PeekDeps, peek  # noqa: E402
 from seesaw.capture.ports import TIMED_OUT, AppInfo  # noqa: E402
 from seesaw.capture.pyobjc_ax import PyObjCAxApi, ax_frames, is_trusted  # noqa: E402
 from seesaw.capture.pyobjc_runloop import CFRunLoopRun, PyObjCObserverFactory  # noqa: E402
@@ -76,7 +77,7 @@ class Live:
             observers=_Unset(),
             scrubber=GitleaksScrubber() if real_pipeline else PassScrubber(),
             clock=clock,
-            secure_input=secure_input_live if real_pipeline else Guard(),
+            secure_input=CarbonSecureInput() if real_pipeline else Guard(),
             secure_field=focus_is_secure if real_pipeline else Guard(),
             new_id=Ids(),
             denylist=Denylist.default(),
@@ -192,7 +193,7 @@ def test_live_peek_of_a_private_textedit() -> None:
                 frames=ax_frames(),
                 frontmost=lambda: app,
                 trusted=is_trusted,
-                secure_input=secure_input_live,
+                secure_input=CarbonSecureInput(),
                 wait=lambda s: None,
             )
             out, err = io.StringIO(), io.StringIO()
@@ -201,6 +202,56 @@ def test_live_peek_of_a_private_textedit() -> None:
             body = json.loads(out.getvalue().split("\n", 1)[1])
             assert body["window"]["title"] == path.name
             assert body["ax"]["health"] in ("ok", "partial")
+
+
+PROBE = "dev.seesaw.k7-probe"
+"""A bundle id for the K7 password window (a bare Python process has none, and an empty
+one is denylisted)."""
+VALUE_READS = frozenset({"AXValue", "AXSelectedText", "AXText", "AXStringForRange"})
+
+
+def _peek_probe(
+    pid: int, secure_input: Callable[[], bool]
+) -> tuple[int, dict[str, object], list[str]]:
+    api = RecordingApi()
+    app = AppInfo(pid, PROBE, "SeeSaw K7 probe")
+    deps = PeekDeps(
+        frames=AxFrames(api),
+        frontmost=lambda: app,
+        trusted=is_trusted,
+        secure_input=secure_input,
+        wait=lambda s: None,
+    )
+    out, err = io.StringIO(), io.StringIO()
+    code = peek(deps, delay_s=0, out=out, err=err)
+    doc = (
+        json.loads(out.getvalue()) if code == 4 else {"out": out.getvalue(), "err": err.getvalue()}
+    )
+    return code, doc, list(api.names)
+
+
+def test_live_password_field_is_suppressed_and_its_value_never_requested() -> None:
+    """K7's witness: a real password field (``scripts/secure_field_window.py``) is seen as
+    secure by the real predicate, its frame is dropped, and no value attribute of any
+    element is requested over IPC."""
+    with password_window() as pid:
+        assert focus_is_secure(ax_frames().reader(), pid) is True
+
+        # secure input held off: the secure-field guard alone must drop the frame
+        code, doc, names = _peek_probe(pid, lambda: False)
+        assert code == 4, doc
+        assert doc["dropped"] == ["secure_field"], doc
+        assert not VALUE_READS & set(names), names
+
+        # the real guards: dropped by one of them (secure input is on while the field is key
+        # in the active app; macOS may refuse to activate a window started from a terminal)
+        code, doc, names = _peek_probe(pid, CarbonSecureInput())
+        assert code == 4, doc
+        dropped = doc["dropped"]
+        assert isinstance(dropped, list)
+        assert dropped, doc
+        assert set(dropped) <= {"secure_input", "secure_field"}, doc
+        assert not VALUE_READS & set(names), names
 
 
 @pytest.mark.skipif(

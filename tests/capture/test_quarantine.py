@@ -1,7 +1,7 @@
 """K6: ``ax_timeout`` (FR-003), the per-pid quarantine, and trust revoke/restore (AC7.5).
 
 The service runs over the real ``AxFrames``/``BoundedAxReader`` and the recording fake API,
-with a K7-shaped secure-field predicate (a focus that does not answer counts as secure).
+with the real K7 secure-field predicate (a focus that does not answer counts as secure).
 Each shape of AX trouble lands in exactly one counter (DESIGN 4 "Workers and quarantine as
 built"):
 
@@ -24,7 +24,8 @@ from fake_ax_api import FakeAxApi, FakeEl, textedit_like
 
 from seesaw.capture.adapters.registry import default_registry
 from seesaw.capture.axreader import AxFrames, ReaderLimits
-from seesaw.capture.ports import TIMED_OUT, AppInfo, AxReader
+from seesaw.capture.guards import focus_is_secure
+from seesaw.capture.ports import AppInfo, AxReader
 from seesaw.capture.service import CaptureConfig
 
 PID = 4242
@@ -32,15 +33,15 @@ TEXTEDIT = AppInfo(pid=PID, bundle_id="com.apple.TextEdit", name="TextEdit")
 
 
 class SecureFocus:
-    """K7-shaped: a focus that did not answer counts as secure (fail closed)."""
+    """The real K7 predicate (``guards.focus_is_secure``: a focus that did not answer counts
+    as secure, fail closed), counting its calls."""
 
     def __init__(self) -> None:
         self.calls = 0
 
     def __call__(self, reader: AxReader, pid: int) -> bool:
         self.calls += 1
-        el = reader.focused_element(pid)
-        return el is TIMED_OUT or (el is not None and el.is_secure)
+        return focus_is_secure(reader, pid)
 
 
 class Trust:

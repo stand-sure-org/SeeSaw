@@ -74,6 +74,95 @@ def textedit(path: Path, timeout_s: float = 15.0) -> Iterator[int]:
                 os.kill(pid, signal.SIGKILL)
 
 
+class RecordingApi:
+    """The real ``PyObjCAxApi``, recording the attribute name of every call made to an
+    element other than the application (K7: live refs cannot be compared, but the app's
+    ref is the one the reader caches)."""
+
+    def __init__(self) -> None:
+        from seesaw.capture.pyobjc_ax import PyObjCAxApi
+
+        self._api = PyObjCAxApi()
+        self._apps: list[object] = []
+        self.names: list[str] = []
+
+    def application(self, pid: int) -> object:
+        ref = self._api.application(pid)
+        self._apps.append(ref)
+        return ref
+
+    def set_timeout(self, ref: object, seconds: float) -> None:
+        self._api.set_timeout(ref, seconds)
+
+    def _note(self, ref: object, name: str) -> None:
+        if not any(ref is app for app in self._apps):
+            self.names.append(name)
+
+    def copy(self, ref: object, name: str) -> tuple[int, object]:
+        self._note(ref, name)
+        return self._api.copy(ref, name)
+
+    def copy_range(
+        self, ref: object, name: str, start: int, count: int
+    ) -> tuple[int, list[object]]:
+        self._note(ref, name)
+        return self._api.copy_range(ref, name, start, count)
+
+    def count(self, ref: object, name: str) -> tuple[int, int]:
+        self._note(ref, name)
+        return self._api.count(ref, name)
+
+    def write(self, ref: object, name: str, value: object) -> int:
+        self._note(ref, name)
+        return self._api.write(ref, name, value)
+
+
+SECURE_FIELD_WINDOW = Path(__file__).resolve().parents[2] / "scripts" / "secure_field_window.py"
+
+
+@contextmanager
+def password_window(timeout_s: float = 15.0) -> Iterator[int]:
+    """Run ``scripts/secure_field_window.py`` (K7): a window whose focused element is a
+    password field holding a synthetic value. Yields its pid once the real reader sees the
+    focus as ``AXSecureTextField``; raises with the steps if it never does (never a vacuous
+    pass). The window is always terminated afterwards."""
+    import select
+    import sys
+
+    from seesaw.capture.pyobjc_ax import ax_frames
+
+    proc = subprocess.Popen(  # noqa: S603 - fixed argv: this interpreter and a repo script
+        [sys.executable, str(SECURE_FIELD_WINDOW), "--seconds", "120"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        ready, _, _ = select.select([proc.stdout], [], [], timeout_s)
+        line = proc.stdout.readline() if ready else ""
+        if not line.startswith("ready "):
+            raise RuntimeError("the password-field window did not start")
+        pid = int(line.split()[1])
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            el = ax_frames().reader().focused_element(pid)
+            if getattr(el, "is_secure", False):
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError(
+                "the 'SeeSaw K7 probe' window's password field never showed as focused over "
+                "AX: click into the field while the test waits, or run it again"
+            )
+        yield pid
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
 @contextmanager
 def stopped(pid: int) -> Iterator[None]:
     """``SIGSTOP`` the app for the block: its AX server stops answering, like a hung app."""

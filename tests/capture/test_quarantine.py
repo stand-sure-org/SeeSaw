@@ -573,11 +573,17 @@ async def test_a_frame_that_saw_api_disabled_is_never_published() -> None:
 # which made the extraction health ``timeout``, which struck. Every call took under 20 ms.
 
 
-def _finder_like(code: int = -25200, attr: str = "AXSubrole") -> FakeAxApi:
+def _finder_like(
+    code: int = -25200, attr: str = "AXSubrole", role: str = "AXTextField"
+) -> FakeAxApi:
+    """One node in the window's subtree answers ``code`` for ``attr``. Since issue #28 a
+    subrole error on a node that cannot take text input only leaves the subrole out (see
+    ``test_ax_error_rules.py``); on a text input (the default here) it still fails closed."""
     api, window, _ = textedit_like(PID)
     kids = window.kids
     assert isinstance(kids, list)
-    kids[-1].errors = {attr: code}  # one node in the window's subtree
+    kids[-1].role = role
+    kids[-1].errors = {attr: code}
     return api
 
 
@@ -656,6 +662,7 @@ async def test_an_ax_error_frame_resets_the_strikes() -> None:
     frame(r)
     api.apps[PID].hung = False
     kids = api.apps[PID].attrs["AXFocusedWindow"].kids  # type: ignore[union-attr]
+    kids[-1].role = "AXTextField"  # issue #28: still fails closed on a text input
     kids[-1].errors = {"AXSubrole": -25200}
     frame(r)
     hang(api)
@@ -676,6 +683,7 @@ async def test_each_no_answer_drop_logs_its_cause_as_metadata_only(caplog: Any) 
     api, window, _ = textedit_like(PID, title="secret-title.txt", text="secret body")
     kids = window.kids
     assert isinstance(kids, list)
+    kids[-1].role = "AXTextField"  # issue #28: still fails closed on a text input
     kids[-1].errors = {"AXSubrole": -25200}
     r = k6_rig(api)
     frame(r)

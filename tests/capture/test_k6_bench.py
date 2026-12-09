@@ -35,6 +35,7 @@ def test_the_tally_groups_no_answer_drops_by_bundle_and_reason(
         api, window, _ = textedit_like(PID, title="secret-title.txt")
         kids = window.kids
         assert isinstance(kids, list)
+        kids[-1].role = "AXTextField"  # issue #28: a text input's subrole error still drops
         kids[-1].errors = {"AXSubrole": -25200}
         r = k6_rig(api)
         frame(r)

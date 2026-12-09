@@ -44,6 +44,10 @@ class FakeNode:
             return TIMED_OUT
         return self.attrs.get(name)
 
+    def optional_attr(self, name: str) -> object | TimedOut | None:
+        """The port fake has no AX errors to leave out (issue #28): as ``attr``."""
+        return self.attr(name)
+
     def children(self, limit: int) -> Sequence[AxNode] | TimedOut:
         self.child_limits.append(limit)
         kids = self.kids

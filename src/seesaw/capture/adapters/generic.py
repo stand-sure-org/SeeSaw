@@ -152,7 +152,7 @@ class GenericAdapter:
             probe.note("secure_field")
             return None, "none", False
         for name, source in TEXT_CASCADE:
-            value = probe.text(node, name)
+            value = probe.text(node, name, optional=True)  # issue #28
             if probe.timed_out:
                 break  # no fall-through to the next attribute of a hung app
             if value is None:

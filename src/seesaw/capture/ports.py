@@ -59,6 +59,15 @@ class AxNode(Protocol):
     def is_secure(self) -> bool: ...
 
     def attr(self, name: str) -> object | TimedOut | None: ...
+    def optional_attr(self, name: str) -> object | TimedOut | None:
+        """``attr`` for an attribute the caller can do without (issue #28: a title, a
+        document, a description, a text value). On a node whose role is known, is not
+        ``AXWebArea`` and cannot take text input, a fast AX error (-25200/-25202) answers
+        ``None``: the attribute is left out and the frame stands. Everywhere else, and for
+        a timeout, it answers as ``attr`` does. The browser adapter's private-window reads
+        never use it: there an unreadable title must still count as private."""
+        ...
+
     def children(self, limit: int) -> Sequence[AxNode] | TimedOut: ...
 
 

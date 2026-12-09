@@ -88,10 +88,21 @@ class Probe:
             return None
         return value
 
-    def text(self, node: AxNode, name: str) -> str | None:
+    def optional(self, node: AxNode, name: str) -> object | None:
+        """``attr`` for an attribute the extraction can do without (issue #28): the reader
+        leaves it out on a fast AX error of a node that may publish; a timeout still
+        counts."""
+        value = node.optional_attr(name)
+        if value is TIMED_OUT:
+            self.timeout("attr_timeout")
+            return None
+        return value
+
+    def text(self, node: AxNode, name: str, *, optional: bool = False) -> str | None:
         """A non-blank ``str`` attribute, else None. Anything else (numbers, bools, bytes,
-        raw AX objects) is ignored so it can never leave the adapter (FR-005)."""
-        value = self.attr(node, name)
+        raw AX objects) is ignored so it can never leave the adapter (FR-005). ``optional``
+        reads it with ``optional_attr`` (issue #28)."""
+        value = self.optional(node, name) if optional else self.attr(node, name)
         if isinstance(value, str) and value.strip():
             return value
         return None
@@ -296,7 +307,8 @@ def resolve_focus(reader: AxReader, pid: int, limits: WalkLimits, probe: Probe) 
     """Window title, ``AXDocument`` and the focused element, shared by the adapters (K2, K3).
 
     The focused element is the reader's, else the node with ``AXFocused`` set found by a
-    bounded walk below the window (Electron apps often report none). The first ``TIMED_OUT``
+    bounded walk below the window (Electron apps often report none). The title and document
+    are optional (issue #28): a fast AX error leaves them out. The first ``TIMED_OUT``
     anywhere ends the AX calls: after an ``AXTitle`` timeout ``AXDocument`` is not read, and
     after ``window_timeout`` ``focused_element`` is not called. Notes ``no_focus`` when
     nothing is focused and nothing timed out."""
@@ -308,10 +320,10 @@ def resolve_focus(reader: AxReader, pid: int, limits: WalkLimits, probe: Probe) 
     if win is not None:
         focus.window = win
         probe.nodes_visited += 1
-        focus.title = probe.text(win, "AXTitle")
+        focus.title = probe.text(win, "AXTitle", optional=True)  # issue #28
         if probe.timed_out:
             return focus
-        focus.document = probe.text(win, "AXDocument")
+        focus.document = probe.text(win, "AXDocument", optional=True)
         if probe.timed_out:
             return focus
     element = reader.focused_element(pid)

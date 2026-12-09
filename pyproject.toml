@@ -10,6 +10,8 @@ dependencies = [
     "nats-py>=2.17,<3",
     "pydantic>=2.14,<3",
     "pyobjc-framework-applicationservices>=13.1,<14 ; sys_platform == 'darwin'",
+    "pyobjc-framework-quartz>=13.1,<14 ; sys_platform == 'darwin'",
+    "pyobjc-framework-screencapturekit>=13.1,<14 ; sys_platform == 'darwin'",
 ]
 
 [project.scripts]

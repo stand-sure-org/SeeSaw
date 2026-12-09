@@ -77,3 +77,46 @@ def test_the_tally_counts_observer_give_ups_per_bundle() -> None:
         observer_log.removeHandler(tally)
         observer_log.setLevel(level)
     assert dict(tally.rows) == {("com.example.app", "attach", "observer_error", -25200): 2}
+
+
+async def test_the_outcome_table_shows_published_and_dropped_frames_per_bundle(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Issue #28 acceptance needs to see that an app *published*, not only that it stopped
+    dropping: the observe run reports every frame's outcome per bundle id."""
+    bench = _bench()
+    outcomes = bench.OutcomeTally()
+    service_log = logging.getLogger("seesaw.capture.service")
+    service_log.addHandler(outcomes)
+    level = service_log.level
+    service_log.setLevel(logging.INFO)
+    try:
+        api, window, _ = textedit_like(PID, title="secret-title.txt")
+        kids = window.kids
+        assert isinstance(kids, list)
+        r = k6_rig(api)
+        frame(r)
+        kids[-1].role = "AXTextField"
+        kids[-1].errors = {"AXSubrole": -25200}
+        frame(r)
+        publisher = bench.CountingPublisher(outcomes)
+        await r.service.flush(publisher)
+    finally:
+        service_log.removeHandler(outcomes)
+        service_log.setLevel(level)
+    assert publisher.count == 1
+    assert dict(outcomes.rows) == {
+        ("com.apple.TextEdit", "published"): 1,
+        ("com.apple.TextEdit", "ax_error"): 1,
+    }
+    outcomes.report()
+    out = capsys.readouterr().out
+    assert "com.apple.TextEdit" in out
+    assert "published=1" in out
+    assert "ax_error=1" in out
+    assert "secret" not in out
+
+
+def test_an_empty_outcome_table_says_so(capsys: pytest.CaptureFixture[str]) -> None:
+    _bench().OutcomeTally().report()
+    assert "none" in capsys.readouterr().out

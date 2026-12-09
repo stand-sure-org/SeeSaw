@@ -607,3 +607,102 @@ def test_any_hostile_tree_guarded_publishes_nothing_or_was_proven(seed: int) -> 
         _dropped(ex)
     elif TIMEOUTS_SERVED:  # proven page-free first; only the text read then timed out
         assert ex.text is None
+
+
+# --- issue #28 acceptance: collections are not scanned (owner decision 2026-12-09) ----------
+
+COLLECTION_ROLES = ("AXTable", "AXOutline", "AXList")
+
+
+def _native_window_with(collection: FakeNode) -> tuple[FakeNode, FakeNode]:
+    """A window holding a collection beside a small toolbar; the focus is a field outside it."""
+    field = FakeNode(role="AXTextField", attrs={"AXValue": "query"})
+    toolbar = FakeNode(role="AXToolbar", kids=[field, FakeNode(role="AXButton")])
+    scroll = FakeNode(role="AXScrollArea", kids=[collection])
+    win = window("Activity", kids=[toolbar, scroll])
+    field.attrs["AXParent"] = toolbar
+    toolbar.attrs["AXParent"] = win
+    return win, field
+
+
+def _rows(n: int) -> Many:
+    return Many(n, lambda i: FakeNode(role="AXRow", kids=[FakeNode(role="AXCell", kids=[
+        FakeNode(role="AXTextField", attrs={"AXValue": "cell"})])]))  # fmt: skip
+
+
+@pytest.mark.parametrize("role", COLLECTION_ROLES)
+def test_a_collection_larger_than_the_scan_caps_does_not_drop_the_frame(role: str) -> None:
+    """Activity Monitor (741 rows in an AXOutline) and Finder (rows over the 200-node budget)
+    dropped as unsupported_browser with no web area anywhere (owner observe run, #28)."""
+    win, field = _native_window_with(FakeNode(role=role, kids=_rows(10**4)))
+    ex = extract(FakeAxReader(window=win, element=field))
+    assert not ex.unsupported_browser
+    assert (ex.title, ex.text, ex.health) == ("Activity", "query", "ok")
+    assert not {"fanout_limit", "node_budget"} & set(ex.reasons)
+
+
+@pytest.mark.parametrize("role", COLLECTION_ROLES)
+def test_a_collection_whose_children_cannot_be_read_is_not_scanned(role: str) -> None:
+    """Reminders: a fast AXChildren failure inside its outline dropped the frame."""
+    win, field = _native_window_with(FakeNode(role=role, kids=TIMED_OUT))
+    ex = extract(FakeAxReader(window=win, element=field))
+    assert not ex.unsupported_browser
+    assert ex.text == "query"
+
+
+@pytest.mark.parametrize("role", COLLECTION_ROLES)
+def test_focus_inside_a_web_area_in_a_collection_cell_is_still_dropped(role: str) -> None:
+    """The parent chain from the focus is not pruned."""
+    inner = text_area(value="page text")
+    page = FakeNode(role="AXWebArea", kids=[inner])
+    cell = FakeNode(role="AXCell", kids=[page])
+    collection = FakeNode(role=role, kids=[cell])
+    win, _ = _native_window_with(collection)
+    inner.attrs["AXParent"] = page
+    page.attrs["AXParent"] = cell
+    cell.attrs["AXParent"] = collection
+    collection.attrs["AXParent"] = win
+    ex = extract(FakeAxReader(window=win, element=inner))
+    _dropped(ex)
+    assert "AXValue" not in inner.reads
+
+
+@pytest.mark.parametrize("container", ["AXGroup", "AXScrollArea", "AXSplitGroup"])
+def test_a_web_area_beside_a_collection_is_still_found(container: str) -> None:
+    """Only collections are pruned: a Mail-shaped pane next to the message list drops."""
+    page = FakeNode(role=container, kids=[FakeNode(role="AXWebArea")])
+    win, field = _native_window_with(FakeNode(role="AXTable", kids=_rows(3)))
+    kids = win.kids
+    assert isinstance(kids, list)
+    kids.append(page)
+    _dropped(extract(FakeAxReader(window=win, element=field)))
+
+
+@pytest.mark.parametrize("role", COLLECTION_ROLES)
+def test_accepted_risk_a_web_area_inside_an_unfocused_collection_cell_is_not_found(
+    role: str,
+) -> None:
+    """The owner-accepted residual risk (2026-12-09, provisional; DESIGN v1.38): the window
+    scan does not look inside collections, so a web area embedded in a cell is not found
+    unless the focus is inside it. Pinned so that a change to it is deliberate."""
+    cell = FakeNode(role="AXCell", kids=[FakeNode(role="AXWebArea")])
+    win, field = _native_window_with(
+        FakeNode(role=role, kids=[FakeNode(role="AXRow", kids=[cell])])
+    )
+    ex = extract(FakeAxReader(window=win, element=field))
+    assert not ex.unsupported_browser
+
+
+def test_search_still_matches_a_pruned_node_but_does_not_enter_it() -> None:
+    from seesaw.capture.adapters.base import Probe, search
+
+    inner = FakeNode(role="AXWebArea")
+    listing = FakeNode(role="AXList", kids=[inner])
+    root = window("w", kids=[listing])
+    prune = frozenset({"AXList"})
+    found, complete = search(root, lambda n, p: n.role == "AXList", LIMITS, Probe(), prune=prune)
+    assert found is listing
+    assert complete
+    found, complete = search(root, lambda n, p: n.role == "AXWebArea", LIMITS, Probe(), prune=prune)
+    assert (found, complete) == (None, True)
+    assert listing.child_limits == []

@@ -35,6 +35,12 @@ from seesaw.capture.adapters.base import (
 from seesaw.capture.ports import TIMED_OUT, AxNode, AxReader, Extraction
 from seesaw.contracts.models import TextSource
 
+COLLECTION_ROLES = frozenset({"AXTable", "AXOutline", "AXList"})
+"""Not descended into by the window scan (issue #28 acceptance, owner decision 2026-12-09,
+provisional). Their rows and cells blew the scan's caps in Finder, Activity Monitor and
+Reminders, none of which shows a web area. Accepted risk: a web area inside an unfocused
+cell is not found; a focus inside one still is, through its parent chain."""
+
 TEXT_CASCADE: tuple[tuple[str, TextSource], ...] = (
     ("AXSelectedText", "selected_text"),
     ("AXValue", "focused_value"),
@@ -118,7 +124,9 @@ class GenericAdapter:
             return True
         if focus.window is None:
             return False
-        found, complete = search(focus.window, _is_web_area, self.limits, probe)
+        found, complete = search(
+            focus.window, _is_web_area, self.limits, probe, prune=COLLECTION_ROLES
+        )
         return found is not None or not complete
 
     def _in_web_area(self, node: AxNode | None, probe: Probe) -> bool:

@@ -125,11 +125,17 @@ def walk(
 
 
 def search(
-    root: AxNode, match: Callable[[AxNode, Probe], bool], limits: WalkLimits, probe: Probe
+    root: AxNode,
+    match: Callable[[AxNode, Probe], bool],
+    limits: WalkLimits,
+    probe: Probe,
+    *,
+    prune: frozenset[str] = frozenset(),
 ) -> tuple[AxNode | None, bool]:
     """``walk``, also saying whether a miss is proof: ``(None, True)`` only when every node
     below ``root`` was visited (no cap hit, no timeout). A cap or a timeout gives
-    ``(None, False)``; a match gives ``(node, True)``."""
+    ``(None, False)``; a match gives ``(node, True)``. A node whose role is in ``prune`` is
+    matched but not descended into, and its subtree counts as covered (issue #28)."""
     queue: deque[tuple[AxNode, int]] = deque([(root, 0)])
     visited = 0
     complete = True
@@ -158,7 +164,8 @@ def search(
                 return child, True
             if probe.timed_out:
                 return None, False
-            queue.append((child, depth + 1))
+            if child.role not in prune:
+                queue.append((child, depth + 1))
     return None, complete
 
 

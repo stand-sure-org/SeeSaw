@@ -458,6 +458,7 @@ class CaptureService:
             built = captured.built
             self._outbox.push(_Queued(built, burst.last_ms))
             self._counters["queued"] += 1
+            self._counters["redactions"] += built.redactions  # AC7.2, counted when queued
             QUEUED(
                 log,
                 raw_id=built.id,
@@ -497,6 +498,12 @@ class CaptureService:
                 stage="crop_request",
                 error=type(exc).__name__,
             )
+
+    @property
+    def trusted(self) -> bool:
+        """The Accessibility state as last polled (K6), for the heartbeat (AC7.5): False
+        means ``permission_missing`` (no frame is captured)."""
+        return self._trusted
 
     @property
     def denylist(self) -> Denylist:

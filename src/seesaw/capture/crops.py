@@ -314,6 +314,11 @@ class CropService:
     # --- any thread ---------------------------------------------------------------------
 
     @property
+    def enabled(self) -> bool:
+        """``crops.enabled`` (default false), for the heartbeat."""
+        return self._config.enabled
+
+    @property
     def permission_missing(self) -> bool:
         return self._permission_missing
 

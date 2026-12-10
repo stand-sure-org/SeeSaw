@@ -20,6 +20,7 @@ the stream keeps one copy, and past it the gate's id-dedupe covers the rest (AC7
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import nats.errors
@@ -49,6 +50,13 @@ def is_transient(exc: BaseException) -> bool:
     return isinstance(exc, TRANSIENT)
 
 
+DISCONNECTED = "Disconnected"
+"""The ``PublishDeferred`` cause when the connection is down before the call (red team
+2026-12-10): nats-py's publish would not refuse while reconnecting but queue the request in the
+client's pending buffer (2 MiB) and time out, so every retry during an outage would stack another
+copy. The reconnect notify drives the next flush instead."""
+
+
 def deferred(exc: BaseException) -> PublishDeferred:
     """The ``PublishDeferred`` for a transient ``exc``: its type name only."""
     return PublishDeferred(type(exc).__name__)
@@ -57,11 +65,20 @@ def deferred(exc: BaseException) -> PublishDeferred:
 class JsRawPublisher:
     """``RawPublisher`` on a JetStream context for ``seesaw-capture`` (its API prefix)."""
 
-    def __init__(self, js: Any, stream: str = TOPOLOGY.raw.name) -> None:
+    def __init__(
+        self,
+        js: Any,
+        stream: str = TOPOLOGY.raw.name,
+        *,
+        connected: Callable[[], bool] | None = None,
+    ) -> None:
         self._js = js
         self._stream = stream
+        self._connected = connected
 
     async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
+        if self._connected is not None and not self._connected():
+            raise PublishDeferred(DISCONNECTED)
         try:
             await self._js.publish(
                 subject, data, stream=self._stream, headers={"Nats-Msg-Id": msg_id}

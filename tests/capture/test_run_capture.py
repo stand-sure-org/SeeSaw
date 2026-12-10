@@ -33,6 +33,7 @@ from live_fakes import APP, FakeLive, fake_live_builder
 from seesaw.capture import app as capture_app
 from seesaw.capture.app import CaptureDeps, DenylistWatcher, install_stop_signals, run_capture
 from seesaw.capture.config import CaptureSettings, NatsSettings
+from seesaw.capture.ports import PublishDeferred
 from seesaw.nats.accounts import API_PREFIX
 from seesaw.nats.topology import HEALTH_CAPTURE, TOPOLOGY
 from seesaw.privacy.denylist import Denylist
@@ -52,11 +53,13 @@ class FakeJs:
     def __init__(self, log: list[tuple[str, Any]]) -> None:
         self.log = log
         self.fail: BaseException | None = None
+        self.calls = 0
         self.raw: list[tuple[str, bytes, str, dict[str, str]]] = []
 
     async def publish(
         self, subject: str, data: bytes, *, stream: str, headers: dict[str, str]
     ) -> None:
+        self.calls += 1
         if self.fail is not None:
             raise self.fail
         self.raw.append((subject, data, stream, headers))
@@ -71,6 +74,7 @@ class FakeNc:
         self.beats: list[dict[str, Any]] = []
         self.closed = False
         self.hang_close = False
+        self.is_connected = True
 
     def jetstream(self, **kwargs: Any) -> FakeJs:
         self.js_kwargs = kwargs
@@ -333,6 +337,44 @@ def test_a_reconnect_sends_what_was_kept_during_the_outage(tmp_path: Path) -> No
     assert r.run() == 0
 
 
+def test_while_disconnected_nothing_reaches_jetstream_and_the_event_is_kept(
+    tmp_path: Path,
+) -> None:
+    """Red team 2026-12-10: nats-py queues a publish made while reconnecting instead of
+    refusing it, so each retry would stack a copy in the client's buffer. While the connection
+    is down the publisher defers without calling JetStream; the reconnect sends the event once."""
+
+    def script(live: FakeLive) -> None:
+        r.nc.is_connected = False
+        live.emit()
+        assert wait_for(lambda: live.service.counters()["publish_deferred"] >= 1)
+        assert r.nc.js.calls == 0
+        assert live.service.pending() == 1
+        r.nc.is_connected = True
+        assert r.on_reconnected is not None
+        r.on_reconnected()
+        assert wait_for(lambda: len(r.nc.js.raw) == 1)
+        assert r.nc.js.calls == 1
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+
+
+def test_the_crop_store_defers_without_touching_nats_while_disconnected(tmp_path: Path) -> None:
+    """PR #45 review: the crop store's ``connected`` wiring, as ``run_capture`` builds it."""
+
+    def script(live: FakeLive) -> None:
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    r.nc.is_connected = False
+    with pytest.raises(PublishDeferred) as info:  # FakeJs has no object_store: no bind
+        asyncio.run(r.live.request.store.put("x.jpg", b"\xff\xd8"))
+    assert str(info.value) == "Disconnected"
+
+
 def test_a_heartbeat_tick_sends_what_was_kept_on_an_idle_desktop(tmp_path: Path) -> None:
     def script(live: FakeLive) -> None:
         _held_event(r, live)
@@ -534,6 +576,19 @@ def test_the_watcher_checks_at_start_not_one_poll_later(tmp_path: Path) -> None:
 
     asyncio.run(go())
     assert "com.example.secret" in live.denylist
+
+
+def test_no_config_file_at_start_logs_no_reload_failure(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Red team 2026-12-10: no ``capture.toml`` is a valid default. The first check (which
+    always runs, for an edit made during start-up) must not report a failed reload then."""
+    live = Submitting(Denylist.default())
+    w = watcher(tmp_path / "capture.toml", live)
+    with caplog.at_level("DEBUG", logger="seesaw"):
+        assert w.check() is False
+    assert not [r for r in caplog.records if "denylist reload failed" in r.getMessage()]
+    assert live.submitted == 0
 
 
 def test_a_reload_only_ever_adds(tmp_path: Path) -> None:

@@ -325,7 +325,7 @@ class Boom:
     [
         ("secure_input", "secure_input"),
         ("secure_field", "secure_field"),
-        ("screen", "permission_missing"),
+        ("screen", "guard_error"),  # issue #33: never a false permission_missing
         ("denylist", "denylist"),
     ],
 )
@@ -340,6 +340,28 @@ def test_a_guard_that_raises_means_no_crop(port: str, reason: str) -> None:
     run(r)
     suppressed(r, reason)
     assert r.crops.counters()["crop_guard_error"] == 1
+
+
+def test_a_preflight_that_raises_once_is_not_a_missing_grant() -> None:
+    """Issue #33: a raising preflight fails closed for that request only. Crops stay on,
+    no ``permission_missing`` signal goes out, and the next request captures."""
+    r = crop_rig()
+    calls = []
+
+    def flaky() -> bool:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("bridging error")
+        return True
+
+    r.crops._screen_recording = flaky  # type: ignore[assignment]
+    run(r)
+    suppressed(r, "guard_error")
+    assert r.crops.permission_missing is False
+    assert r.crops.take_health_signals() == []
+    run(r)
+    assert len(r.capture.calls) == 1
+    assert r.crops.pending_visuals() == 1
 
 
 def test_an_adapter_that_raises_means_no_crop() -> None:

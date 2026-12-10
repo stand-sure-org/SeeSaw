@@ -483,3 +483,48 @@ async def test_bridge_flushes_text_first_and_tells_crops_what_is_pending() -> No
     await asyncio.sleep(0.05)
     assert order == ["text", "crops"]
     assert seen == [True, False]  # read live, per visual event, not once per round
+
+
+async def test_bridge_drain_runs_one_round_and_waits_for_it() -> None:
+    """K9a slice C, the stop path: ``drain`` runs a round now (nothing notified) and returns
+    once it is done."""
+    rounds: list[str] = []
+
+    class Service:
+        async def flush(self, publisher: object) -> int:
+            await asyncio.sleep(0.02)
+            rounds.append("text")
+            return 0
+
+        def pending(self) -> int:
+            return 0
+
+    bridge = AsyncBridge(Service(), Publisher(), asyncio.get_running_loop())  # type: ignore[arg-type]
+    await bridge.drain()
+    assert rounds == ["text"]
+
+
+async def test_bridge_drain_during_a_round_never_runs_two_at_once() -> None:
+    active = 0
+    peak = 0
+    rounds = 0
+
+    class Service:
+        async def flush(self, publisher: object) -> int:
+            nonlocal active, peak, rounds
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            rounds += 1
+            return 0
+
+        def pending(self) -> int:
+            return 0
+
+    bridge = AsyncBridge(Service(), Publisher(), asyncio.get_running_loop())  # type: ignore[arg-type]
+    bridge.notify()
+    await asyncio.sleep(0.005)  # the notified round is running
+    await bridge.drain()
+    assert peak == 1
+    assert rounds == 2  # the running round, then one more for the drain

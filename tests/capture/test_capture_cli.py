@@ -1,20 +1,24 @@
-"""``seesaw capture`` (K9a skeleton): config first, exit 2 on ``ConfigError`` before anything
-starts; then ``run_capture``. No AX and no NATS here: ``run_capture`` is replaced by a fake,
-except where the test proves the skeleton itself refuses to run."""
+"""``seesaw capture`` (K9a): config first, exit 2 on ``ConfigError`` before anything starts;
+then ``run_capture``, whose start-up errors exit 1 naming only the cause's type. No AX and no
+live NATS here: ``run_capture`` is replaced by a fake, except where the real one must fail
+before the live capture (a corrupt rule file, a closed loopback port)."""
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 from pathlib import Path
 from typing import Any
 
+import nats.errors
 import pytest
 
 from seesaw import cli
 from seesaw.capture import app as capture_app
 from seesaw.capture.app import CaptureDeps
 from seesaw.capture.config import PASSWORD_ENV, CaptureSettings
+from seesaw.privacy.rules import RulesError
 
 SENTINEL = "s3ntinel" + secrets.token_hex(8)
 PASSWORD = "pw-" + secrets.token_hex(4)
@@ -118,25 +122,66 @@ def test_run_capture_exit_code_is_passed_through(
     assert run() == 1
 
 
-def test_the_skeleton_refuses_to_run_after_validating_config(
-    capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RulesError(f"rule {SENTINEL}: regex did not compile"),
+        ConnectionRefusedError(f"connect to {SENTINEL} refused"),
+        nats.errors.NoServersError(),
+        RuntimeError(SENTINEL),
+    ],
+)
+def test_a_start_up_error_exits_1_with_its_type_name_only(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], exc: Exception
 ) -> None:
-    """Slice A: ``run_capture`` raises ``NotImplementedError``; the CLI exits 1, no traceback."""
-    assert run() == 1
-    assert "not built yet" in capsys.readouterr().err
-
-
-def test_another_not_implemented_error_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
-    """PR #38 review: only the skeleton's own marker is caught; a real error surfaces."""
-
     def boom(config: object, deps: object) -> int:
-        raise NotImplementedError("a real bug")
+        raise exc
 
     monkeypatch.setattr(capture_app, "run_capture", boom)
-    with pytest.raises(NotImplementedError, match="a real bug"):
-        run()
+    assert run() == 1
+    err = capsys.readouterr().err
+    assert err == f"seesaw capture: cannot start ({type(exc).__name__})\n"
+    assert SENTINEL not in err
 
 
-def test_run_capture_itself_raises_not_implemented(tmp_path: Path) -> None:
-    with pytest.raises(NotImplementedError):
-        capture_app.run_capture(CaptureSettings(), CaptureDeps(config_path=tmp_path / "x.toml"))
+def test_a_corrupt_rule_file_exits_1_before_connecting(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The real ``run_capture``: the scrubber rules load before any connection (step a)."""
+    import seesaw.privacy.rules as rules
+
+    connects: list[object] = []
+
+    async def connect(*args: object, **kwargs: object) -> object:
+        connects.append(args)
+        raise AssertionError("must not connect")
+
+    monkeypatch.setattr(rules, "vendored_toml", lambda: "[[rules]\nnot toml")
+    monkeypatch.setattr(capture_app, "nats_connect", connect)
+    assert run() == 1
+    assert capsys.readouterr().err == "seesaw capture: cannot start (RulesError)\n"
+    assert connects == []
+
+
+def test_an_unreachable_server_exits_1_with_the_type_name_only(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The real ``run_capture`` and connect, against a closed loopback port."""
+    assert run("--url", "nats://127.0.0.1:1") == 1
+    err = capsys.readouterr().err
+    lines = [ln for ln in err.splitlines() if not ln.startswith("{")]  # JSON log lines
+    assert lines == ["seesaw capture: cannot start (NoServersError)"]
+    assert PASSWORD not in err
+
+
+def test_the_cli_logs_structured_json_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake(config: CaptureSettings, deps: CaptureDeps) -> int:
+        capture_app.STOPPED(capture_app.log, code=0)
+        return 0
+
+    monkeypatch.setattr(capture_app, "run_capture", fake)
+    assert run() == 0
+    (line,) = [ln for ln in capsys.readouterr().err.splitlines() if "capture_stopped" in ln]
+    assert json.loads(line)["event"] == "capture_stopped"

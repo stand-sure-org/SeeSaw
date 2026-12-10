@@ -254,6 +254,18 @@ class LiveCapture:
         """Spin the run loop until ``stop_event`` is set (call on the run-loop thread)."""
         self.runloop.run(self.stop_event)
 
+    def notify(self) -> None:
+        """Ask the bridge for a flush round (any thread)."""
+        self.bridge.notify()
+
+    def submit(self, fn: Callable[[], None]) -> None:
+        """Run ``fn`` on the AX worker (``set_denylist`` must run there)."""
+        self.worker.submit(fn)
+
+    async def drain(self) -> None:
+        """One more flush round, awaited (the stop path; on the asyncio thread)."""
+        await self.bridge.drain()
+
     def stop_producers(self) -> None:
         """Stop what makes events: NSWorkspace notifications, the AX worker, the crop worker.
         The asyncio thread keeps running, so what is queued can still be flushed."""

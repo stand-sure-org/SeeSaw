@@ -80,10 +80,12 @@ def _gate(url: str | None) -> int:
 
 
 def _capture(config_path: str | None, url: str | None) -> int:
+    import logging
     from pathlib import Path
 
     from seesaw.capture import app
     from seesaw.capture.config import ConfigError, default_path, load
+    from seesaw.log import JsonFormatter
 
     path = Path(config_path) if config_path else default_path()
     try:
@@ -91,11 +93,20 @@ def _capture(config_path: str | None, url: str | None) -> int:
     except ConfigError as e:
         print(f"seesaw capture: {e}", file=sys.stderr)
         return 2
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(JsonFormatter())
+    logger = logging.getLogger("seesaw")
+    logger.addHandler(handler)
+    previous = logger.level
+    logger.setLevel(logging.INFO)
     try:
         return app.run_capture(config, app.CaptureDeps(config_path=path))
-    except app.NotBuiltYet:
-        print("seesaw capture: not built yet (K9 slice B)", file=sys.stderr)
+    except Exception as e:  # a corrupt scrubber rule file, connection refused, auth, AppKit
+        print(f"seesaw capture: cannot start ({type(e).__name__})", file=sys.stderr)
         return 1
+    finally:
+        logger.removeHandler(handler)
+        logger.setLevel(previous)
 
 
 def _account_config() -> int:

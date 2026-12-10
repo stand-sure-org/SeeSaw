@@ -29,8 +29,9 @@ from seesaw.contracts.models import Crop
 from seesaw.gate.jpeg import jpeg_dimensions
 from seesaw.gate.ports import Delivery
 from seesaw.log import EVENTS
+from seesaw.nats.health import CoreHealth
 from seesaw.nats.objstore import CROP_REF, MAX_OBJECT_BYTES, ObjectReadError, read_object
-from seesaw.nats.topology import HEALTH_GATE, TOPOLOGY, Topology
+from seesaw.nats.topology import TOPOLOGY, Topology
 
 log = logging.getLogger(__name__)
 
@@ -163,17 +164,6 @@ class ObjectStoreCrops:
             CROP_UNUSABLE(log, name=m["name"], reason="not_jpeg")
             return None
         return Crop(ref=ref, mime="image/jpeg", width=dims[0], height=dims[1], bytes=len(data))
-
-
-class CoreHealth:
-    """``HealthSink``: core NATS (no JetStream) on ``seesaw.ops.v1.health.gate`` (DESIGN 9.1)."""
-
-    def __init__(self, nc: Client, subject: str = HEALTH_GATE) -> None:
-        self._nc = nc
-        self._subject = subject
-
-    async def publish(self, data: bytes) -> None:
-        await self._nc.publish(self._subject, data)
 
 
 class SystemClock:

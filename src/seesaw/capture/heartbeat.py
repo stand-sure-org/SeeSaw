@@ -17,8 +17,11 @@ The document, metadata only (never a title, text or pixels; NFR-S4):
   latency_ms          {samples, p50, p95}: focus-settled to acked (NFR-P1), nearest rank
   counters            the service's and the crop worker's, merged (crop keys are prefixed
                       ``crop_``), plus ``heartbeat_error``; ``redactions`` counts scrubber hits
-  signals             one-off crop ``HealthSignal``s (AC4.3), kept until a beat carrying
-                      them has gone out; a failed beat is just missed and the next carries them
+  signals             one-off crop ``HealthSignal``s (AC4.3), kept until the sink accepts a
+                      beat carrying them; a failed beat is just missed and the next carries
+                      them. Core NATS: accepted means buffered, not delivered (a beat taken
+                      while reconnecting is lost if the reconnect fails), so the
+                      level-triggered ``permission_missing`` is the durable signal
 
 The heartbeat defines the two views it reads (ISP): ``CaptureStats`` and ``CropStats``.
 """
@@ -169,7 +172,9 @@ class CaptureHeartbeat:
 
     async def beat(self, status: str = "running") -> bool:
         """Send one heartbeat. True if the sink took it; then the signals it carried are
-        done. False (counted, logged) leaves them for the next beat. Never raises."""
+        done (core NATS: taken means buffered, not delivered; ``permission_missing`` repeats
+        every beat, so a lost signal is still reported). False (counted, logged) leaves them
+        for the next beat. Never raises."""
         try:
             snap = self.snapshot(status)
             await self._sink.publish(build_heartbeat(snap))

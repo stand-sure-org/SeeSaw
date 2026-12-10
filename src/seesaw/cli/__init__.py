@@ -123,7 +123,8 @@ def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = 
     previous = logger.level
     logger.setLevel(logging.INFO)
     try:
-        return app.run_capture(config, app.CaptureDeps(config_path=path))
+        deps = app.CaptureDeps(config_path=path, wait_for_nats=wait_for_nats)
+        return app.run_capture(config, deps)
     except Exception as e:  # a corrupt scrubber rule file, connection refused, auth, AppKit
         print(f"seesaw capture: cannot start ({type(e).__name__})", file=sys.stderr)
         return 1
@@ -154,6 +155,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="capture.toml (default: ~/Library/Application Support/SeeSaw/capture.toml)",
     )
     c.add_argument("--url", default=None, help="NATS URL (default: [nats] url in the config)")
+    c.add_argument(
+        "--wait-for-nats",
+        action="store_true",
+        help="retry the first connect forever (capped backoff) instead of exiting 1; "
+        "what the LaunchAgent runs, since NATS may start after capture at login",
+    )
     k = sub.add_parser(
         "peek",
         help="dev: capture the frontmost app once and print it (never publishes)",
@@ -174,5 +181,5 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "gate":
         return _gate(args.url)
     if args.command == "capture":
-        return _capture(args.config, args.url)
+        return _capture(args.config, args.url, wait_for_nats=args.wait_for_nats)
     return _account_config()

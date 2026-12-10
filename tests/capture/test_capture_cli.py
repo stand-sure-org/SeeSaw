@@ -236,3 +236,26 @@ def test_the_cli_logs_structured_json_to_stderr(
     assert run() == 0
     (line,) = [ln for ln in capsys.readouterr().err.splitlines() if "capture_stopped" in ln]
     assert json.loads(line)["event"] == "capture_stopped"
+
+
+def test_wait_for_nats_reaches_run_capture(calls: list[Any]) -> None:
+    assert run() == 0
+    assert calls[-1][1].wait_for_nats is False
+    assert run("--wait-for-nats") == 0
+    assert calls[-1][1].wait_for_nats is True
+
+
+def test_the_app_bundle_entry_runs_capture_waiting_for_nats() -> None:
+    """``packaging/capture``'s shim: fixed arguments, the bundle's only entry point."""
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[2]
+    init = root / "packaging" / "capture" / "src" / "capture" / "__init__.py"
+    spec = importlib.util.spec_from_file_location("capture_shim", init)
+    assert spec is not None
+    assert spec.loader is not None
+    shim = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shim)
+    assert shim.ARGV == ("capture", "--wait-for-nats")
+    main = (init.parent / "__main__.py").read_text()
+    assert "main(list(ARGV))" in main

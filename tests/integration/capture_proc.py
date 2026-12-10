@@ -6,11 +6,14 @@ SIGTERM/SIGINT handlers on this process's first thread. The live capture is
 ``live_fakes.FakeLive``, so no Accessibility grant is needed. One raw event is emitted once
 the capture runs. Prints ``ready`` on stdout when the run loop is waiting.
 
-usage: python capture_proc.py <nats url> <config path>
+usage: python capture_proc.py <nats url> <config path> [wait]
+
+``wait`` turns on ``wait_for_nats`` (K9b) with a short backoff (0.05 s doubling to 0.2 s).
 """
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
@@ -21,6 +24,7 @@ from live_fakes import FakeLive, fake_live_builder
 
 from seesaw.capture.app import CaptureDeps, run_capture
 from seesaw.capture.config import load
+from seesaw.log import JsonFormatter
 
 
 def main() -> int:
@@ -32,7 +36,18 @@ def main() -> int:
         live.emit()
         print("ready", flush=True)
 
-    deps = CaptureDeps(config_path=config_path, build_live=fake_live_builder(made, on_run=ready))
+    handler = logging.StreamHandler(sys.stderr)  # as the CLI does: one JSON object per line
+    handler.setFormatter(JsonFormatter())
+    logging.getLogger("seesaw").addHandler(handler)
+    logging.getLogger("seesaw").setLevel(logging.INFO)
+    wait = sys.argv[3:] == ["wait"]
+    deps = CaptureDeps(
+        config_path=config_path,
+        build_live=fake_live_builder(made, on_run=ready),
+        wait_for_nats=wait,
+        wait_first_s=0.05,
+        wait_max_s=0.2,
+    )
     return run_capture(settings, deps)
 
 

@@ -1,0 +1,48 @@
+# The SeeSaw capture app bundle (PLAN K9b; DESIGN 10). Built and signed by the owner with
+# scripts/build-capture-app.sh; never by CI. The S1 spike (packaging/capture-spike/) proved
+# this layout: an LSUIElement "GUI" app signed with the Developer ID hash, hardened runtime,
+# no relaxing entitlements, launched by its LaunchAgent as the responsible TCC process.
+[tool.briefcase]
+project_name = "SeeSaw"
+bundle = "com.standsure.seesaw"
+version = "0.1.0"
+url = "https://github.com/stand-sure-org/SeeSaw"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+author = "SeeSaw contributors"
+author_email = "noreply@github.com"
+
+[tool.briefcase.app.capture]
+# Bundle id = <bundle>.<app_name> = com.standsure.seesaw.capture (DECISION R4). The TCC
+# grants attach to this id plus the Developer ID leaf (the designated requirement).
+formal_name = "SeeSaw Capture"
+description = "SeeSaw capture: Accessibility context to NATS (seesaw capture --wait-for-nats)"
+# Briefcase wants a package named after the app: `capture` is a two-line shim that runs
+# `seesaw capture --wait-for-nats`; the seesaw package itself comes from the repo root.
+sources = ["src/capture"]
+requires = [
+    # The repo root, as a local path (resolved against this file's directory). Its own
+    # dependencies (nats-py, pydantic, google-re2, PyObjC) come with it.
+    "../..",
+]
+
+[tool.briefcase.app.capture.macOS]
+universal_build = false
+# google-re2 ships no macosx_11_0 arm64 wheel for cp313 (13.0 and later only); the owner
+# runs macOS 27, so 14.0 costs nothing.
+min_os_version = "14.0"
+# No std-nslog: capture's JSON log lines go to stderr, which the LaunchAgent sends to
+# ~/Library/Logs/SeeSaw/capture.log (like the gate), not to the unified log.
+requires = []
+
+[tool.briefcase.app.capture.macOS.info]
+LSUIElement = true
+NSAccessibilityUsageDescription = "SeeSaw reads the focused window's title and text through Accessibility."
+NSScreenCaptureUsageDescription = "SeeSaw captures small window crops only when Accessibility text is unavailable."
+
+# Briefcase turns both of these on by default. S1 (c): a Developer ID-signed bundle runs
+# without them, and they would weaken the bundle that holds the Accessibility and Screen
+# Recording grants (DESIGN 10.1). disable-library-validation is only a documented fallback.
+[tool.briefcase.app.capture.macOS.entitlement]
+"com.apple.security.cs.allow-unsigned-executable-memory" = false
+"com.apple.security.cs.disable-library-validation" = false

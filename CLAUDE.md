@@ -74,7 +74,7 @@ Memo envelope (draft):
 - Merge agent PRs with a merge commit (not squash/rebase) so ledger commit SHAs stay valid.
 - CI: `.github/workflows/merge-checks.yaml` → Oui-DELIVER `merge-checks-python-uv`
   (semgrep, gitleaks, pip-audit, outdated, licenses) plus a local `checks` job (ruff,
-  pytest, shellcheck on `.githooks/`), since the reusable workflow does none of those.
+  pytest, shellcheck on `.githooks/` and `scripts/`), since the reusable workflow does none of those.
 - Pre-commit also runs ruff through `uv run`, so the version comes from `uv.lock`.
 - PR flow: pushing a branch auto-opens a **draft** PR (`auto-pr.yaml` → Oui-DELIVER
   `auto-pr.yml`, opened by `stand-sure-auto-pr[bot]`). Fill in the description, then

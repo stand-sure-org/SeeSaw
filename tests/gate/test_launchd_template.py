@@ -61,3 +61,11 @@ def test_restarts_only_after_a_failure():
     assert plist["KeepAlive"] == {"SuccessfulExit": False}
     assert plist["ThrottleInterval"] >= 10
     assert plist["StandardErrorPath"].startswith(VALUES["@LOG_DIR@"])
+
+
+def test_logs_rotate_in_the_process_with_a_private_umask():
+    plist = render()
+    assert plist["EnvironmentVariables"]["SEESAW_LOG_FILE"] == VALUES["@LOG_DIR@"] + "/gate.log"
+    assert plist["StandardErrorPath"] == VALUES["@LOG_DIR@"] + "/gate.stderr.log"
+    assert plist["Umask"] == 0o077
+    assert plist["WorkingDirectory"] == "/"

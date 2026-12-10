@@ -131,7 +131,10 @@ async def test_sigterm_hands_back_held_events_and_a_restart_publishes_them(
     lines = log.read_text().splitlines()
     records = [json.loads(line) for line in lines]  # structured: one JSON object per line
     events = {r.get("event") for r in records}
-    assert {"gate_started", "gate_stopping", "gate_stopped", "gate_published"} <= events
+    assert {"gate_started", "gate_stopping", "gate_stopped"} <= events
+    # Per-event lines are DEBUG (owner decision 2026-12-10): the memos above are counted,
+    # but the default log carries no line per memo.
+    assert "gate_published" not in events
     text = log.read_text()
     assert not any(t in text for t in TEXTS), "captured text in the gate log"
     assert server.passwords[GATE.name] not in text

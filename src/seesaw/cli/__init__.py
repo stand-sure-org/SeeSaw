@@ -12,6 +12,14 @@ from collections.abc import Sequence
 DEFAULT_URL = "nats://127.0.0.1:4222"
 """Loopback by address, not ``localhost`` (DESIGN 9.3)."""
 
+EXIT_OK = 0
+EXIT_START = 1
+"""A start-up or run failure (rules, connect, AppKit, a stop overrun); stderr names the type."""
+EXIT_CONFIG = 2
+"""A ``ConfigError``: a bad ``capture.toml`` or argument."""
+EXIT_PASSWORD = 3
+"""``seesaw capture``: no password in the environment and ``fnox get`` failed."""
+
 
 async def _provision(url: str) -> int:
     import nats
@@ -50,15 +58,14 @@ def _gate(url: str | None) -> int:
     from seesaw.gate.app import serve
     from seesaw.gate.config import ConfigError, GateConfig
     from seesaw.gate.nats_ports import GateNotProvisionedError
-    from seesaw.log import JsonFormatter
+    from seesaw.log import output_handler
 
     try:
         config = GateConfig.from_env(os.environ, url=url)
     except ConfigError as e:
         print(f"seesaw gate: {e}", file=sys.stderr)
         return 2
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(JsonFormatter())
+    handler = output_handler(os.environ)  # SEESAW_LOG_FILE: rotated file, else stderr
     logger = logging.getLogger("seesaw")
     logger.addHandler(handler)
     previous = logger.level
@@ -76,37 +83,111 @@ def _gate(url: str | None) -> int:
         return 1
     finally:
         logger.removeHandler(handler)
+        handler.close()
         logger.setLevel(previous)
 
 
-def _capture(config_path: str | None, url: str | None) -> int:
+def _fetch_capture_password(fnox_path: str | None) -> str:
+    """``fnox get SEESAW_NATS_CAPTURE_PASSWORD`` (owner decision 1); module attributes are
+    read at call time, so tests can point them at fakes."""
+    from seesaw import fnox
+    from seesaw.nats.accounts import CAPTURE
+
+    return fnox.fnox_get(
+        CAPTURE.auth_env, fnox=fnox_path or fnox.DEFAULT_FNOX, timeout_s=fnox.FETCH_TIMEOUT_S
+    )
+
+
+def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = False) -> int:
     import logging
     from pathlib import Path
 
     from seesaw.capture import app
     from seesaw.capture.config import ConfigError, default_path, load
-    from seesaw.log import JsonFormatter
+    from seesaw.fnox import PasswordUnavailable
+    from seesaw.log import output_handler
 
     path = Path(config_path) if config_path else default_path()
     try:
-        config = load(path, os.environ, url=url)
+        config = load(path, os.environ, url=url, fetch=_fetch_capture_password)
     except ConfigError as e:
         print(f"seesaw capture: {e}", file=sys.stderr)
-        return 2
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(JsonFormatter())
+        return EXIT_CONFIG
+    except PasswordUnavailable as e:
+        print(f"seesaw capture: password unavailable ({e.cause})", file=sys.stderr)
+        return EXIT_PASSWORD
+    handler = output_handler(os.environ)  # SEESAW_LOG_FILE: rotated file, else stderr
     logger = logging.getLogger("seesaw")
     logger.addHandler(handler)
     previous = logger.level
     logger.setLevel(logging.INFO)
     try:
-        return app.run_capture(config, app.CaptureDeps(config_path=path))
+        deps = app.CaptureDeps(config_path=path, wait_for_nats=wait_for_nats)
+        return app.run_capture(config, deps)
     except Exception as e:  # a corrupt scrubber rule file, connection refused, auth, AppKit
         print(f"seesaw capture: cannot start ({type(e).__name__})", file=sys.stderr)
         return 1
     finally:
         logger.removeHandler(handler)
+        handler.close()
         logger.setLevel(previous)
+
+
+def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
+    """AC7.1. Read-only; publishes nothing. Log in as seesaw-gate and seesaw-capture with
+    the passwords in the environment (``fnox exec -- seesaw doctor``) or from ``fnox get``."""
+    from pathlib import Path
+
+    from seesaw import fnox
+    from seesaw.capture.config import ConfigError, check_url, default_path, read_settings
+    from seesaw.doctor import DoctorDeps, run_doctor
+    from seesaw.doctor.bus import connector
+    from seesaw.doctor.probes import MacCodeSigning, MacKeychain, MacLaunchd, MacSecureInput
+    from seesaw.privacy.scrubber import GitleaksScrubber
+
+    if url is not None:
+        try:  # NFR-S1: never send the passwords off this Mac (DESIGN 9.3)
+            url = check_url(url, "--url")
+        except ConfigError as e:
+            print(f"seesaw doctor: {e}", file=sys.stderr)
+            return EXIT_CONFIG
+    else:
+        try:
+            url = read_settings(default_path()).nats.url
+        except Exception:  # the config check reports it; connect to the default meanwhile
+            url = DEFAULT_URL
+
+    def secret(name: str, fnox_path: str | None) -> str:
+        return fnox.fnox_get(
+            name, fnox=fnox_path or fnox.DEFAULT_FNOX, timeout_s=fnox.FETCH_TIMEOUT_S
+        )
+
+    deps = DoctorDeps(
+        home=Path.home(),
+        env=os.environ,
+        codesign=MacCodeSigning(),
+        launchd=MacLaunchd(uid=os.getuid()),
+        keychain=MacKeychain(),
+        secure_input=MacSecureInput(),
+        connect=connector(url),
+        secret=secret,
+        scrubber=GitleaksScrubber,
+        wait_s=wait_s,
+    )
+    report = run_doctor(deps)
+    print(report.render_json() if as_json else report.render_text(), end="")
+    return report.exit_code
+
+
+def _init_config(config_path: str | None) -> int:
+    from pathlib import Path
+
+    from seesaw.capture.config import create_default, default_path
+
+    path = Path(config_path) if config_path else default_path()
+    created = create_default(path)
+    print(f"{'created' if created else 'exists '} {path}")
+    return EXIT_OK
 
 
 def _account_config() -> int:
@@ -131,6 +212,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="capture.toml (default: ~/Library/Application Support/SeeSaw/capture.toml)",
     )
     c.add_argument("--url", default=None, help="NATS URL (default: [nats] url in the config)")
+    c.add_argument(
+        "--wait-for-nats",
+        action="store_true",
+        help="retry the first connect forever (capped backoff) instead of exiting 1; "
+        "what the LaunchAgent runs, since NATS may start after capture at login",
+    )
+    d = sub.add_parser(
+        "doctor",
+        help="check signing, TCC, NATS, LaunchAgents and config (read-only; exit 1 on FAIL)",
+    )
+    d.add_argument("--json", action="store_true", help="JSON instead of the checklist")
+    d.add_argument(
+        "--wait",
+        type=float,
+        default=None,
+        help="seconds to listen for heartbeats (default: one interval plus 5)",
+    )
+    d.add_argument("--url", default=None, help="NATS URL (default: [nats] url in capture.toml)")
+    i = sub.add_parser(
+        "init-config",
+        help="create capture.toml (mode 600, defaults, crops off) unless it exists",
+    )
+    i.add_argument("--config", default=None, help="path (default: the capture default)")
     k = sub.add_parser(
         "peek",
         help="dev: capture the frontmost app once and print it (never publishes)",
@@ -150,6 +254,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(_provision(args.url))
     if args.command == "gate":
         return _gate(args.url)
+    if args.command == "doctor":
+        return _doctor(as_json=args.json, wait_s=args.wait, url=args.url)
+    if args.command == "init-config":
+        return _init_config(args.config)
     if args.command == "capture":
-        return _capture(args.config, args.url)
+        return _capture(args.config, args.url, wait_for_nats=args.wait_for_nats)
     return _account_config()

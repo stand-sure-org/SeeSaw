@@ -7,6 +7,7 @@ Extracted from the gate (K9a). Each process passes its own log events, so the ga
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ async def connect(
     initial_attempts: int = 2,
     pending_size: int = DEFAULT_PENDING_BYTES,
     on_reconnected: Callable[[], None] | None = None,
+    on_error: Callable[[Exception], None] | None = None,
 ) -> Client:
     """Connect as ``user``. Up to ``initial_attempts`` reconnects at start (launchd restarts
     the process); once connected, reconnect forever: a NATS restart can take over a minute
@@ -53,7 +55,9 @@ async def connect(
     disconnected; nats-py reads 0 or less as *no limit*, so it must be 1..``MAX_PENDING_BYTES``.
     ``on_reconnected`` runs on the client's loop after each reconnect (capture re-runs its
     flush, so events kept across the outage go out); if it raises, the ``error`` event logs
-    the type name and the client carries on.
+    the type name and the client carries on. ``on_error`` sees each asynchronous error after
+    it is logged (capture tells a rejected password from a server that is not up yet); if it
+    raises, the client carries on.
     """
     if (
         isinstance(pending_size, bool)
@@ -62,8 +66,11 @@ async def connect(
     ):
         raise ValueError(f"pending_size must be between 1 and {MAX_PENDING_BYTES} bytes")
 
-    async def on_error(exc: Exception) -> None:
+    async def on_error_cb(exc: Exception) -> None:
         events.error(logger, error=type(exc).__name__)
+        if on_error is not None:
+            with contextlib.suppress(Exception):
+                on_error(exc)
 
     async def on_disconnected() -> None:
         events.disconnected(logger)
@@ -86,7 +93,7 @@ async def connect(
         reconnect_time_wait=RECONNECT_TIME_WAIT_S,
         max_reconnect_attempts=initial_attempts,
         pending_size=pending_size,
-        error_cb=on_error,
+        error_cb=on_error_cb,
         disconnected_cb=on_disconnected,
         reconnected_cb=on_reconnected_cb,
     )

@@ -30,7 +30,7 @@ def test_the_tally_groups_no_answer_drops_by_bundle_and_reason(
     service_log = logging.getLogger("seesaw.capture.service")
     service_log.addHandler(tally)
     level = service_log.level
-    service_log.setLevel(logging.INFO)
+    service_log.setLevel(logging.DEBUG)  # per-frame lines are DEBUG (2026-12-10)
     try:
         api, window, _ = textedit_like(PID, title="secret-title.txt")
         kids = window.kids
@@ -89,7 +89,7 @@ async def test_the_outcome_table_shows_published_and_dropped_frames_per_bundle(
     service_log = logging.getLogger("seesaw.capture.service")
     service_log.addHandler(outcomes)
     level = service_log.level
-    service_log.setLevel(logging.INFO)
+    service_log.setLevel(logging.DEBUG)  # per-frame lines are DEBUG (2026-12-10)
     try:
         api, window, _ = textedit_like(PID, title="secret-title.txt")
         kids = window.kids

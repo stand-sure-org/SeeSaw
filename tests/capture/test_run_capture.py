@@ -107,8 +107,13 @@ class Rig:
         connect_error: BaseException | None = None,
         scrubber_error: BaseException | None = None,
         shutdown_timeout_s: float = 10.0,
+        connect_errors: tuple[BaseException, ...] = (),
+        on_connect: Callable[[int], None] | None = None,
+        **deps: Any,
     ) -> None:
         self.log: list[tuple[str, Any]] = []
+        self.connects = 0
+        pending = list(connect_errors)
         self.nc = FakeNc(self.log)
         self.made: list[FakeLive] = []
         self.on_reconnected: Callable[[], None] | None = None
@@ -129,8 +134,13 @@ class Rig:
 
         async def connect(settings: NatsSettings, on_reconnected: Callable[[], None]) -> FakeNc:
             self.log.append(("connect", None))
+            self.connects += 1
             self.connect_settings = settings
             self.on_reconnected = on_reconnected
+            if on_connect is not None:
+                on_connect(self.connects)
+            if pending:
+                raise pending.pop(0)
             if connect_error is not None:
                 raise connect_error
             return self.nc
@@ -148,15 +158,15 @@ class Rig:
 
             return restore
 
-        self.deps = CaptureDeps(
-            config_path=self.config_path,
-            scrubber=scrubber,
-            connect=connect,
-            build_live=build,
-            install_signals=install,
-            reload_poll_s=0.02,
-            shutdown_timeout_s=shutdown_timeout_s,
-        )
+        defaults: dict[str, Any] = {
+            "scrubber": scrubber,
+            "connect": connect,
+            "build_live": build,
+            "install_signals": install,
+            "reload_poll_s": 0.02,
+            "shutdown_timeout_s": shutdown_timeout_s,
+        }
+        self.deps = CaptureDeps(config_path=self.config_path, **(defaults | deps))
 
     def run(self) -> int:
         return run_capture(self.settings, self.deps)
@@ -657,3 +667,199 @@ def test_importing_the_app_loads_no_pyobjc_and_no_crop_module() -> None:
     done = subprocess.run([sys.executable, "-c", code], check=False)  # noqa: S603
     assert done.returncode == 0
     assert asyncio.iscoroutinefunction(capture_app.connect_nats)
+
+
+# --- K9b: --wait-for-nats (owner decision 3) ----------------------------------------------------
+
+WAIT = {"wait_for_nats": True, "wait_first_s": 0.001, "wait_max_s": 0.004}
+
+
+def run_bounded(r: Rig, timeout_s: float = 10.0) -> int:
+    """``r.run()`` on a thread: a wait that never ends fails here instead of hanging."""
+    result: list[int] = []
+    t = threading.Thread(target=lambda: result.append(r.run()), daemon=True)
+    t.start()
+    t.join(timeout_s)
+    assert not t.is_alive(), "run_capture did not return: the wait never stopped"
+    return result[0]
+
+
+def _stop_on_run(live: FakeLive) -> None:
+    live.stop_event.set()
+
+
+def test_waiting_retries_until_the_server_is_up_with_capped_backoff(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """At login NATS may not be up yet: launchd does not restart capture after a clean
+    failure (KeepAlive is Crashed-only), so the first connect must keep trying."""
+    errors = (
+        ConnectionRefusedError("refused"),
+        nats.errors.NoServersError(),
+        TimeoutError(),
+    ) * 20
+    caplog.set_level("INFO", logger="seesaw")
+    r = Rig(tmp_path, on_run=_stop_on_run, connect_errors=errors, **WAIT)
+    assert run_bounded(r) == 0
+    assert r.connects == 61
+    waits = [rec for rec in caplog.records if getattr(rec, "event", "") == "capture_nats_waiting"]
+    assert len(waits) == 60
+    delays = [rec.fields["retry_s"] for rec in waits]  # type: ignore[attr-defined]
+    assert delays[:4] == [0.001, 0.002, 0.004, 0.004]
+    assert max(delays) == 0.004
+    assert [rec.fields["attempt"] for rec in waits[:2]] == [1, 2]  # type: ignore[attr-defined]
+    assert {rec.fields["error"] for rec in waits} == {  # type: ignore[attr-defined]
+        "ConnectionRefusedError",
+        "NoServersError",
+        "TimeoutError",
+    }
+    assert r.made  # then it ran as usual
+    assert r.nc.closed
+
+
+def test_a_stop_while_waiting_exits_0_and_builds_nothing(tmp_path: Path) -> None:
+    before = len(asyncio_threads())
+    rig: list[Rig] = []
+
+    def on_connect(n: int) -> None:
+        if n == 3:
+            assert rig[0].stop is not None
+            rig[0].stop()  # SIGTERM while waiting
+
+    r = Rig(
+        tmp_path,
+        connect_error=nats.errors.NoServersError(),
+        on_connect=on_connect,
+        **WAIT,
+    )
+    rig.append(r)
+    assert run_bounded(r) == 0
+    assert r.made == []
+    assert r.restored == 1
+    assert r.names()[:2] == ["scrubber", "signals"]
+    assert wait_for(lambda: len(asyncio_threads()) == before)
+
+
+def test_a_stop_during_a_slow_attempt_does_not_wait_for_it(tmp_path: Path) -> None:
+    rig: list[Rig] = []
+    started = threading.Event()
+
+    async def hang(settings: NatsSettings, on_reconnected: Callable[[], None]) -> FakeNc:
+        started.set()
+        await asyncio.sleep(3600)
+        raise AssertionError("unreachable")
+
+    r = Rig(tmp_path, connect=hang, **WAIT)
+    rig.append(r)
+    t0 = time.monotonic()
+    threading.Thread(
+        target=lambda: started.wait(5) and rig[0].stop and rig[0].stop(), daemon=True
+    ).start()
+    assert run_bounded(r) == 0
+    assert time.monotonic() - t0 < 5
+    assert r.made == []
+
+
+def test_waiting_never_retries_a_rejected_password(tmp_path: Path) -> None:
+    """A wrong password is a bad config, not a late server: exit 1, no retry loop."""
+    r = Rig(
+        tmp_path,
+        connect_errors=(nats.errors.NoServersError(), capture_app.NatsAuthRejected()),
+        **WAIT,
+    )
+    with pytest.raises(capture_app.NatsAuthRejected):
+        r.run()
+    assert r.connects == 2
+    assert r.made == []
+    assert r.restored == 1
+
+
+def test_waiting_does_not_retry_an_unexpected_error(tmp_path: Path) -> None:
+    r = Rig(tmp_path, connect_errors=(ValueError("bug"),), **WAIT)
+    with pytest.raises(ValueError, match="bug"):
+        r.run()
+    assert r.connects == 1
+
+
+def test_without_waiting_the_first_failure_still_raises(tmp_path: Path) -> None:
+    r = Rig(tmp_path, connect_errors=(ConnectionRefusedError("refused"),))
+    with pytest.raises(ConnectionRefusedError):
+        r.run()
+    assert r.connects == 1
+    assert "signals" not in r.names()
+
+
+def test_the_backoff_defaults_are_bounded() -> None:
+    deps = CaptureDeps(config_path=Path("x"))
+    assert deps.wait_for_nats is False
+    assert 0 < deps.wait_first_s <= deps.wait_max_s <= 30.0
+
+
+# --- what counts as a rejected password (only real rejections; a slow handshake retries) --
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "nats: 'Authorization Violation'",
+        "nats: 'User Authentication Expired'",
+        "nats: 'User Authentication Revoked'",
+    ],
+)
+def test_a_real_rejection_is_an_auth_error(text: str) -> None:
+    assert capture_app._is_auth_error(nats.errors.Error(text)) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["nats: 'Authentication Timeout'", "nats: no servers available for connection", ""],
+)
+def test_an_authentication_timeout_is_not_an_auth_error(text: str) -> None:
+    assert capture_app._is_auth_error(nats.errors.Error(text)) is False
+
+
+def _connect_reporting(monkeypatch: pytest.MonkeyPatch, errors: list[str]) -> list[str]:
+    """``nats_connect`` faked: each attempt reports the next error text through
+    ``on_error`` and fails with NoServersError; once they run out it returns a connection."""
+    attempts: list[str] = []
+
+    async def fake(*_: object, on_error: Callable[[Exception], None], **__: object) -> str:
+        if errors:
+            text = errors.pop(0)
+            attempts.append(text)
+            on_error(nats.errors.Error(text))
+            raise nats.errors.NoServersError()
+        attempts.append("ok")
+        return "connection"
+
+    monkeypatch.setattr(capture_app, "nats_connect", fake)
+    return attempts
+
+
+def _nats_settings() -> NatsSettings:
+    return NatsSettings(url="nats://127.0.0.1:4222", password="x")  # noqa: S106 - a fake
+
+
+def test_a_rejected_password_raises_auth_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    _connect_reporting(monkeypatch, ["nats: 'Authorization Violation'"])
+    with pytest.raises(capture_app.NatsAuthRejected):
+        asyncio.run(capture_app.connect_nats(_nats_settings(), lambda: None))
+
+
+def test_waiting_retries_an_authentication_timeout_until_connected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts = _connect_reporting(monkeypatch, ["nats: 'Authentication Timeout'"])
+
+    async def go() -> object:
+        return await capture_app.connect_until_up(
+            capture_app.connect_nats,
+            _nats_settings(),
+            lambda: None,
+            asyncio.Event(),
+            first_s=0.001,
+            max_s=0.001,
+        )
+
+    assert asyncio.run(go()) == "connection"
+    assert attempts == ["nats: 'Authentication Timeout'", "ok"]

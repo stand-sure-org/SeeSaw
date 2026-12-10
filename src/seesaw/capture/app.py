@@ -9,7 +9,12 @@ Order at start; each step can fail only after the ones before it succeeded:
       before any connection), the denylist and the adapter registry;
   (b) connect as ``seesaw-capture`` (``seesaw.nats.client.connect``): a bounded number of
       attempts at start, so a failed first connect raises (the CLI exits 1 with the cause's
-      type name only); once connected, nats-py reconnects forever;
+      type name only); once connected, nats-py reconnects forever. With ``wait_for_nats``
+      (``seesaw capture --wait-for-nats``, what the LaunchAgent runs; K9b), a server that is
+      not up yet is retried forever with capped backoff (``capture_nats_waiting``), and
+      SIGTERM/SIGINT during the wait exits 0; a rejected password (``NatsAuthRejected``) or
+      an unexpected error still raises at once: launchd restarts capture only after a crash,
+      so a bad config must not loop;
   (c) the JetStream raw publisher and the crop store, on the capture account's API prefix;
   (d) the live capture (``pyobjc_runloop.build_live``: NSApplication first, then AX, and
       crops only if enabled);
@@ -37,6 +42,8 @@ and they only set the run's stop event.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextlib
 import logging
 import os
 import signal
@@ -46,6 +53,8 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
+
+import nats.errors
 
 from seesaw import __version__
 from seesaw.capture.adapters.registry import AdapterRegistry
@@ -84,6 +93,15 @@ FAILED = EVENTS.define(4038, "capture_failed", logging.ERROR, "capture failed ({
 NATS_ERROR = EVENTS.define(4039, "capture_nats_error", logging.WARNING, "NATS error ({error})")
 DISCONNECTED = EVENTS.define(4040, "capture_disconnected", logging.WARNING, "NATS disconnected")
 RECONNECTED = EVENTS.define(4041, "capture_reconnected", logging.INFO, "NATS reconnected")
+NATS_WAITING = EVENTS.define(
+    4043,
+    "capture_nats_waiting",
+    logging.WARNING,
+    "NATS not reachable yet ({error}); attempt {attempt}, next in {retry_s} s",
+)
+WAIT_STOPPED = EVENTS.define(
+    4044, "capture_nats_wait_stopped", logging.INFO, "stop requested while waiting for NATS"
+)
 FLUSH_INCOMPLETE = EVENTS.define(
     4042,
     "capture_flush_incomplete",
@@ -104,6 +122,11 @@ FINAL_FLUSH_S = 3.0
 NATS_FLUSH_S = 2.0
 CLOSE_ON_FAILURE_S = 5.0
 RELOAD_POLL_S = 2.0
+WAIT_FIRST_S = 1.0
+WAIT_MAX_S = 30.0
+"""``--wait-for-nats`` backoff: 1, 2, 4, ... seconds, then every 30 s, forever."""
+WAIT_SLICE_S = 0.25
+"""How often the run-loop thread wakes while waiting, so a signal handler runs promptly."""
 SHUTDOWN_TIMEOUT_S = 10.0
 """The asynchronous stop (final flush, stopping beat, connection close); the K9b LaunchAgent's
 ExitTimeOut must exceed it plus the worker joins (about 5 s)."""
@@ -161,6 +184,10 @@ class LiveRequest:
     registry: AdapterRegistry
 
 
+class NatsAuthRejected(Exception):
+    """The server refused capture's user or password: a bad config, never retried."""
+
+
 Connect = Callable[[NatsSettings, Callable[[], None]], Coroutine[Any, Any, Connection]]
 LiveBuilder = Callable[[LiveRequest], Live]
 SignalInstaller = Callable[[Callable[[], None]], Callable[[], None]]
@@ -173,21 +200,105 @@ def default_scrubber() -> Scrubber:
     return GitleaksScrubber()
 
 
+_AUTH_REJECTIONS = (
+    "authorization violation",
+    "user authentication expired",
+    "user authentication revoked",
+)
+"""nats-server's -ERR texts for a refused login. Not "Authentication Timeout": that is a
+slow handshake, which ``--wait-for-nats`` must retry like any late server."""
+
+
+def _is_auth_error(exc: Exception) -> bool:
+    """nats-py reports a refused login as a plain ``nats.errors.Error`` through the error
+    callback ("nats: 'Authorization Violation'"), then raises ``NoServersError``."""
+    text = str(exc).lower()
+    return any(r in text for r in _AUTH_REJECTIONS)
+
+
+class _StartErrors:
+    """Watches the error callback during the first connect only."""
+
+    def __init__(self) -> None:
+        self.active = True
+        self.auth = False
+
+    def __call__(self, exc: Exception) -> None:
+        if self.active and _is_auth_error(exc):
+            self.auth = True
+
+
 async def connect_nats(settings: NatsSettings, on_reconnected: Callable[[], None]) -> Connection:
     """Step (b): as ``seesaw-capture``, the password from ``SEESAW_NATS_CAPTURE_PASSWORD``
-    (``config.load``), the URL from ``[nats] url`` or ``--url`` (loopback only)."""
-    return await nats_connect(
-        settings.url,
-        user=CAPTURE,
-        password=settings.password,
-        name="seesaw-capture",
-        connect_timeout=CONNECT_TIMEOUT_S,
-        events=CONNECTION_EVENTS,
-        logger=log,
-        initial_attempts=INITIAL_CONNECT_ATTEMPTS,
-        pending_size=DEFAULT_PENDING_BYTES,
-        on_reconnected=on_reconnected,
-    )
+    or ``fnox get`` (``config.load``), the URL from ``[nats] url`` or ``--url`` (loopback
+    only). A refused password raises ``NatsAuthRejected`` instead of ``NoServersError``."""
+    seen = _StartErrors()
+    try:
+        nc = await nats_connect(
+            settings.url,
+            user=CAPTURE,
+            password=settings.password,
+            name="seesaw-capture",
+            connect_timeout=CONNECT_TIMEOUT_S,
+            events=CONNECTION_EVENTS,
+            logger=log,
+            initial_attempts=INITIAL_CONNECT_ATTEMPTS,
+            pending_size=DEFAULT_PENDING_BYTES,
+            on_reconnected=on_reconnected,
+            on_error=seen,
+        )
+    except Exception:
+        if seen.auth:
+            raise NatsAuthRejected() from None
+        raise
+    finally:
+        seen.active = False
+    return nc
+
+
+RETRYABLE = (OSError, TimeoutError, nats.errors.Error)
+"""What a server that is not up yet looks like (refused, timed out, no servers). A rejected
+password is turned into ``NatsAuthRejected`` first, which is none of these."""
+
+
+async def connect_until_up(
+    connect: Connect,
+    settings: NatsSettings,
+    on_reconnected: Callable[[], None],
+    stop: asyncio.Event,
+    *,
+    first_s: float,
+    max_s: float,
+) -> Connection | None:
+    """``connect`` until it succeeds (the connection) or ``stop`` is set (None). Retries
+    ``RETRYABLE`` errors forever, ``first_s`` doubling up to ``max_s``; anything else
+    (``NatsAuthRejected``, a bug) raises at once. A stop during an attempt cancels it."""
+    delay = first_s
+    attempt = 0
+    while True:
+        attempt += 1
+        trying = asyncio.ensure_future(connect(settings, on_reconnected))
+        stopping = asyncio.ensure_future(stop.wait())
+        await asyncio.wait({trying, stopping}, return_when=asyncio.FIRST_COMPLETED)
+        stopping.cancel()
+        if not trying.done():
+            trying.cancel()
+            with contextlib.suppress(BaseException):
+                late = await trying
+                await late.close()  # it connected while being cancelled
+            return None
+        try:
+            return trying.result()
+        except NatsAuthRejected:
+            raise
+        except RETRYABLE as exc:
+            NATS_WAITING(log, error=type(exc).__name__, attempt=attempt, retry_s=delay)
+        try:
+            await asyncio.wait_for(stop.wait(), delay)
+            return None
+        except TimeoutError:
+            pass
+        delay = min(delay * 2, max_s)
 
 
 def build_live_capture(req: LiveRequest) -> Live:
@@ -239,6 +350,9 @@ class CaptureDeps:
     install_signals: SignalInstaller = install_stop_signals
     reload_poll_s: float = RELOAD_POLL_S
     shutdown_timeout_s: float = SHUTDOWN_TIMEOUT_S
+    wait_for_nats: bool = False
+    wait_first_s: float = WAIT_FIRST_S
+    wait_max_s: float = WAIT_MAX_S
 
 
 # --- the denylist hot reload ------------------------------------------------------------------
@@ -370,6 +484,32 @@ async def _lifecycle(
     await _close(nc)
 
 
+def _wait_for_nats(
+    loop: asyncio.AbstractEventLoop, deps: CaptureDeps, settings: NatsSettings, notifier: _Notifier
+) -> Connection | None:
+    """Step (b) with ``wait_for_nats``, on the run-loop thread: SIGTERM/SIGINT (handlers
+    installed here, restored before step (g) installs its own) end the wait."""
+    stop = asyncio.Event()
+    restore = deps.install_signals(lambda: loop.call_soon_threadsafe(stop.set))
+    try:
+        waiting = asyncio.run_coroutine_threadsafe(
+            connect_until_up(
+                deps.connect,
+                settings,
+                notifier,
+                stop,
+                first_s=deps.wait_first_s,
+                max_s=deps.wait_max_s,
+            ),
+            loop,
+        )
+        while not waiting.done():  # wake often: Python runs signal handlers on this thread
+            concurrent.futures.wait([waiting], WAIT_SLICE_S)
+        return waiting.result()
+    finally:
+        restore()
+
+
 def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
     """Run capture until SIGTERM/SIGINT; the process exit code (0 clean, 1 if the stop
     overran or the run failed). Start-up errors raise, before anything runs: a scrubber
@@ -384,7 +524,15 @@ def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
     notifier = _Notifier()
     nc: Connection | None = None
     try:
-        nc = _call(loop, deps.connect(config.nats, notifier), None)  # (b)
+        if deps.wait_for_nats:  # (b)
+            nc = _wait_for_nats(loop, deps, config.nats, notifier)
+            if nc is None:
+                WAIT_STOPPED(log)
+                loop_thread.stop()
+                STOPPED(log, code=0)
+                return 0
+        else:
+            nc = _call(loop, deps.connect(config.nats, notifier), None)
         js = nc.jetstream(prefix=CAPTURE.api_prefix, timeout=JS_TIMEOUT_S)  # (c)
         live = deps.build_live(  # (d)
             LiveRequest(

@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SeeSaw capture LaunchAgent: TEMPLATE ONLY. scripts/seesaw-agents.sh install substitutes the
+  placeholders and copies it to ~/Library/LaunchAgents; its load option also bootstraps it.
+
+  Placeholders:
+    @CAPTURE_EXE@  the app bundle's own executable, e.g.
+                   ~/Applications/SeeSaw Capture.app/Contents/MacOS/SeeSaw Capture (expanded)
+    @LOG_DIR@      directory for the capture logs (e.g. ~/Library/Logs/SeeSaw, expanded)
+    AUTOSTART      the line of that name between at signs, in the dict below: removed by
+                   default; replaced by capture-autostart.fragment.xml (RunAtLoad + KeepAlive
+                   Crashed) with the install script's enable-capture-autostart option, once
+                   E1 has passed
+
+  TCC: the program is the bundle executable itself, never `fnox exec` or another wrapper, so
+  the signed bundle stays the responsible process for its Accessibility and Screen Recording
+  grants (S1 (d), DESIGN 10.1). The bundle runs `seesaw capture` with its wait-for-nats
+  option (fixed arguments). No secret lives here: with no SEESAW_NATS_CAPTURE_PASSWORD in the environment,
+  capture runs `fnox get` itself (capture.toml [secrets] fnox, default
+  /opt/homebrew/bin/fnox) from WorkingDirectory /, so no fnox.toml on the way up from another
+  directory (such as ~/fnox.toml) can shadow the global ~/.config/fnox/config.toml. The NATS
+  URL comes from capture.toml [nats] url, not from the environment.
+
+  Start: no RunAtLoad and no KeepAlive until E1 passes (owner decision 2, 2026-12-10):
+  bootstrapping loads the job but does not start it; `launchctl kickstart
+  gui/$UID/com.standsure.seesaw.capture` starts it once. With the autostart fragment,
+  KeepAlive is {Crashed: true} only (owner decision 3): a config error (exit 2), a start-up
+  or rules error (exit 1) or an unavailable password (exit 3) is not restarted. NATS that is
+  not up yet at login is not an exit: the wait-for-nats option retries it forever.
+
+  Stop: launchd sends SIGTERM, then SIGKILL after ExitTimeOut. Capture's worst-case stop is
+  about 17.25 s (run loop 0.25 + AX worker 2 + crop worker 3 + asynchronous stop 10 + loop
+  thread 2), so ExitTimeOut is 30.
+
+  Logs: JSON lines go to SEESAW_LOG_FILE (rotated in the process, 5 x 10 MiB); stdout and
+  stderr catch only what precedes logging (a config error line, a traceback). Umask 077: the
+  logs carry bundle ids and window activity metadata.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.standsure.seesaw.capture</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@CAPTURE_EXE@</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>SEESAW_LOG_FILE</key>
+    <string>@LOG_DIR@/capture.log</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>/</string>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+@AUTOSTART@
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ExitTimeOut</key>
+  <integer>30</integer>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>@LOG_DIR@/capture.stderr.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_DIR@/capture.stderr.log</string>
+</dict>
+</plist>

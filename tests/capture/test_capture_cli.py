@@ -14,7 +14,7 @@ from typing import Any
 import nats.errors
 import pytest
 
-from seesaw import cli
+from seesaw import cli, fnox
 from seesaw.capture import app as capture_app
 from seesaw.capture.app import CaptureDeps
 from seesaw.capture.config import PASSWORD_ENV, CaptureSettings
@@ -31,6 +31,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
             monkeypatch.delenv(key)
     monkeypatch.setenv(PASSWORD_ENV, PASSWORD)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))  # never the owner's real capture.toml
+    monkeypatch.setattr(fnox, "DEFAULT_FNOX", str(tmp_path / "no-fnox"))  # never the real fnox
 
 
 @pytest.fixture
@@ -100,13 +101,63 @@ def test_group_readable_config_exits_2(tmp_path: Path, calls: list[Any]) -> None
     assert calls == []
 
 
-def test_missing_password_exits_2(
-    monkeypatch: pytest.MonkeyPatch, calls: list[Any], capsys: pytest.CaptureFixture[str]
+def fake_fnox(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "fake-fnox"
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o700)
+    return path
+
+
+def test_without_a_password_in_the_environment_fnox_get_supplies_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    calls: list[Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Owner decision 1: the LaunchAgent runs the bundle itself (no ``fnox exec``)."""
+    monkeypatch.delenv(PASSWORD_ENV)
+    fnox_path = fake_fnox(tmp_path, f'[ "$2" = {PASSWORD_ENV} ] && printf "%s\\n" {SENTINEL}')
+    path = config_file(tmp_path, f'[secrets]\nfnox = "{fnox_path}"\n')
+    assert run("--config", str(path)) == 0
+    ((config, _),) = calls
+    assert config.nats.password == SENTINEL
+    assert SENTINEL not in capsys.readouterr().err
+
+
+def test_the_default_fnox_path_is_used_without_a_secrets_section(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls: list[Any]
 ) -> None:
     monkeypatch.delenv(PASSWORD_ENV)
-    assert run() == 2
+    monkeypatch.setattr(fnox, "DEFAULT_FNOX", str(fake_fnox(tmp_path, f"printf {SENTINEL}")))
+    assert run() == 0
+    assert calls[0][0].nats.password == SENTINEL
+
+
+@pytest.mark.parametrize(
+    ("body", "cause"),
+    [
+        (None, "FileNotFoundError"),
+        (f"printf {SENTINEL}; echo {SENTINEL} >&2; exit 1", "FnoxFailed"),
+        (f"printf {SENTINEL}; exec sleep 30", "TimeoutExpired"),
+    ],
+)
+def test_password_unavailable_exits_3_naming_the_cause_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    calls: list[Any],
+    capsys: pytest.CaptureFixture[str],
+    body: str | None,
+    cause: str,
+) -> None:
+    monkeypatch.delenv(PASSWORD_ENV)
+    monkeypatch.setattr(fnox, "FETCH_TIMEOUT_S", 0.3)
+    if body is not None:
+        monkeypatch.setattr(fnox, "DEFAULT_FNOX", str(fake_fnox(tmp_path, body)))
+    assert run() == 3
     assert calls == []
-    assert PASSWORD_ENV in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err == f"seesaw capture: password unavailable ({cause})\n"
+    assert SENTINEL not in err
 
 
 def test_bad_url_argument_exits_2(calls: list[Any], capsys: pytest.CaptureFixture[str]) -> None:
@@ -185,3 +236,57 @@ def test_the_cli_logs_structured_json_to_stderr(
     assert run() == 0
     (line,) = [ln for ln in capsys.readouterr().err.splitlines() if "capture_stopped" in ln]
     assert json.loads(line)["event"] == "capture_stopped"
+
+
+def test_wait_for_nats_reaches_run_capture(calls: list[Any]) -> None:
+    assert run() == 0
+    assert calls[-1][1].wait_for_nats is False
+    assert run("--wait-for-nats") == 0
+    assert calls[-1][1].wait_for_nats is True
+
+
+def test_the_app_bundle_entry_runs_capture_waiting_for_nats() -> None:
+    """``packaging/capture``'s shim: fixed arguments, the bundle's only entry point."""
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[2]
+    init = root / "packaging" / "capture" / "src" / "capture" / "__init__.py"
+    spec = importlib.util.spec_from_file_location("capture_shim", init)
+    assert spec is not None
+    assert spec.loader is not None
+    shim = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shim)
+    assert shim.ARGV == ("capture", "--wait-for-nats")
+    main = (init.parent / "__main__.py").read_text()
+    assert "main(list(ARGV))" in main
+
+
+def test_seesaw_log_file_sends_the_json_lines_to_a_rotated_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The LaunchAgents set SEESAW_LOG_FILE: launchd never rotates StandardErrorPath."""
+
+    def fake(config: CaptureSettings, deps: CaptureDeps) -> int:
+        capture_app.STOPPED(capture_app.log, code=0)
+        return 0
+
+    log_file = tmp_path / "capture.log"
+    monkeypatch.setenv("SEESAW_LOG_FILE", str(log_file))
+    monkeypatch.setattr(capture_app, "run_capture", fake)
+    assert run() == 0
+    assert "capture_stopped" not in capsys.readouterr().err
+    (line,) = [ln for ln in log_file.read_text().splitlines() if "capture_stopped" in ln]
+    assert json.loads(line)["event"] == "capture_stopped"
+
+
+def test_init_config_creates_once_and_never_overwrites(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "home/Library/Application Support/SeeSaw/capture.toml"
+    assert cli.main(["init-config"]) == 0
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert capsys.readouterr().out == f"created {path}\n"
+    path.write_text("[crops]\nenabled = true\n")
+    assert cli.main(["init-config"]) == 0
+    assert capsys.readouterr().out == f"exists  {path}\n"
+    assert "enabled = true" in path.read_text()

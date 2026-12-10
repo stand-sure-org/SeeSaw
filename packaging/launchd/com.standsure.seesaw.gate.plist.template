@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  SeeSaw gate LaunchAgent: TEMPLATE ONLY. Installing it (substituting the placeholders, copying
-  to ~/Library/LaunchAgents and `launchctl bootstrap`) is K9's install script.
+  SeeSaw gate LaunchAgent: TEMPLATE ONLY. scripts/seesaw-agents.sh install substitutes the
+  placeholders and copies it to ~/Library/LaunchAgents; its load option also bootstraps it.
 
   Placeholders:
     @FNOX@     absolute path of fnox (e.g. /opt/homebrew/bin/fnox)
-    @SEESAW@   absolute path of the seesaw console script
+    @SEESAW@   absolute path of the seesaw console script (the install script's own venv,
+               ~/Library/Application Support/SeeSaw/venv/bin/seesaw, built from uv.lock)
     @LOG_DIR@  directory for the gate log (e.g. ~/Library/Logs/SeeSaw, expanded)
 
   No secret lives here. fnox resolves SEESAW_NATS_GATE_PASSWORD from the global fnox config
@@ -18,6 +19,9 @@
   is capped at 15 s (SEESAW_GATE_SHUTDOWN_S, default 10 s) plus a 5 s flush. KeepAlive
   restarts it only after a failure (a clean SIGTERM exit stays stopped), at most every
   ThrottleInterval seconds.
+
+  Logs: JSON lines go to SEESAW_LOG_FILE (rotated in the process, 5 x 10 MiB: launchd never
+  rotates StandardErrorPath); stdout and stderr catch only what precedes logging. Umask 077.
 -->
 <plist version="1.0">
 <dict>
@@ -35,7 +39,11 @@
   <dict>
     <key>SEESAW_NATS_URL</key>
     <string>nats://127.0.0.1:4222</string>
+    <key>SEESAW_LOG_FILE</key>
+    <string>@LOG_DIR@/gate.log</string>
   </dict>
+  <key>WorkingDirectory</key>
+  <string>/</string>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -49,9 +57,11 @@
   <integer>30</integer>
   <key>ProcessType</key>
   <string>Background</string>
+  <key>Umask</key>
+  <integer>63</integer>
   <key>StandardOutPath</key>
-  <string>@LOG_DIR@/gate.log</string>
+  <string>@LOG_DIR@/gate.stderr.log</string>
   <key>StandardErrorPath</key>
-  <string>@LOG_DIR@/gate.log</string>
+  <string>@LOG_DIR@/gate.stderr.log</string>
 </dict>
 </plist>

@@ -158,6 +158,18 @@ def test_ac4_1_b_denylist_hot_reload_before_capture_is_honoured() -> None:
     suppressed(r, "denylist")
 
 
+def test_ac4_1_b_denylist_hot_reload_during_the_capture_discards_the_image() -> None:
+    """Issue #32: a denylist reload while ``capture()`` waits (up to 1.5 s) must not let
+    one crop of the now-denylisted app through."""
+    r = crop_rig()
+    r.capture.during = lambda: r.denylist.__setitem__(0, denied(GHOSTTY))
+    run(r)
+    assert len(r.capture.calls) == 1
+    assert r.crops.pending_visuals() == 0
+    assert r.encoder.calls == []  # discarded before encoding
+    assert r.crops.counters()["crop_denylist"] == 1
+
+
 def test_ac4_1_c_secure_input_gets_no_crop() -> None:
     r = crop_rig()
     r.secure_input.on = True

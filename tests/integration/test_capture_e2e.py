@@ -12,8 +12,10 @@ the stop path and, in the process test, the SIGTERM handler. Faked: only the AX 
   hour, so no tick does);
 - ``seesaw capture`` as a process (fake AX): SIGTERM gives a ``stopping`` beat and exit 0.
 
-The live variant (``SEESAW_LIVE_CAPTURE=1``, macOS, real AX) runs the real ``seesaw capture``
-for a few seconds; it is an owner step, skipped by default.
+The live variant runs the real ``seesaw capture`` (real AX) for a few seconds; it is an owner
+step, skipped by default. Run it from a terminal that holds the Accessibility grant:
+
+    SEESAW_LIVE_CAPTURE=1 uv run pytest --ax-live -m ax_live -k live_seesaw_capture
 """
 
 from __future__ import annotations
@@ -217,6 +219,7 @@ async def test_sigterm_stops_the_process_with_a_stopping_beat_and_exit_0(
         await gate.nc.close()
 
 
+@pytest.mark.ax_live
 @pytest.mark.skipif(
     os.environ.get("SEESAW_LIVE_CAPTURE") != "1" or sys.platform != "darwin",
     reason="owner step: set SEESAW_LIVE_CAPTURE=1 on a Mac (runs the real seesaw capture "

@@ -89,3 +89,10 @@ def test_an_injected_loop_thread_is_used_and_left_running_on_close(crops: bool) 
     assert "error" not in out
     assert out["loop_passed"] is True
     assert out["loop_alive_after_close"] is True
+
+
+def test_notify_submit_and_drain_reach_the_bridge_and_the_worker() -> None:
+    """What ``run_capture`` calls on the real live capture: the reconnect and tick retries
+    (``notify``), the denylist reload (``submit``) and the final flush (``drain``)."""
+    out = probe(crops=False, sck=False, own_loop=False)
+    assert out["delegated"] == ["notify", "submit", "drain"]

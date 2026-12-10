@@ -37,7 +37,6 @@ and they only set the run's stop event.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 import os
 import signal
@@ -339,8 +338,12 @@ async def _lifecycle(
     reload = asyncio.create_task(watcher.run(reload_poll_s, stop))
     await stop.wait()
     await reload
-    with contextlib.suppress(TimeoutError):  # what is left is counted just below
+    try:  # flush what we can; what is left is counted just below
         await asyncio.wait_for(live.drain(), FINAL_FLUSH_S)
+    except TimeoutError:
+        pass
+    except Exception as exc:  # never skip the stopping beat or the close
+        FAILED(log, error=type(exc).__name__)
     text = live.service.pending()
     visual = 0 if live.crops is None else live.crops.pending_visuals()
     if text or visual:
@@ -411,8 +414,9 @@ def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
         loop,
     )  # (e), (f)
     code = 0
-    restore = deps.install_signals(live.stop_event.set)  # (g)
+    restore: Callable[[], None] = lambda: None  # noqa: E731
     try:
+        restore = deps.install_signals(live.stop_event.set)  # (g)
         STARTED(
             log,
             version=__version__,

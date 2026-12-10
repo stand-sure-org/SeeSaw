@@ -218,6 +218,78 @@ def test_start_order_and_the_capture_credentials(tmp_path: Path) -> None:
     assert isinstance(r.live.request.scrubber, PassScrubber)
 
 
+def test_the_live_capture_gets_the_settings_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's adapter overrides and private-window markers (fail open if dropped)."""
+    made: list[object] = []
+    real = CaptureSettings.registry
+
+    def spy(self: CaptureSettings) -> object:
+        made.append(real(self))
+        return made[-1]
+
+    monkeypatch.setattr(CaptureSettings, "registry", spy)
+
+    def script(live: FakeLive) -> None:
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    assert len(made) == 1
+    assert r.live.request.registry is made[0]
+
+
+def test_the_default_live_builder_forwards_every_privacy_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``build_live_capture`` (the Mac path every other test replaces) hands ``build_live``
+    the request's registry, denylist, scrubber, config, loop thread, publisher and store, and
+    the real secure-input and secure-field guards."""
+    import seesaw.capture.guards as guards
+    import seesaw.capture.pyobjc_runloop as runloop
+    from seesaw.capture.app import LiveRequest, build_live_capture
+    from seesaw.capture.crops import CropConfig
+    from seesaw.capture.runtime import LoopThread
+
+    class StubSecureInput:
+        def __call__(self) -> bool:
+            return True
+
+    seen: dict[str, Any] = {}
+
+    def recorder(publisher: Any, **kwargs: Any) -> str:
+        seen["publisher"] = publisher
+        seen.update(kwargs)
+        return "live"
+
+    monkeypatch.setattr(guards, "CarbonSecureInput", StubSecureInput)
+    monkeypatch.setattr(runloop, "build_live", recorder)
+    settings = CaptureSettings(crops=CropConfig(enabled=True))
+    loop_thread = LoopThread()
+    req = LiveRequest(
+        settings=settings,
+        publisher=object(),  # type: ignore[arg-type]
+        store=object(),  # type: ignore[arg-type]
+        loop_thread=loop_thread,
+        scrubber=PassScrubber(),
+        denylist=Denylist.default().with_extra(["com.example.Diary"]),
+        registry=settings.registry(),
+    )
+    assert build_live_capture(req) == "live"
+    assert seen["adapters"] is req.registry
+    assert seen["denylist"] is req.denylist
+    assert seen["scrubber"] is req.scrubber
+    assert seen["config"] == settings.capture_config()
+    assert seen["config"].crops.enabled is True
+    assert seen["loop_thread"] is loop_thread
+    assert seen["publisher"](loop_thread) is req.publisher
+    assert seen["store"](loop_thread) is req.store
+    assert isinstance(seen["secure_input"], StubSecureInput)
+    assert seen["secure_field"] is guards.focus_is_secure
+    loop_thread.loop.close()
+
+
 # --- publishing, retry after an outage --------------------------------------------------------
 
 
@@ -322,6 +394,39 @@ def test_a_shutdown_that_overruns_exits_1(tmp_path: Path, caplog: pytest.LogCapt
     assert time.monotonic() - started < 5
     assert "capture_shutdown_timeout" in [getattr(x, "event", "") for x in caplog.records]
     assert r.restored == 1
+
+
+def test_a_failing_final_drain_still_sends_stopping_and_closes(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        async def broken() -> None:
+            raise RuntimeError("flush bug")
+
+        live.drain = broken  # type: ignore[method-assign]
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    assert r.nc.beats[-1]["status"] == "stopping"
+    assert r.nc.closed
+
+
+def test_a_failing_signal_installer_still_stops_cleanly_and_exits_1(tmp_path: Path) -> None:
+    r = Rig(tmp_path)
+
+    def broken(stop: Callable[[], None]) -> Callable[[], None]:
+        raise ValueError("signal only works in main thread")
+
+    deps = CaptureDeps(
+        config_path=r.config_path,
+        scrubber=r.deps.scrubber,
+        connect=r.deps.connect,
+        build_live=r.deps.build_live,
+        install_signals=broken,
+    )
+    assert run_capture(r.settings, deps) == 1
+    assert r.nc.beats[-1]["status"] == "stopping"
+    assert r.nc.closed
+    assert "run" not in r.live.events
 
 
 def test_a_failure_after_connecting_closes_the_connection(tmp_path: Path) -> None:

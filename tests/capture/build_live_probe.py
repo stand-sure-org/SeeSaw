@@ -125,6 +125,20 @@ def main() -> None:
             crop_worker_notifies_bridge=live.crop_worker._on_ready == live.bridge.notify,
         )
     if loop_thread is not None:
+        import asyncio
+
+        calls: list[str] = []
+
+        async def drain() -> None:
+            calls.append("drain")
+
+        live.bridge.notify = lambda: calls.append("notify")  # type: ignore[method-assign]
+        live.bridge.drain = drain  # type: ignore[method-assign]
+        live.worker.submit = lambda fn, delay_s=0.0: calls.append("submit")  # type: ignore[method-assign]
+        live.notify()
+        live.submit(lambda: None)
+        asyncio.run_coroutine_threadsafe(live.drain(), loop_thread.loop).result(5)
+        out["delegated"] = calls
         live.close()
         out["loop_alive_after_close"] = loop_thread.loop.is_running()
         loop_thread.stop()

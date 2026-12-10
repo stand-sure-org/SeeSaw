@@ -331,12 +331,19 @@ def test_a_reload_with_an_empty_file_keeps_every_default(tmp_path: Path) -> None
     assert denylist.bundle_ids == DEFAULT_BUNDLE_IDS
 
 
-def test_a_reload_drops_an_extra_the_owner_removed(tmp_path: Path) -> None:
-    """Add-only means added to the default: an owner's own extra can be taken out again."""
+def test_a_reload_never_lifts_an_extra_removal_waits_for_a_restart(tmp_path: Path) -> None:
+    """Owner decision 2026-12-10: a hot reload only adds. A valid but shorter file (an
+    editor's empty write mid-save, or a deleted line) cannot lift an extra while capture
+    runs; removing one takes effect on restart, through ``load``."""
     last = Denylist.default().with_extra(["com.example.Diary"])
-    denylist, ok = reload_denylist(write(tmp_path, ""), last)
+    path = write(tmp_path, '[denylist]\nextra = ["com.example.Notes"]\n')
+    denylist, ok = reload_denylist(path, last)
     assert ok
-    assert "com.example.Diary" not in denylist
+    assert "com.example.Diary" in denylist  # kept until restart
+    assert "com.example.Notes" in denylist  # added now
+    denylist, ok = reload_denylist(write(tmp_path, ""), denylist)
+    assert ok
+    assert {"com.example.Diary", "com.example.Notes"} <= denylist.bundle_ids
 
 
 @pytest.mark.parametrize(

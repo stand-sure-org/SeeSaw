@@ -177,17 +177,19 @@ def read_settings(path: Path, *, missing_ok: bool = True) -> CaptureSettings:
 
 
 def reload_denylist(path: Path, last_good: Denylist) -> tuple[Denylist, bool]:
-    """A denylist hot reload: ``(denylist, True)`` built from the built-in default plus the
-    file's ``[denylist] extra``, or ``(last_good, False)`` if the file is missing, unreadable
-    or invalid anywhere. Starting from the default every time means no file and no
-    ``last_good`` can lift a built-in entry. Pure: no threads, no observers."""
+    """A denylist hot reload: ``(denylist, True)`` = ``last_good`` plus the built-in default
+    plus the file's ``[denylist] extra``, or ``(last_good, False)`` if the file is missing,
+    unreadable or invalid anywhere. A reload only adds (owner decision 2026-12-10): no file
+    can lift a built-in entry or an extra already in force, so a valid but shorter file (an
+    editor's empty write mid-save) lifts nothing; removing an extra takes effect on restart,
+    through ``load``. Pure: no threads, no observers."""
     try:
         settings = read_settings(path, missing_ok=False)
     except Exception as exc:
         reason = str(exc) if isinstance(exc, ConfigError) else "unexpected"
         RELOAD_FAILED(log, error=type(exc).__name__, reason=reason[:MAX_FIELD_STR])
         return last_good, False
-    denylist = settings.denylist()
+    denylist = settings.denylist().with_extra(last_good.bundle_ids)
     RELOADED(log, entries=len(denylist.bundle_ids), extra=len(settings.denylist_extra))
     return denylist, True
 

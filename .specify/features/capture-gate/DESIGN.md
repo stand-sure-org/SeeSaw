@@ -150,7 +150,7 @@ The **gate** is a plain asyncio process (no PyObjC): pull consumer loop, bounded
   - The `stopping` beat is sent.
   - `nc.flush()`, then `close()`.
   - The loop thread stops.
-- **Denylist hot reload.** `DenylistWatcher` polls the config file every 2 s (mtime, size, inode, ctime). On a change it calls `reload_denylist(path, last_applied)`, which only adds: the result is the last applied denylist plus the new entries. It applies the result on the AX worker with `service.set_denylist`. A file that is bad or missing keeps the last good denylist. A change made between the CLI's `load()` and the watcher's first stat is not seen until the next change.
+- **Denylist hot reload.** `DenylistWatcher` polls the config file every 2 s (mtime, size, inode, ctime). On a change it calls `reload_denylist(path, last_applied)`, which only adds: the result is the last applied denylist plus the new entries. It applies the result on the AX worker with `service.set_denylist`. A file that is bad or missing keeps the last good denylist. The first check runs as soon as the watcher starts and always reloads, so an entry added while capture was starting (between the CLI's `load()` and the watcher) is applied at once (PR #40 review).
 - **Crops in `build_live`.** Crops are built only when `crops.enabled` is true (it ships false), after `accessory_app()`, because ScreenCaptureKit and CoreGraphics need NSApplication initialised first. The crop worker reads the service's live denylist and uses the same registry. When crops are off, neither `pyobjc_crops`, ScreenCaptureKit nor Quartz is imported. A subprocess test with stand-in PyObjC modules proves this, and it runs on CI.
 - **New log events:**
   - 4030 to 4032: deferral and heartbeat events.

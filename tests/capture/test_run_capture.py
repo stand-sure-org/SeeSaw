@@ -499,11 +499,41 @@ def test_a_changed_file_adds_its_entries(tmp_path: Path) -> None:
     write(path, [], stamp=1_000_000_000)
     live = Submitting(Denylist.default())
     w = watcher(path, live)
-    assert w.check() is False  # unchanged since start
+    assert w.check() is True  # the first check always reloads (an edit during start-up)
+    assert w.check() is False  # unchanged since then
     write(path, ["com.example.Diary"], stamp=2_000_000_000)
     assert w.check() is True
     assert "com.example.Diary" in live.denylist
-    assert live.submitted == 1
+    assert live.submitted == 2
+
+
+def test_an_edit_made_during_start_up_is_applied_by_the_first_check(tmp_path: Path) -> None:
+    """PR #40 review: the CLI loads the file long before the watcher exists (connect, the
+    live build). An entry added in between is already in the file at the watcher's start,
+    so the first check must reload, not treat the file as unchanged."""
+    path = tmp_path / "capture.toml"
+    write(path, ["com.example.secret"], stamp=1_000_000_000)
+    live = Submitting(Denylist.default())  # the denylist loaded before the edit
+    w = watcher(path, live)
+    assert w.check() is True
+    assert "com.example.secret" in live.denylist
+
+
+def test_the_watcher_checks_at_start_not_one_poll_later(tmp_path: Path) -> None:
+    path = tmp_path / "capture.toml"
+    write(path, ["com.example.secret"], stamp=1_000_000_000)
+    live = Submitting(Denylist.default())
+    w = watcher(path, live)
+
+    async def go() -> None:
+        stop = asyncio.Event()
+        task = asyncio.create_task(w.run(3600.0, stop))
+        await asyncio.sleep(0.05)
+        stop.set()
+        await task
+
+    asyncio.run(go())
+    assert "com.example.secret" in live.denylist
 
 
 def test_a_reload_only_ever_adds(tmp_path: Path) -> None:

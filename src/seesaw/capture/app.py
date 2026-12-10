@@ -251,6 +251,10 @@ def _stat_key(path: Path) -> tuple[object, ...] | None:
     return (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
 
 
+_UNSEEN = object()
+"""The watcher's key before its first check: equal to no stat key, not even a missing file's."""
+
+
 class DenylistWatcher:
     """Step (f). Polls the config file's stat; on a change, ``reload_denylist`` from the
     last good denylist (so a reload only adds) and, if it read a valid file, ``submit``s
@@ -269,7 +273,10 @@ class DenylistWatcher:
         self._last = last_good
         self._submit = submit
         self._apply = apply
-        self._key = _stat_key(path)
+        # Never "unchanged" on the first check: the CLI loaded the file before connect and the
+        # live build, so an entry added since then is already in it (PR #40 review). A reload
+        # only adds and is idempotent, so the extra one costs nothing.
+        self._key: object = _UNSEEN
 
     def check(self) -> bool:
         """Reload if the file changed since the last check. True if a denylist was applied."""
@@ -285,14 +292,19 @@ class DenylistWatcher:
         return True
 
     async def run(self, poll_s: float, stop: asyncio.Event) -> None:
+        """Check once at once (an edit made during start-up), then every ``poll_s``."""
+        self._safe_check()
         while not stop.is_set():
             try:
                 await asyncio.wait_for(stop.wait(), poll_s)
             except TimeoutError:
-                try:
-                    self.check()
-                except Exception as exc:  # never end the poll; the denylist stays as is
-                    FAILED(log, error=type(exc).__name__)
+                self._safe_check()
+
+    def _safe_check(self) -> None:
+        try:
+            self.check()
+        except Exception as exc:  # never end the poll; the denylist stays as is
+            FAILED(log, error=type(exc).__name__)
 
 
 # --- run ---------------------------------------------------------------------------------------

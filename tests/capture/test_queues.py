@@ -62,3 +62,41 @@ def test_concurrent_pushes_count_every_drop() -> None:
     t.join()
     drained.extend(q.drain())
     assert len(drained) + q.overflow == 20000
+
+
+# --- K9a slice B: pop only after the ack ------------------------------------------------------
+
+
+def test_peek_returns_the_head_without_removing_it() -> None:
+    q: BoundedQueue[str] = BoundedQueue(4)
+    assert q.peek() is None
+    q.push("a")
+    q.push("b")
+    assert q.peek() == "a"
+    assert len(q) == 2
+
+
+def test_pop_if_removes_the_head_only_when_it_is_that_item() -> None:
+    q: BoundedQueue[list[int]] = BoundedQueue(4)
+    a, b = [1], [1]  # equal but not the same item: identity, not equality
+    q.push(a)
+    q.push(b)
+    assert q.pop_if(b) is False
+    assert len(q) == 2
+    assert q.pop_if(a) is True
+    assert q.peek() is b
+    assert q.pop_if(a) is False  # already gone
+    assert q.pop_if(b) is True
+    assert q.pop_if(b) is False  # empty
+
+
+def test_pop_if_leaves_the_next_item_when_the_head_was_evicted() -> None:
+    """The in-flight head can be dropped by overflow while its publish awaits the ack."""
+    q: BoundedQueue[str] = BoundedQueue(2)
+    q.push("a")
+    q.push("b")
+    head = q.peek()
+    q.push("c")  # evicts "a" mid-flight
+    assert head == "a"
+    assert q.pop_if(head) is False
+    assert q.drain() == ["b", "c"]

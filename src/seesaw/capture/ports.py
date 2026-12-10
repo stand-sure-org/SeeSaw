@@ -198,9 +198,10 @@ class RawPublisher(Protocol):
         """JetStream publish (acked) with ``Nats-Msg-Id: msg_id`` (FR-012).
 
         Raises ``PublishDeferred`` for a transient failure and any other exception for a
-        permanent one (a rejected subject, a permissions violation, a bad payload). K9a
-        defines the split; ``CaptureService.flush`` still counts both as ``publish_error``
-        and drops the event (slice B keeps deferred events for a retry)."""
+        permanent one (a rejected subject, a permissions violation, a bad payload). On
+        ``PublishDeferred`` the flush keeps the event at the head of its outbox (memory only,
+        bounded) and ends the round; on anything else it counts ``publish_error`` and drops
+        that event (K9a slice B). ``seesaw.nats.publish.JsRawPublisher`` implements it."""
         ...
 
 

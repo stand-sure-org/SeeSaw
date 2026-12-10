@@ -36,6 +36,7 @@ from seesaw.capture.ports import (
     Extraction,
     IdFactory,
     ObserverHost,
+    PublishDeferred,
     RawPublisher,
     Scrubber,
     SecureField,
@@ -98,6 +99,15 @@ TRUST_CHANGED = EVENTS.define(
     logging.WARNING,
     "Accessibility trust {state}: observing {observing} apps",
 )
+
+PUBLISH_DEFERRED = EVENTS.define(
+    4030,
+    "capture_publish_deferred",
+    logging.INFO,
+    "raw event {raw_id} not sent yet ({error}: {cause}); {pending} kept in memory for a retry",
+)
+"""K9a slice B (AC7.3): a transient publish failure. The event stays at the head of the
+outbox; ``cause`` is the transient exception's type name, never the event."""
 
 NO_ANSWER = EVENTS.define(
     4017,
@@ -193,6 +203,14 @@ AX_ERROR = "ax_error"
 """The app answered with an AX error (``kAXErrorFailure`` on ``AXSubrole``, an element
 that went away): dropped, no strike."""
 _UNKNOWN = AxTrouble(reason="ax_error", unresponsive=False, nodes=0, slow_calls=0, code=None)
+
+
+def cause_of(exc: BaseException) -> str:
+    """A ``PublishDeferred``'s cause for a log line: the type name it carries by contract,
+    or ``unknown`` if the message is anything but a bare identifier (fail closed: never
+    let an exception message carry text into a log)."""
+    text = str(exc)
+    return text if text.isidentifier() and len(text) <= 64 else "unknown"
 
 
 class CaptureService:
@@ -513,22 +531,44 @@ class CaptureService:
     # --- asyncio thread -----------------------------------------------------------------------
 
     async def flush(self, publisher: RawPublisher) -> int:
-        """Publish everything in the outbox. A failed publish is counted and dropped (K9 adds
-        reconnect handling); the outbox stays bounded either way."""
+        """Publish the outbox in order; each event leaves it only once acked (K9a slice B).
+
+        ``PublishDeferred`` (not connected, ack timeout, no responders) leaves the event at
+        the head and ends this round: the next flush sends it again with the same ``msg_id``
+        (JetStream dedupes on it). The outbox is the outage buffer: memory only (NFR-S2),
+        bounded, drop-oldest (``outbox_overflow``). Any other exception is permanent: that
+        event is counted (``publish_error``) and dropped, and the round goes on."""
         sent = 0
-        while (queued := self._outbox.pop()) is not None:
+        while (queued := self._outbox.peek()) is not None:
             built = queued.built
             try:
                 await publisher.publish(built.subject, built.data, built.id)
+            except PublishDeferred as exc:
+                self._counters["publish_deferred"] += 1
+                PUBLISH_DEFERRED(
+                    log,
+                    raw_id=built.id,
+                    error=type(exc).__name__,
+                    cause=cause_of(exc),
+                    pending=len(self._outbox),
+                )
+                return sent
             except Exception as exc:
+                self._outbox.pop_if(queued)
                 self._counters["publish_error"] += 1
                 PUBLISH_FAILED(log, raw_id=built.id, error=type(exc).__name__)
                 continue
+            self._outbox.pop_if(queued)  # evicted mid-await (overflow): nothing to pop
             self._counters["published"] += 1
             with self._latency_lock:
                 self._latency.append(self._clock.monotonic_ms() - queued.settled_ms)
             sent += 1
         return sent
+
+    def pending(self) -> int:
+        """Text events still in the outbox: queued, or kept across an outage (K9a). The crop
+        flush waits for zero, so a ``visual`` event never goes out before its text event."""
+        return len(self._outbox)
 
     def latency_ms(self) -> list[float]:
         """Recent focus-settled (the burst's last signal) to publish-acked latencies, in ms

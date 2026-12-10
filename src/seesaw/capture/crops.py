@@ -9,7 +9,7 @@ re-checks every AC4.1 condition at capture time, cheapest first:
   (g) ``crops.enabled`` -> (a) health -> (h) private request / browser adapter -> stale
   -> (b) denylist (the live, hot-reloaded one) -> (e) Screen Recording -> (f) rate limit
   -> (c) secure input -> (d) secure field -> re-extraction: (h) private, (a) health,
-  same window -> window match -> [take the rate slot] -> capture -> (c) (d) (e) again
+  same window -> window match -> [take the rate slot] -> capture -> (b) (c) (d) (e) again
   -> encode (<= 1600 px, <= 1 MiB) -> visual event -> outbox
 
 Each negative condition has its own counter (``crop_<reason>``). A guard that raises is
@@ -341,7 +341,9 @@ class CropService:
 
         self._last[req.bundle_id] = self._clock.monotonic_ms()  # (f): the attempt spends it
         image = self._capture(req, window_id)
-        # The capture can take 1.5 s: (c), (d), (e) again before the pixels go anywhere.
+        # The capture can take 1.5 s: (b), (c), (d), (e) again before the pixels go anywhere.
+        if self._check("denylist", lambda: req.bundle_id in self._current_denylist()):
+            raise _NoCrop("denylist")
         if self._check("secure_input", self._secure_input):
             raise _NoCrop("secure_input")
         after = self._frames()

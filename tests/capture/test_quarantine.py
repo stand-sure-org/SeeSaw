@@ -679,7 +679,7 @@ def _no_answer_records(caplog: Any) -> list[Any]:
 async def test_each_no_answer_drop_logs_its_cause_as_metadata_only(caplog: Any) -> None:
     import logging
 
-    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    caplog.set_level(logging.DEBUG, logger="seesaw.capture.service")
     api, window, _ = textedit_like(PID, title="secret-title.txt", text="secret body")
     kids = window.kids
     assert isinstance(kids, list)
@@ -705,7 +705,7 @@ async def test_each_no_answer_drop_logs_its_cause_as_metadata_only(caplog: Any) 
 async def test_a_hung_app_logs_call_timeout(caplog: Any) -> None:
     import logging
 
-    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    caplog.set_level(logging.DEBUG, logger="seesaw.capture.service")
     api, _, _ = textedit_like(PID)
     r = k6_rig(api)
     hang(api)
@@ -718,7 +718,7 @@ async def test_a_hung_app_logs_call_timeout(caplog: Any) -> None:
 async def test_the_budget_drop_logs_node_budget(caplog: Any) -> None:
     import logging
 
-    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    caplog.set_level(logging.DEBUG, logger="seesaw.capture.service")
     api, _, _ = textedit_like(PID, filler=20)
     r = k6_rig(api, limits=ReaderLimits(max_nodes=8))
     frame(r)
@@ -731,7 +731,7 @@ async def test_an_api_disabled_frame_logs_no_no_answer_line(caplog: Any) -> None
     """-25211 is the trust path's (``permission_missing``), not a cause of no answer."""
     import logging
 
-    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    caplog.set_level(logging.DEBUG, logger="seesaw.capture.service")
     api, _, _ = textedit_like(PID)
     r = k6_rig(api)
     api.apps[PID].errors = {"*": -25211}

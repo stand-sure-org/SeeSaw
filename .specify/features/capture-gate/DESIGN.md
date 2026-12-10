@@ -1356,7 +1356,7 @@ Decisions that follow:
   - `ProgramArguments[0]` is the `.app` executable.
   - Keys: ProcessType Interactive, LimitLoadToSessionType Aqua, ExitTimeOut 30 (worst-case stop about 17 s), ThrottleInterval 10, Umask 077, WorkingDirectory `/`.
   - RunAtLoad and KeepAlive are **absent** by default (E1 pending). `--enable-capture-autostart` adds RunAtLoad and `KeepAlive {Crashed: true}`, so a config, rules or password error never restart-loops.
-- **Logs:** rotated in the process (10 MiB × 4, JSON lines, `SEESAW_LOG_FILE`), not with newsyslog. launchd keeps the stderr file open, so newsyslog's rename would not stop the writes. Per-frame drop and publish events still log at INFO; moving them to DEBUG is an open owner decision.
+- **Logs:** rotated in the process (10 MiB × 4, JSON lines, `SEESAW_LOG_FILE`), not with newsyslog. launchd keeps the stderr file open, so newsyslog's rename would not stop the writes. Events that fire once per frame or once per event log at DEBUG (owner decision 2026-12-10): `capture_dropped`, `capture_no_answer`, `capture_ax_exhausted`, `capture_publish_deferred`, `capture_crop_queued`, `capture_crop_publish_deferred`, `gate_dropped` and `gate_published`. Their volume shows in the heartbeat counters, and later in a Prometheus consumer. Lifecycle, health, warning and error events keep their levels.
 - **`scripts/seesaw-agents.sh install|uninstall|status`.** Install:
   - creates the directories at 0700;
   - writes `capture.toml` at 0600 through `seesaw init-config` (crops off, never overwritten);

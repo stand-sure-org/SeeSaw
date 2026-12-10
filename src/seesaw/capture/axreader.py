@@ -100,7 +100,7 @@ SECURE_READABLE = frozenset(
 EXHAUSTED = EVENTS.define(
     4008,
     "capture_ax_exhausted",
-    logging.INFO,
+    logging.DEBUG,
     "AX frame for pid {pid} stopped: {reason} after {nodes} nodes, {elapsed_ms} ms",
 )
 AX_ERROR = EVENTS.define(

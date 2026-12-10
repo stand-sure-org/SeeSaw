@@ -70,7 +70,7 @@ SUPPRESSED = EVENTS.define(
 CROP_QUEUED = EVENTS.define(
     4022,
     "capture_crop_queued",
-    logging.INFO,
+    logging.DEBUG,
     "crop {raw_id} for {related_id} queued ({width}x{height}, {bytes} bytes, quality {quality})",
 )
 CROP_FAILED = EVENTS.define(
@@ -94,7 +94,7 @@ CROP_PUBLISH_FAILED = EVENTS.define(
 CROP_PUBLISH_DEFERRED = EVENTS.define(
     4031,
     "capture_crop_publish_deferred",
-    logging.INFO,
+    logging.DEBUG,
     "visual event {raw_id} not sent yet: {stage} deferred ({cause}); {pending} kept in memory",
 )
 

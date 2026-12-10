@@ -55,7 +55,7 @@ log = logging.getLogger(__name__)
 DROPPED = EVENTS.define(
     4001,
     "capture_dropped",
-    logging.INFO,
+    logging.DEBUG,
     "frame for pid {pid} ({bundle_id}) dropped: {reason}",
 )
 QUEUED = EVENTS.define(
@@ -104,7 +104,7 @@ TRUST_CHANGED = EVENTS.define(
 PUBLISH_DEFERRED = EVENTS.define(
     4030,
     "capture_publish_deferred",
-    logging.INFO,
+    logging.DEBUG,
     "raw event {raw_id} not sent yet ({error}: {cause}); {pending} kept in memory for a retry",
 )
 """K9a slice B (AC7.3): a transient publish failure. The event stays at the head of the
@@ -113,7 +113,7 @@ outbox; ``cause`` is the transient exception's type name, never the event."""
 NO_ANSWER = EVENTS.define(
     4017,
     "capture_no_answer",
-    logging.INFO,
+    logging.DEBUG,
     "frame for pid {pid} ({bundle_id}) got no answer: {counter} ({reason}, "
     "{nodes_visited} nodes, {slow_calls} slow calls, code {code})",
 )

@@ -45,11 +45,11 @@ log = logging.getLogger(__name__)
 POISON = EVENTS.define(
     2001, "gate_poison", logging.WARNING, "raw message seq {raw_seq} is not a valid raw event"
 )
-DROPPED = EVENTS.define(2002, "gate_dropped", logging.INFO, "raw event {raw_id} dropped: {reason}")
+DROPPED = EVENTS.define(2002, "gate_dropped", logging.DEBUG, "raw event {raw_id} dropped: {reason}")
 PUBLISHED = EVENTS.define(
     2003,
     "gate_published",
-    logging.INFO,
+    logging.DEBUG,
     "memo {memo_id} published (aggregate {aggregate_count}, republished {republished})",
 )
 RETRY = EVENTS.define(

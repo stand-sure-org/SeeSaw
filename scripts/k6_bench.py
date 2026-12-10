@@ -67,7 +67,7 @@ class NoAnswerTally(logging.Handler):
     a pid; ``bundle_of`` names it."""
 
     def __init__(self, bundle_of: Callable[[int], str] = str) -> None:
-        super().__init__(logging.INFO)
+        super().__init__(logging.DEBUG)
         self.bundle_of = bundle_of
         self.rows: Counter[tuple[str, str, str, object]] = Counter()
         self.nodes: dict[tuple[str, str, str, object], int] = {}
@@ -107,7 +107,7 @@ class OutcomeTally(logging.Handler):
     dropping must be seen to publish). Bundle ids and reasons only, never content."""
 
     def __init__(self) -> None:
-        super().__init__(logging.INFO)
+        super().__init__(logging.DEBUG)
         self.rows: Counter[tuple[str, str]] = Counter()
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -351,8 +351,8 @@ def bench_observe(seconds: float, *, revoke: bool) -> None:
         logger = logging.getLogger(name)
         logger.addHandler(tally)
         logger.addHandler(outcomes)
-        if not logger.isEnabledFor(logging.INFO):
-            logger.setLevel(logging.INFO)
+        if not logger.isEnabledFor(logging.DEBUG):  # per-frame lines are DEBUG (2026-12-10)
+            logger.setLevel(logging.DEBUG)
     body: list[float] = []
 
     def timed(pid: int, name: str) -> None:

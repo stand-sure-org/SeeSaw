@@ -364,6 +364,24 @@ def test_a_preflight_that_raises_once_is_not_a_missing_grant() -> None:
     assert r.crops.pending_visuals() == 1
 
 
+def test_a_preflight_that_raises_after_the_capture_drops_the_image_only() -> None:
+    """Issue #33, the post-capture re-check: the image already exists, so it is dropped
+    before encoding, and crops stay on with no ``permission_missing``."""
+    r = crop_rig()
+
+    def boom() -> bool:
+        raise RuntimeError("bridging error")
+
+    r.capture.during = lambda: setattr(r.crops, "_screen_recording", boom)
+    run(r)
+    assert len(r.capture.calls) == 1
+    assert r.encoder.calls == []
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_guard_error"] == 1
+    assert r.crops.permission_missing is False
+    assert r.crops.take_health_signals() == []
+
+
 def test_an_adapter_that_raises_means_no_crop() -> None:
     r = crop_rig(adapter=FakeAdapter(adapter_id="terminal", raises=RuntimeError("x")))
     run(r)

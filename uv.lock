@@ -734,6 +734,24 @@ wheels = [
 ]
 
 [[package]]
+name = "pyobjc-framework-coremedia"
+version = "13.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyobjc-core" },
+    { name = "pyobjc-framework-cocoa" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/64/06/03d13bb96dcf1a83b877a9a32989e9056e0fa5ad3fc6c71fd936e6ba8b1a/pyobjc_framework_coremedia-13.1.tar.gz", hash = "sha256:bdfe430324b55c2e99455847261836d9e5086e42156530c0b1bb5009ea83fb08", size = 99957, upload-time = "2026-11-24T20:25:14.622Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/df/27/f0c04acafac25bf624c1735dd959b118957de259835529ed7f15f6339995/pyobjc_framework_coremedia-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:f6988a4ca64eadc192a2eafbb008364d5fefa4244572c5c24f0108b34991dffa", size = 29312, upload-time = "2026-11-24T20:16:12.279Z" },
+    { url = "https://files.pythonhosted.org/packages/5a/7e/2e769cba5d060bfdf703a4b7b0fac7f5b7f589152473aa253118d01bc9e9/pyobjc_framework_coremedia-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:8fba97248a6cf7b7e061f9d788be506675cd4d90fc9eee1fdbfaa4f4455c42f6", size = 29393, upload-time = "2026-11-24T20:16:13.012Z" },
+    { url = "https://files.pythonhosted.org/packages/21/7b/09bb50e07082b862b148752ad29f519fa5be90b7583d74479acf8ce00e27/pyobjc_framework_coremedia-13.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:3a18be20f8ef2b87a64021d66d89c0bcd429a22623098c28ca7cdefb2db38a5f", size = 29276, upload-time = "2026-11-24T20:16:14.196Z" },
+    { url = "https://files.pythonhosted.org/packages/df/ee/bc02c40c320b786a358f17207fe63078e5a07df0a2817b13657a8d68a5c7/pyobjc_framework_coremedia-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:52ef0908f163a9e9b832b480b8637dd58a9a22bdf0cf05d8d295a585dddae2cc", size = 29334, upload-time = "2026-11-24T20:16:15.053Z" },
+    { url = "https://files.pythonhosted.org/packages/ef/db/e5ecfb89dc34954e0a77158fdae6a76e87d27f04d879dbd3a415ec480b7a/pyobjc_framework_coremedia-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:b0d382981cf91cd0e1ecba04f8a28136f3e3bc85aa29a76ce65a5e6f2ff51a3f", size = 29300, upload-time = "2026-11-24T20:16:15.876Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/c1/4ff1262607b4c5992dd23e2fe4dc94b957b84d2e5dbd24bd18e0657b7eb3/pyobjc_framework_coremedia-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:9f8a34f99de5b1e24224b45221bcfd7159e746aaef739477864239f875f92e9d", size = 29358, upload-time = "2026-11-24T20:16:16.843Z" },
+]
+
+[[package]]
 name = "pyobjc-framework-coretext"
 version = "13.1"
 source = { registry = "https://pypi.org/simple" }
@@ -768,6 +786,25 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/87/0e/5df37e54dd1ac48c22c70ec692d5e552775991e29451283ac2214954f436/pyobjc_framework_quartz-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:41aefcddb9db7c8247c6a71c77d01906b21ca2245fdf1638361b03b3e1df6b1f", size = 218500, upload-time = "2026-11-24T20:21:56.133Z" },
     { url = "https://files.pythonhosted.org/packages/c8/aa/36b554f3d15795cbddc93263137387e9e4dcaab68b6664113f7f940c57a2/pyobjc_framework_quartz-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:65dd5606ca56b5b3fec2b5dff88df24fc4cd937da22eb0b3b18df9868e39459e", size = 213631, upload-time = "2026-11-24T20:21:57.067Z" },
     { url = "https://files.pythonhosted.org/packages/44/22/17f1c7e0e9d14d190adc81c348bdb0fedddc34cd3df76027bd716708ca91/pyobjc_framework_quartz-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:3c7fc8e00b447f301eb9cd8162e51baaf49c3aa47e70420fed4630eee5812d1f", size = 218559, upload-time = "2026-11-24T20:21:58.297Z" },
+]
+
+[[package]]
+name = "pyobjc-framework-screencapturekit"
+version = "13.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pyobjc-core" },
+    { name = "pyobjc-framework-cocoa" },
+    { name = "pyobjc-framework-coremedia" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/11/5c/91f0ef0e679058848f75a5a6e12dcec52621cd9274f5955c6793126eefb6/pyobjc_framework_screencapturekit-13.1.tar.gz", hash = "sha256:7a810f614b879eb314dd5947b166a2ed908610dc669fc2451112ce846fee07d2", size = 41183, upload-time = "2026-11-24T20:26:27.63Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7b/61/95e4635fa50ea635dd3e7a509821a2d398cfec1ef951f36727019df76df8/pyobjc_framework_screencapturekit-13.1-cp313-cp313-macosx_10_13_universal2.whl", hash = "sha256:99deee0170548ccabde361872569e866ea3e2c80890798c4cc946a274ad7a4a7", size = 12745, upload-time = "2026-11-24T20:22:26.426Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/19/0cb3ae83d321b1e27fc466968f260bf377d58104ce914588cdea08c5631c/pyobjc_framework_screencapturekit-13.1-cp313-cp313t-macosx_10_13_universal2.whl", hash = "sha256:c6a511318d1cdacb03dfcd617a4c54e04b3ee6f84c3ef77b983741568cb4ab02", size = 12950, upload-time = "2026-11-24T20:22:27.198Z" },
+    { url = "https://files.pythonhosted.org/packages/74/6c/f9e265bc8989f3ee4ab1f836e14cd231e16f40a654c553e2f74eeac3995b/pyobjc_framework_screencapturekit-13.1-cp314-cp314-macosx_10_15_universal2.whl", hash = "sha256:ce874577b50ea3e356448e688ad4dc844fff8be4530645212c76785ccf78a4ef", size = 12740, upload-time = "2026-11-24T20:22:28.021Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/b8/3d56d8bdb6e5eb4e7583c9d037455f5dc8ca0de0c7227825b5d67d57bcff/pyobjc_framework_screencapturekit-13.1-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:9923e08863fcfae4a860a47285250b55dbfc7b2efd584fd92766a7ed7ca9d852", size = 12939, upload-time = "2026-11-24T20:22:28.7Z" },
+    { url = "https://files.pythonhosted.org/packages/52/8a/8d83b70cf4ada41ce8dcd9c0a74e3ab88963863bd5859428f46de272dbeb/pyobjc_framework_screencapturekit-13.1-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:29064ed8b913763429f0f028379335c824d48ea657e89a4225b639c14aa7d2ac", size = 12727, upload-time = "2026-11-24T20:22:29.45Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/37/27927834aeb7389cdc8be80bb0fd1e359523dd0f6c1bd3d394826e249e95/pyobjc_framework_screencapturekit-13.1-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:99ab8684a9c54e4b7891d96714e1a4bf357a0bae841b3397bd965d07f4dfaeec", size = 12927, upload-time = "2026-11-24T20:22:30.303Z" },
 ]
 
 [[package]]
@@ -963,6 +1000,8 @@ dependencies = [
     { name = "nats-py" },
     { name = "pydantic" },
     { name = "pyobjc-framework-applicationservices", marker = "sys_platform == 'darwin'" },
+    { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'" },
+    { name = "pyobjc-framework-screencapturekit", marker = "sys_platform == 'darwin'" },
 ]
 
 [package.dev-dependencies]
@@ -981,6 +1020,8 @@ requires-dist = [
     { name = "nats-py", specifier = ">=2.17,<3" },
     { name = "pydantic", specifier = ">=2.14,<3" },
     { name = "pyobjc-framework-applicationservices", marker = "sys_platform == 'darwin'", specifier = ">=13.1,<14" },
+    { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'", specifier = ">=13.1,<14" },
+    { name = "pyobjc-framework-screencapturekit", marker = "sys_platform == 'darwin'", specifier = ">=13.1,<14" },
 ]
 
 [package.metadata.requires-dev]

@@ -35,7 +35,7 @@ from typing import TextIO
 from seesaw.capture.adapters.registry import default_registry
 from seesaw.capture.guards import CarbonSecureInput, focus_is_secure
 from seesaw.capture.ids import new_ulid
-from seesaw.capture.ports import AppInfo, AxFrames, SecureInput
+from seesaw.capture.ports import AppInfo, AxFrames, CropSink, SecureInput
 from seesaw.capture.runtime import SystemClock
 from seesaw.capture.service import CaptureConfig, CaptureService
 from seesaw.privacy.denylist import Denylist
@@ -69,9 +69,10 @@ class _NoObservers:
         return None
 
 
-def capture_service(deps: PeekDeps) -> CaptureService:
+def capture_service(deps: PeekDeps, *, crops: CropSink | None = None) -> CaptureService:
     """The real pipeline with no publisher and no observers: events leave it only through
-    ``take_outbox``. Peek and ``scripts/k7_guards.py`` use it."""
+    ``take_outbox``. Peek and ``scripts/k7_guards.py`` use it; ``scripts/k8_crop.py`` adds a
+    crop sink (peek itself never does)."""
     return CaptureService(
         reader=deps.frames().reader(),
         adapters=default_registry(),
@@ -85,6 +86,7 @@ def capture_service(deps: PeekDeps) -> CaptureService:
         config=CaptureConfig(trailing_ms=1, max_wait_ms=1),
         frames=deps.frames,
         trusted=deps.trusted,
+        crops=crops,
     )
 
 

@@ -13,6 +13,9 @@ DESIGN 3 thread model (section 4 "Workers and quarantine as built"):
 - **asyncio thread**: ``AsyncBridge`` is told from the worker with
   ``loop.call_soon_threadsafe`` and flushes the outbox to the injected ``RawPublisher``.
   K9 builds the NATS publisher; K6 never does.
+- **``crop``** (K8, DESIGN 3 Thread E): ``CropWorker`` runs ``CropService.run_once`` for
+  each queued crop request, so a capture of up to 1.5 s never holds the AX worker; the
+  bridge then puts each crop and publishes its ``visual`` event.
 """
 
 from __future__ import annotations
@@ -26,7 +29,8 @@ import time
 from collections.abc import Callable
 from functools import partial
 
-from seesaw.capture.ports import AppInfo, Clock, RawPublisher
+from seesaw.capture.crops import CropService
+from seesaw.capture.ports import AppInfo, Clock, CropStore, RawPublisher
 from seesaw.capture.service import CaptureService
 from seesaw.log import EVENTS
 
@@ -37,6 +41,12 @@ WORKER_ERROR = EVENTS.define(
     "capture_worker_error",
     logging.ERROR,
     "ax-worker {stage} failed ({error}); continuing",
+)
+CROP_WORKER_ERROR = EVENTS.define(
+    4026,
+    "capture_crop_worker_error",
+    logging.ERROR,
+    "crop worker {stage} failed ({error}); continuing",
 )
 
 
@@ -153,19 +163,78 @@ class Worker:
         return self._clock.monotonic_ms() / 1000
 
 
+class CropWorker:
+    """Thread E (K8). Waits for a crop request and runs ``CropService.run_once`` until the
+    queue is empty; each queued visual event calls ``on_ready`` (the bridge's ``notify``).
+    It never touches the capture service's state."""
+
+    def __init__(
+        self,
+        crops: CropService,
+        *,
+        on_ready: Callable[[], None] = lambda: None,
+        idle_s: float = 1.0,
+        name: str = "crop",
+    ) -> None:
+        self._crops = crops
+        self._on_ready = on_ready
+        self._idle_s = idle_s
+        self._stopping = False
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self, timeout_s: float = 3.0) -> None:
+        self._stopping = True
+        self._crops.pending.set()
+        if self._thread.is_alive() and threading.current_thread() is not self._thread:
+            self._thread.join(timeout_s)
+
+    @property
+    def thread(self) -> threading.Thread:
+        return self._thread
+
+    def _run(self) -> None:
+        while not self._stopping:
+            self._crops.pending.wait(self._idle_s)
+            while not self._stopping and self._crops.queued():
+                self.run_once()
+
+    def run_once(self) -> int:
+        try:
+            made = self._crops.run_once()
+        except Exception as exc:  # run_once contains its own errors; belt and braces
+            CROP_WORKER_ERROR(log, stage="run", error=type(exc).__name__)
+            return 0
+        if made:
+            try:
+                self._on_ready()
+            except Exception as exc:
+                CROP_WORKER_ERROR(log, stage="notify", error=type(exc).__name__)
+        return made
+
+
 class AsyncBridge:
     """Worker -> asyncio thread. ``notify`` is called on the worker after a step queued
-    events; at most one flush task runs, and a notify during it makes it go round again."""
+    events (and on the crop thread after a crop was queued); at most one flush task runs,
+    and a notify during it makes it go round again. With ``crops`` and ``store`` (K8) each
+    round also puts the queued crops and publishes their ``visual`` events."""
 
     def __init__(
         self,
         service: CaptureService,
         publisher: RawPublisher,
         loop: asyncio.AbstractEventLoop,
+        *,
+        crops: CropService | None = None,
+        store: CropStore | None = None,
     ) -> None:
         self._service = service
         self._publisher = publisher
         self._loop = loop
+        self._crops = crops
+        self._store = store
         self._task: asyncio.Task[None] | None = None
         self._again = False
 
@@ -182,6 +251,8 @@ class AsyncBridge:
         while True:
             self._again = False
             await self._service.flush(self._publisher)
+            if self._crops is not None and self._store is not None:
+                await self._crops.flush(self._store, self._publisher)
             if not self._again:
                 return
 

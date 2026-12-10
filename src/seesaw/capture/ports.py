@@ -224,3 +224,76 @@ TrustProbe = Callable[[int], str]
 """One bounded real AX read against ``pid`` (``axreader.probe_trust``): ``"trusted"``,
 ``"revoked"`` (-25211) or ``"unknown"``. How the service sees a revoke while idle, and a
 restore."""
+
+
+# --- K8: window crops (DESIGN 6; the crop worker, Thread E, consumes these) -------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CropRequest:
+    """A text event that was queued from a ``degraded``/``empty`` frame (AC4.1 (a)): the
+    service asks for a follow-up crop after the event is in the outbox, so a crop never
+    delays it, and a frame dropped for any reason never asks (K8).
+
+    In memory only, never logged: ``title`` is the extraction's title before scrubbing, kept
+    so the crop worker can tell whether the focused window is still the one the text event
+    came from. ``raw`` is the text event as queued (already scrubbed): the visual event is
+    built from it with no new AX read for its content."""
+
+    pid: int
+    bundle_id: str
+    adapter_id: str
+    health: AxHealth
+    private: bool
+    title: str | None
+    raw_id: str
+    raw: bytes
+    requested_ms: float
+    """Monotonic ms the request was made (a stale request is not captured)."""
+
+
+CropSink = Callable[[CropRequest], None]
+"""What ``CaptureService(crops=...)`` calls on the worker: a bounded, non-blocking push
+(``crops.CropService.request``). It must never block or raise into the text path."""
+
+
+class ScreenRecordingDenied(Exception):
+    """The capture failed because Screen Recording is not granted (AC4.3)."""
+
+
+ScreenRecording = Callable[[], bool]
+"""``CGPreflightScreenCaptureAccess()``: True if Screen Recording is granted. Never the
+prompting ``CGRequestScreenCaptureAccess``."""
+
+WindowLocator = Callable[[AxReader, int], int | None]
+"""The ``CGWindowID`` of ``pid``'s focused window, or None unless it is matched with
+certainty (``_AXUIElementGetWindow``, else exactly one candidate)."""
+
+
+class WindowCapture(Protocol):
+    def capture(self, pid: int, window_id: int, long_edge: int) -> object | None:
+        """One image of that window only, never the screen, scaled so its long edge is at
+        most ``long_edge`` px. None if the window is not there or is not ``pid``'s (no
+        certain match). Raises ``ScreenRecordingDenied`` without the grant, ``TimeoutError``
+        if the capture did not complete in time. The image is opaque to the crop worker."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class EncodedJpeg:
+    data: bytes
+    width: int
+    height: int
+
+
+class JpegEncoder(Protocol):
+    def encode(self, image: object, *, quality: float, long_edge: int) -> EncodedJpeg:
+        """One JPEG encode at ``quality`` (0-1), scaled down (never up) so the long edge is at
+        most ``long_edge`` px."""
+        ...
+
+
+class CropStore(Protocol):
+    async def put(self, name: str, data: bytes) -> None:
+        """Object Store put into ``SEESAW_CROPS`` (24 h bucket TTL); returns once stored."""
+        ...

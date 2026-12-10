@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 from seesaw.capture.build import Built, InvalidEvent, Limits, ScrubFailed, build_raw_event
+from seesaw.capture.crops import CROP_HEALTH, CropConfig
 from seesaw.capture.debounce import Burst, Debouncer
 from seesaw.capture.ports import (
     AdapterResolver,
@@ -30,6 +31,9 @@ from seesaw.capture.ports import (
     AxReader,
     AxTrouble,
     Clock,
+    CropRequest,
+    CropSink,
+    Extraction,
     IdFactory,
     ObserverHost,
     RawPublisher,
@@ -147,6 +151,9 @@ class CaptureConfig:
     """While trusted: how often that read checks for a revoke on an idle desktop (K6)."""
     latency_samples: int = 1024
     """Focus-settled to published latencies kept for ``latency_ms()`` (NFR-P1)."""
+    crops: CropConfig = CropConfig()  # noqa: RUF009 - frozen dataclass, safe as a default
+    """K8: ``crops.enabled`` (default **false**) and the per-app rate limit. The service does
+    not read it; K9 hands it to the ``CropService`` it passes as ``crops``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +161,13 @@ class _Signal:
     pid: int
     kind: str
     at_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class _Captured:
+    built: Built
+    extraction: Extraction
+    adapter_id: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,6 +212,7 @@ class CaptureService:
         frames: AxFrames | None = None,
         trusted: Trusted | None = None,
         trust_probe: TrustProbe | None = None,
+        crops: CropSink | None = None,
     ) -> None:
         """``frames`` (K5) starts one AX frame per capture. Each AX use in it (prepare, the
         secure-field guard before and after the extraction, the extraction) gets a fresh
@@ -207,7 +222,10 @@ class CaptureService:
 
         ``trusted`` (K6) reads the Accessibility grant. While it is False no frame is
         captured (``permission_missing``), observers are detached, and nothing is
-        quarantined; ``poll_trust`` (each ``step``) re-attaches when it comes back."""
+        quarantined; ``poll_trust`` (each ``step``) re-attaches when it comes back.
+
+        ``crops`` (K8) is asked for a crop after a ``degraded``/``empty`` frame's text event
+        is queued, and never for a dropped frame; without it there is no crop path."""
         self._reader = reader
         self._frames = frames
         self._adapters = adapters
@@ -221,6 +239,7 @@ class CaptureService:
         self._config = config
         self._trusted_fn = trusted
         self._probe = trust_probe
+        self._crops = crops
         self._next_probe_ms = 0.0
         self._probe_turn = 0
         self._revoked_by = ""
@@ -409,7 +428,7 @@ class CaptureService:
                 self._counters["unknown_app"] += 1
                 continue
             try:
-                built = self._capture(app, burst)
+                captured = self._capture(app, burst)
             except _Drop as drop:
                 self._drop(app, drop.reason)
                 self._strike(app, drop.reason)
@@ -425,6 +444,7 @@ class CaptureService:
                 self._drop(app, "capture_error")
                 continue
             self._strikes.pop(app.pid, None)
+            built = captured.built
             self._outbox.push(_Queued(built, burst.last_ms))
             self._counters["queued"] += 1
             QUEUED(
@@ -434,7 +454,44 @@ class CaptureService:
                 debounced_from=burst.count,
             )
             queued += 1
+            self._ask_for_crop(app, captured)  # after the text event is queued (K8)
         return queued
+
+    def _ask_for_crop(self, app: AppInfo, captured: _Captured) -> None:
+        """AC4.1 (a): only a frame with no usable text asks; the crop worker re-checks every
+        condition. A sink that raises is counted and never touches the text event."""
+        ex = captured.extraction
+        if self._crops is None or ex.health not in CROP_HEALTH:
+            return
+        try:
+            self._crops(
+                CropRequest(
+                    pid=app.pid,
+                    bundle_id=app.bundle_id,
+                    adapter_id=captured.adapter_id,
+                    health=ex.health,
+                    private=ex.private,
+                    title=ex.title,
+                    raw_id=captured.built.id,
+                    raw=captured.built.data,
+                    requested_ms=self._clock.monotonic_ms(),
+                )
+            )
+        except Exception as exc:
+            self._counters["crop_request_error"] += 1
+            EXTRACT_FAILED(
+                log,
+                bundle_id=app.bundle_id[:128],
+                pid=app.pid,
+                stage="crop_request",
+                error=type(exc).__name__,
+            )
+
+    @property
+    def denylist(self) -> Denylist:
+        """The current denylist (a reference read: ``set_denylist`` swaps the object), for
+        the crop worker's capture-time re-check."""
+        return self._denylist
 
     def next_due_ms(self) -> float | None:
         """Monotonic time of the next debounce deadline or quarantine end, for the worker's
@@ -488,7 +545,7 @@ class CaptureService:
 
     # --- internals ----------------------------------------------------------------------------
 
-    def _capture(self, app: AppInfo, burst: Burst) -> Built:
+    def _capture(self, app: AppInfo, burst: Burst) -> _Captured:
         if app.bundle_id in self._denylist:
             raise _Drop("denylist")
         self._guard(app, "secure_input")
@@ -496,7 +553,7 @@ class CaptureService:
             raise _Drop("permission_missing")
         frame = None if self._frames is None else self._frames()  # after the cheap checks
         try:
-            built = self._capture_frame(app, burst, frame)
+            captured = self._capture_frame(app, burst, frame)
         except _Drop:
             if frame is not None and frame.api_disabled:
                 self._revoked_by_frame()
@@ -505,13 +562,13 @@ class CaptureService:
         if frame is not None and frame.api_disabled:  # fail closed even if it "worked"
             self._revoked_by_frame()
             raise _Drop("permission_missing")
-        return built
+        return captured
 
     def _revoked_by_frame(self) -> None:
         """A frame's AX call answered -25211: the grant is gone (K6), whatever the hint."""
         self._set_trusted(False, "api")
 
-    def _capture_frame(self, app: AppInfo, burst: Burst, frame: AxFrame | None) -> Built:
+    def _capture_frame(self, app: AppInfo, burst: Burst, frame: AxFrame | None) -> _Captured:
         pid = app.pid
         try:
             adapter = self._adapters(app.bundle_id)
@@ -557,7 +614,7 @@ class CaptureService:
         except InvalidEvent:
             raise _Drop("invalid_event") from None
         self._guard(app, "secure_input")  # may have turned on during the extraction (DESIGN 5)
-        return built
+        return _Captured(built, extraction, adapter.adapter_id)
 
     def _guard(
         self, app: AppInfo, reason: str, frame: AxFrame | None = None, *, closing: bool = False

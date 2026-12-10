@@ -8,7 +8,6 @@ connection is made.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TypeVar
@@ -16,6 +15,7 @@ from typing import TypeVar
 from seesaw.gate.model import ModelConfig
 from seesaw.nats.accounts import GATE
 from seesaw.nats.topology import TOPOLOGY, Topology
+from seesaw.settings import ConfigError, check_range  # ConfigError: re-exported for the CLI
 
 DEFAULT_URL = "nats://127.0.0.1:4222"
 """Loopback by address, not ``localhost`` (DESIGN 9.3)."""
@@ -42,10 +42,6 @@ HEARTBEAT_ENV = "SEESAW_GATE_HEARTBEAT_S"
 FETCH_BATCH_ENV = "SEESAW_GATE_FETCH_BATCH"
 SHUTDOWN_ENV = "SEESAW_GATE_SHUTDOWN_S"
 REQUEST_TIMEOUT_ENV = "SEESAW_GATE_REQUEST_TIMEOUT_S"
-
-
-class ConfigError(ValueError):
-    """A missing or invalid setting. The message names the variable, never its value."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,11 +90,7 @@ def _read[N: (int, float)](
         value = kind(raw)
     except ValueError:
         raise ConfigError(f"{name} must be a{'n integer' if kind is int else ' number'}") from None
-    if isinstance(value, float) and not math.isfinite(value):
-        raise ConfigError(f"{name} must be finite")
-    if not lo <= value <= hi:
-        raise ConfigError(f"{name} must be between {lo} and {hi}")
-    return value
+    return check_range(name, value, lo=lo, hi=hi)
 
 
 def check_timing(

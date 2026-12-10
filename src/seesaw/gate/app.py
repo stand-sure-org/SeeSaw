@@ -14,7 +14,6 @@ import asyncio
 import logging
 import signal
 
-import nats
 from nats.aio.client import Client
 
 from seesaw import __version__
@@ -26,6 +25,8 @@ from seesaw.gate.runner import GateRunner, LoopConfig
 from seesaw.gate.service import GateService
 from seesaw.log import EVENTS
 from seesaw.nats.accounts import GATE
+from seesaw.nats.client import DEFAULT_PENDING_BYTES, ConnectionEvents
+from seesaw.nats.client import connect as nats_connect
 from seesaw.nats.topology import TOPOLOGY, Topology
 
 log = logging.getLogger(__name__)
@@ -54,31 +55,23 @@ restart can take over a minute (DESIGN 9.5 measured 68 s)."""
 FLUSH_TIMEOUT_S = 5.0
 
 
+CONNECTION_EVENTS = ConnectionEvents(
+    error=NATS_ERROR, disconnected=DISCONNECTED, reconnected=RECONNECTED
+)
+
+
 async def connect(config: GateConfig) -> Client:
-    async def on_error(exc: Exception) -> None:
-        NATS_ERROR(log, error=type(exc).__name__)
-
-    async def on_disconnected() -> None:
-        DISCONNECTED(log)
-
-    async def on_reconnected() -> None:
-        RECONNECTED(log)
-
-    nc = await nats.connect(
+    return await nats_connect(
         config.url,
-        user=GATE.name,
+        user=GATE,
         password=config.password,
-        inbox_prefix=GATE.inbox_prefix,
         name="seesaw-gate",
         connect_timeout=config.request_timeout_s,
-        reconnect_time_wait=2,
-        max_reconnect_attempts=INITIAL_CONNECT_ATTEMPTS,
-        error_cb=on_error,
-        disconnected_cb=on_disconnected,
-        reconnected_cb=on_reconnected,
+        events=CONNECTION_EVENTS,
+        logger=log,
+        initial_attempts=INITIAL_CONNECT_ATTEMPTS,
+        pending_size=DEFAULT_PENDING_BYTES,
     )
-    nc.options["max_reconnect_attempts"] = -1  # read on every attempt by nats-py
-    return nc
 
 
 async def serve(

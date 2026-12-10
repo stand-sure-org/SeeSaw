@@ -24,6 +24,10 @@ class CaptureDeps:
     """Re-read by the denylist hot reload."""
 
 
+class NotBuiltYet(NotImplementedError):
+    """The slice A skeleton's own marker: the CLI catches only this (slice B removes it)."""
+
+
 def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
     """Run capture until SIGTERM/SIGINT; the process exit code. Not built yet (slice B)."""
-    raise NotImplementedError("seesaw capture is not built yet (K9 slice B)")
+    raise NotBuiltYet("seesaw capture is not built yet (K9 slice B)")

@@ -93,7 +93,7 @@ def _capture(config_path: str | None, url: str | None) -> int:
         return 2
     try:
         return app.run_capture(config, app.CaptureDeps(config_path=path))
-    except NotImplementedError:
+    except app.NotBuiltYet:
         print("seesaw capture: not built yet (K9 slice B)", file=sys.stderr)
         return 1
 

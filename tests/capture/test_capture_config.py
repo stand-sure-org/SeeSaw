@@ -150,6 +150,45 @@ def test_load_url_argument_overrides_the_file(tmp_path: Path) -> None:
         load(path, ENV, url="http://example.com")
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "nats://example.com:4222",
+        "nats://10.0.0.5:4222",
+        "tls://nats.internal:4222",
+        "nats://localhost:4222",  # loopback by address only (DESIGN 9.3)
+    ],
+)
+def test_a_non_loopback_nats_url_is_refused(tmp_path: Path, url: str) -> None:
+    """NFR-S1 (PR #38 review): capture talks only to a NATS server on this Mac."""
+    with pytest.raises(ConfigError, match="loopback"):
+        load(write(tmp_path, f'[nats]\nurl = "{url}"\n'), ENV)
+    with pytest.raises(ConfigError, match="loopback"):
+        load(write(tmp_path, ""), ENV, url=url)
+
+
+@pytest.mark.parametrize("url", ["nats://127.0.0.1:4222", "nats://[::1]:4222", "tls://127.0.0.2:1"])
+def test_a_loopback_nats_url_is_accepted(tmp_path: Path, url: str) -> None:
+    assert load(write(tmp_path, ""), ENV, url=url).nats.url == url
+
+
+@pytest.mark.parametrize(
+    ("bundle_id", "adapter_id"),
+    [
+        ("com.google.Chrome", "safari"),  # loses Chromium's Incognito/InPrivate markers
+        ("com.apple.Safari", "browser"),  # loses Safari's markers
+        ("com.google.Chrome", "browser"),  # even its own: built-ins are not re-routed
+    ],
+)
+def test_a_built_in_browser_cannot_be_re_routed(
+    tmp_path: Path, bundle_id: str, adapter_id: str
+) -> None:
+    """PR #38 review: Chrome -> ``safari`` would capture Incognito windows."""
+    text = f'[adapters.overrides]\n"{bundle_id}" = "{adapter_id}"\n'
+    with pytest.raises(ConfigError, match="built-in browser"):
+        load(write(tmp_path, text), ENV)
+
+
 # --- unknown keys and out-of-range values: named, never echoed --------------------------------
 
 
@@ -251,11 +290,6 @@ def test_an_override_cannot_take_a_built_in_browser_off_its_private_window_check
 ) -> None:
     exc = error_of(write(tmp_path, f'[adapters.overrides]\n"{bundle_id}" = "{adapter}"\n'))
     assert "private-window" in str(exc)
-
-
-def test_a_built_in_browser_may_move_between_browser_adapters(tmp_path: Path) -> None:
-    path = write(tmp_path, '[adapters.overrides]\n"com.google.Chrome" = "safari"\n')
-    assert read_settings(path).registry()("com.google.Chrome").adapter_id == "safari"
 
 
 @pytest.mark.parametrize(

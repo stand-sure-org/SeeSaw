@@ -126,6 +126,17 @@ def test_the_skeleton_refuses_to_run_after_validating_config(
     assert "not built yet" in capsys.readouterr().err
 
 
+def test_another_not_implemented_error_is_not_hidden(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR #38 review: only the skeleton's own marker is caught; a real error surfaces."""
+
+    def boom(config: object, deps: object) -> int:
+        raise NotImplementedError("a real bug")
+
+    monkeypatch.setattr(capture_app, "run_capture", boom)
+    with pytest.raises(NotImplementedError, match="a real bug"):
+        run()
+
+
 def test_run_capture_itself_raises_not_implemented(tmp_path: Path) -> None:
     with pytest.raises(NotImplementedError):
         capture_app.run_capture(CaptureSettings(), CaptureDeps(config_path=tmp_path / "x.toml"))

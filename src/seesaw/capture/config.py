@@ -22,6 +22,7 @@ What the settings map onto, unchanged: ``service.CaptureConfig`` (limits, crops)
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -37,7 +38,6 @@ from urllib.parse import urlsplit
 from seesaw.capture.adapters.browser import CHROMIUM_BUNDLE_IDS, SAFARI_BUNDLE_IDS
 from seesaw.capture.adapters.registry import (
     ADAPTER_IDS,
-    BROWSER_ADAPTER_IDS,
     AdapterRegistry,
     default_registry,
 )
@@ -362,10 +362,10 @@ def _overrides(value: object) -> tuple[tuple[str, str], ...]:
         if folded in seen:
             raise ConfigError(f"{name} repeats {key} (bundle ids are case-insensitive)")
         seen.add(folded)
-        if folded in _BUILT_IN_BROWSERS and adapter_id not in BROWSER_ADAPTER_IDS:
+        if folded in _BUILT_IN_BROWSERS:  # PR #38 review: Chrome -> safari loses its markers
             raise ConfigError(
-                f"{key} would drop the private-window check: a built-in browser may only map "
-                f"to {' or '.join(sorted(BROWSER_ADAPTER_IDS))}"
+                f"{key}: a built-in browser cannot be re-routed (its adapter holds its "
+                "private-window markers)"
             )
         out.append((bundle_id.strip(), adapter_id))
     return tuple(out)
@@ -421,6 +421,12 @@ def _url(value: object, name: str) -> str:
         raise ConfigError(rule)
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ConfigError(rule)
+    try:  # NFR-S1: this Mac only; loopback by address, not ``localhost`` (DESIGN 9.3)
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        raise ConfigError(f"{name} must name a loopback address (127.0.0.1 or ::1)")
     return value
 
 

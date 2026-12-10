@@ -139,6 +139,9 @@ class Live(Protocol):
 class Connection(Protocol):
     """The NATS client (``nats.aio.client.Client``), as ``run_capture`` uses it."""
 
+    @property
+    def is_connected(self) -> bool: ...
+
     def jetstream(self, **kwargs: Any) -> Any: ...
     async def publish(self, subject: str, data: bytes) -> None: ...
     async def flush(self, timeout: float = ...) -> None: ...
@@ -283,7 +286,9 @@ class DenylistWatcher:
         key = _stat_key(self._path)
         if key == self._key:
             return False
-        self._key = key
+        first, self._key = self._key is _UNSEEN, key
+        if first and key is None:
+            return False  # no file at start is the valid default, not a failed reload
         denylist, ok = reload_denylist(self._path, self._last)
         if not ok:
             return False
@@ -384,8 +389,8 @@ def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
         live = deps.build_live(  # (d)
             LiveRequest(
                 settings=config,
-                publisher=JsRawPublisher(js),
-                store=ObjectStoreCropStore(js),
+                publisher=JsRawPublisher(js, connected=lambda: nc.is_connected),
+                store=ObjectStoreCropStore(js, connected=lambda: nc.is_connected),
                 loop_thread=loop_thread,
                 scrubber=scrubber,
                 denylist=denylist,

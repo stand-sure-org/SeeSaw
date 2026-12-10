@@ -159,3 +159,36 @@ async def test_a_crop_store_bind_is_retried_after_a_deferral() -> None:
     await store.put("x.jpg", b"\xff\xd8")
     assert js.binds == 2
     assert js.puts == ["x.jpg"]
+
+
+# --- red team 2026-12-10: no publish while disconnected ------------------------------------------
+# nats-py's publish does not refuse while reconnecting: it appends to the client's pending buffer
+# and returns, and the request then times out. Every retry during an outage (each notify, each
+# heartbeat tick) would stack another copy (a crop is up to 1 MiB; the buffer is 2 MiB) and cost
+# the full timeout. Both edges defer at once when the connection is down; the reconnect notify
+# drives the next flush.
+
+
+async def test_the_raw_publisher_defers_without_touching_nats_while_disconnected() -> None:
+    js = FakeJs()
+    pub = JsRawPublisher(js, connected=lambda: False)
+    with pytest.raises(PublishDeferred) as info:
+        await pub.publish("seesaw.raw.v1.text", b"{}", "01J")
+    assert str(info.value) == "Disconnected"
+    assert js.calls == []
+
+
+async def test_the_raw_publisher_publishes_while_connected() -> None:
+    js = FakeJs()
+    await JsRawPublisher(js, connected=lambda: True).publish("seesaw.raw.v1.text", b"{}", "01J")
+    assert len(js.calls) == 1
+
+
+async def test_the_crop_store_defers_without_touching_nats_while_disconnected() -> None:
+    js = FakeObjJs()
+    store = ObjectStoreCropStore(js, connected=lambda: False)
+    with pytest.raises(PublishDeferred) as info:
+        await store.put("x.jpg", b"\xff\xd8")
+    assert str(info.value) == "Disconnected"
+    assert js.binds == 0
+    assert js.puts == []

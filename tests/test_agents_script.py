@@ -1,0 +1,327 @@
+"""``scripts/seesaw-agents.sh`` (K9b), run for real but only ever against a temporary HOME,
+with launchctl, uv, ditto and codesign replaced by recording stubs on PATH. Nothing here can
+load an agent: the stubs are the only launchctl the script can find, and each test asserts
+the stub saw exactly the calls it expected.
+"""
+
+from __future__ import annotations
+
+import os
+import plistlib
+import shlex
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from seesaw.capture.config import read_settings
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "seesaw-agents.sh"
+GATE = "com.standsure.seesaw.gate"
+CAPTURE = "com.standsure.seesaw.capture"
+APP = "SeeSaw Capture"
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+
+STUB = """#!/bin/sh
+printf '%s' "$(basename "$0")" >> "$STUB_LOG"
+for a in "$@"; do printf ' %s' "$a" >> "$STUB_LOG"; done
+printf '\\n' >> "$STUB_LOG"
+"""
+
+LAUNCHCTL = (
+    STUB
+    + """
+if [ "$1" = print ]; then
+  for l in $FAKE_LOADED; do
+    case "$2" in */"$l") echo "state = running"; exit 0 ;; esac
+  done
+  echo "Could not find service" >&2
+  exit 113
+fi
+"""
+)
+
+UV = (
+    STUB
+    + """
+if [ "$1" = export ]; then
+  while [ $# -gt 0 ]; do [ "$1" = -o ] && printf 'x==1 --hash=sha256:00\\n' > "$2"; shift; done
+fi
+"""
+)
+
+DITTO = STUB + 'cp -R "$1" "$2"\n'
+CODESIGN = STUB + 'exit "${FAKE_CODESIGN_EXIT:-0}"\n'
+
+
+@dataclass
+class Rig:
+    home: Path
+    log: Path
+    env: dict[str, str]
+
+    def run(self, *args: str, loaded: str = "", codesign: int = 0) -> subprocess.CompletedProcess:
+        env = self.env | {"FAKE_LOADED": loaded, "FAKE_CODESIGN_EXIT": str(codesign)}
+        return subprocess.run(  # noqa: S603 - our own script, fixed arguments
+            ["/bin/bash", str(SCRIPT), *args],  # macOS: bash 3.2, as the owner runs it
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    def calls(self, tool: str = "") -> list[list[str]]:
+        if not self.log.exists():
+            return []
+        rows = [ln.split(" ") for ln in self.log.read_text().splitlines()]
+        return [r for r in rows if not tool or r[0] == tool]
+
+    def launchctl_changes(self) -> list[list[str]]:
+        return [r for r in self.calls("launchctl") if r[1] != "print"]
+
+    @property
+    def agents(self) -> Path:
+        return self.home / "Library" / "LaunchAgents"
+
+    @property
+    def support(self) -> Path:
+        return self.home / "Library" / "Application Support" / "SeeSaw"
+
+    def plist(self, label: str) -> dict:
+        return plistlib.loads((self.agents / f"{label}.plist").read_bytes())
+
+    @property
+    def app(self) -> Path:
+        return self.home / "Applications" / f"{APP}.app"
+
+    def fake_app(self, where: Path) -> Path:
+        app = where / f"{APP}.app"
+        exe = app / "Contents" / "MacOS" / APP
+        exe.parent.mkdir(parents=True)
+        exe.write_text("#!/bin/sh\n")
+        exe.chmod(0o755)
+        return app
+
+
+def _stub(bin_dir: Path, name: str, body: str) -> None:
+    path = bin_dir / name
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    home = tmp_path / "home"
+    home.mkdir()
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in (
+        ("launchctl", LAUNCHCTL),
+        ("uv", UV),
+        ("ditto", DITTO),
+        ("codesign", CODESIGN),
+    ):
+        _stub(bin_dir, name, body)
+    # The venv's seesaw (uv is a stub, so it builds nothing): the real CLI, this interpreter.
+    seesaw = home / "Library" / "Application Support" / "SeeSaw" / "venv" / "bin" / "seesaw"
+    seesaw.parent.mkdir(parents=True)
+    seesaw.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m seesaw.cli "$@"\n')
+    seesaw.chmod(0o755)
+    fnox = bin_dir / "fnox"
+    _stub(bin_dir, "fnox", "#!/bin/sh\nexit 1\n")
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    env = {
+        "HOME": str(home),
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "TMPDIR": str(tmp),
+        "STUB_LOG": str(tmp_path / "stub.log"),
+        "PYTHONPATH": str(ROOT / "src"),
+    }
+    r = Rig(home=home, log=tmp_path / "stub.log", env=env)
+    r.env["FNOX_ARG"] = str(fnox)
+    return r
+
+
+def _install(rig: Rig, *extra: str, **kw: object) -> subprocess.CompletedProcess:
+    return rig.run("install", "--fnox", rig.env["FNOX_ARG"], *extra, **kw)  # type: ignore[arg-type]
+
+
+def _tree(root: Path) -> set[str]:
+    return {str(p.relative_to(root)) for p in root.rglob("*")}
+
+
+# --- dry run -------------------------------------------------------------------------------
+
+
+def test_dry_run_changes_nothing_and_loads_nothing(rig: Rig) -> None:
+    before = _tree(rig.home)
+    done = _install(rig, "--dry-run", "--load", "--app", str(rig.fake_app(rig.home.parent)))
+    assert done.returncode == 0, done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+    assert rig.calls("ditto") == []
+    out = done.stdout
+    assert "would run: launchctl bootstrap" in out
+    assert "would run: ditto" in out
+    assert "init-config" in out
+    assert not (rig.support / "capture.toml").exists()
+
+
+def test_dry_run_without_load_does_not_plan_a_bootstrap(rig: Rig) -> None:
+    done = _install(rig, "--dry-run")
+    assert done.returncode == 0, done.stderr
+    assert "bootstrap" not in done.stdout
+    assert "bootout" not in done.stdout
+    assert rig.launchctl_changes() == []
+
+
+# --- install -------------------------------------------------------------------------------
+
+
+def test_install_writes_files_but_loads_nothing_without_load(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig)
+    assert done.returncode == 0, done.stderr
+    assert rig.launchctl_changes() == []
+    gate, capture = rig.plist(GATE), rig.plist(CAPTURE)
+    assert gate["ProgramArguments"] == [
+        rig.env["FNOX_ARG"],
+        "exec",
+        "--",
+        str(rig.support / "venv" / "bin" / "seesaw"),
+        "gate",
+    ]
+    assert capture["ProgramArguments"] == [str(rig.app / "Contents" / "MacOS" / APP)]
+    assert "RunAtLoad" not in capture
+    assert "KeepAlive" not in capture
+    assert gate["RunAtLoad"] is True
+    log_dir = rig.home / "Library" / "Logs" / "SeeSaw"
+    assert capture["EnvironmentVariables"]["SEESAW_LOG_FILE"] == f"{log_dir}/capture.log"
+    for d in (rig.support, log_dir):
+        assert d.stat().st_mode & 0o777 == 0o700
+    config = rig.support / "capture.toml"
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert read_settings(config).crops.enabled is False
+    assert "E1 pending" in done.stdout
+    assert "kickstart" in done.stdout
+
+
+def test_the_gate_venv_is_built_from_the_lock_with_hashes(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    uv = [" ".join(c[1:]) for c in rig.calls("uv")]
+    assert any(c.startswith("export --frozen --no-dev --no-emit-project") for c in uv)
+    assert any("pip install" in c and "--require-hashes" in c for c in uv)
+    assert any("--no-deps --reinstall-package seesaw" in c for c in uv)
+
+
+def test_install_with_load_boots_out_what_is_loaded_then_bootstraps_both(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig, "--load", loaded=GATE)
+    assert done.returncode == 0, done.stderr
+    uid = str(os.getuid())
+    assert rig.launchctl_changes() == [
+        ["launchctl", "bootout", f"gui/{uid}/{GATE}"],
+        ["launchctl", "bootstrap", f"gui/{uid}", str(rig.agents / f"{GATE}.plist")],
+        ["launchctl", "bootstrap", f"gui/{uid}", str(rig.agents / f"{CAPTURE}.plist")],
+    ]
+
+
+def test_autostart_is_an_explicit_opt_in(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig, "--enable-capture-autostart").returncode == 0
+    capture = rig.plist(CAPTURE)
+    assert capture["RunAtLoad"] is True
+    assert capture["KeepAlive"] == {"Crashed": True}
+    assert _install(rig).returncode == 0  # and running install again without it turns it off
+    assert "RunAtLoad" not in rig.plist(CAPTURE)
+
+
+def test_install_is_idempotent_and_never_overwrites_capture_toml(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    config = rig.support / "capture.toml"
+    config.write_text('[denylist]\nextra = ["com.example.Mine"]\n')
+    first = (rig.agents / f"{CAPTURE}.plist").read_bytes()
+    again = _install(rig)
+    assert again.returncode == 0, again.stderr
+    assert "exists" in again.stdout
+    assert read_settings(config).denylist_extra == ("com.example.Mine",)
+    assert (rig.agents / f"{CAPTURE}.plist").read_bytes() == first
+
+
+def test_app_is_verified_then_copied_replacing_the_old_one(rig: Rig) -> None:
+    src = rig.fake_app(rig.home.parent / "build")
+    (src / "Contents" / "v2").write_text("new")
+    old = rig.fake_app(rig.home / "Applications")
+    (old / "Contents" / "stale").write_text("old")
+    done = _install(rig, "--app", str(src))
+    assert done.returncode == 0, done.stderr
+    assert rig.calls("codesign")[0][1:4] == ["--verify", "--deep", "--strict"]
+    assert (rig.app / "Contents" / "v2").read_text() == "new"
+    assert not (rig.app / "Contents" / "stale").exists()
+    assert not Path(str(rig.app) + ".new").exists()
+
+
+def test_an_app_that_fails_verification_is_not_installed(rig: Rig) -> None:
+    src = rig.fake_app(rig.home.parent / "build")
+    done = _install(rig, "--app", str(src), codesign=1)
+    assert done.returncode == 1
+    assert "codesign" in done.stderr
+    assert not rig.app.exists()
+    assert rig.launchctl_changes() == []
+
+
+def test_install_without_any_app_says_how_to_build_one(rig: Rig) -> None:
+    done = _install(rig, "--load")
+    assert done.returncode == 1
+    assert "build-capture-app.sh" in done.stderr
+    assert rig.launchctl_changes() == []
+
+
+@pytest.mark.parametrize("bad", ["--nope", "--app"])
+def test_bad_options_fail(rig: Rig, bad: str) -> None:
+    assert rig.run("install", bad).returncode != 0
+
+
+# --- uninstall and status ---------------------------------------------------------------
+
+
+def test_uninstall_boots_out_and_removes_the_plists_only(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    done = rig.run("uninstall", loaded=f"{GATE} {CAPTURE}")
+    assert done.returncode == 0, done.stderr
+    uid = str(os.getuid())
+    assert rig.launchctl_changes() == [
+        ["launchctl", "bootout", f"gui/{uid}/{CAPTURE}"],
+        ["launchctl", "bootout", f"gui/{uid}/{GATE}"],
+    ]
+    assert not (rig.agents / f"{GATE}.plist").exists()
+    assert not (rig.agents / f"{CAPTURE}.plist").exists()
+    assert rig.app.exists()
+    assert (rig.support / "capture.toml").exists()
+
+
+def test_uninstall_dry_run_changes_nothing(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    done = rig.run("uninstall", "--dry-run", loaded=GATE)
+    assert done.returncode == 0
+    assert rig.launchctl_changes() == []
+    assert (rig.agents / f"{GATE}.plist").exists()
+    assert "would run: launchctl bootout" in done.stdout
+
+
+def test_status_only_reads(rig: Rig) -> None:
+    done = rig.run("status", loaded=GATE)
+    assert done.returncode == 0, done.stderr
+    assert "state = running" in done.stdout
+    assert "not loaded" in done.stdout
+    assert rig.launchctl_changes() == []

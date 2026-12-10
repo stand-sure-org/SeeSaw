@@ -483,3 +483,38 @@ def test_load_passes_a_fetch_failure_through(tmp_path: Path) -> None:
 
     with pytest.raises(PasswordUnavailable):
         load(tmp_path / "absent.toml", {}, fetch=fetch)
+
+
+# --- K9b: the install script creates the file once ----------------------------------------------
+
+
+def test_create_default_writes_mode_600_defaults_with_crops_off(tmp_path: Path) -> None:
+    from seesaw.capture.config import create_default
+
+    path = tmp_path / "SeeSaw" / "capture.toml"
+    assert create_default(path) is True
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert path.parent.stat().st_mode & 0o777 == 0o700
+    settings = read_settings(path)
+    assert settings == CaptureSettings()
+    assert settings.crops.enabled is False
+    assert "enabled = false" in path.read_text()
+
+
+def test_create_default_never_overwrites(tmp_path: Path) -> None:
+    from seesaw.capture.config import create_default
+
+    path = write(tmp_path, '[denylist]\nextra = ["com.example.Mine"]\n')
+    before = path.read_bytes()
+    assert create_default(path) is False
+    assert path.read_bytes() == before
+
+
+def test_create_default_does_not_follow_a_symlink(tmp_path: Path) -> None:
+    from seesaw.capture.config import create_default
+
+    target = tmp_path / "elsewhere"
+    link = tmp_path / "capture.toml"
+    link.symlink_to(target)
+    assert create_default(link) is False
+    assert not target.exists()

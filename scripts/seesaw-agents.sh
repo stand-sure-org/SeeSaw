@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# Install, uninstall or show the SeeSaw LaunchAgents (PLAN K9b). The OWNER runs this.
+#
+#   scripts/seesaw-agents.sh install [--load] [--app PATH] [--enable-capture-autostart]
+#                                    [--fnox PATH] [--dry-run]
+#   scripts/seesaw-agents.sh uninstall [--dry-run]
+#   scripts/seesaw-agents.sh status
+#
+# install (idempotent; running it again is also the upgrade):
+#   1. ~/Library/Application Support/SeeSaw and ~/Library/Logs/SeeSaw, mode 700.
+#   2. The gate's own venv, ~/Library/Application Support/SeeSaw/venv, from uv.lock
+#      (`uv export --frozen`, hashes required), plus this checkout's seesaw (no deps).
+#   3. With --app: copy the signed capture bundle (scripts/build-capture-app.sh) to
+#      ~/Applications/SeeSaw Capture.app, replacing the old one; without it, that bundle
+#      must already be there. TCC grants follow the signature, not the path or the hash.
+#   4. capture.toml (mode 600, defaults, crops off) via `seesaw init-config`, only if missing.
+#   5. Both plists rendered from packaging/launchd/ into ~/Library/LaunchAgents. Capture has
+#      no RunAtLoad and no KeepAlive (E1 pending) unless --enable-capture-autostart.
+#   6. Only with --load: for each agent, `launchctl bootout` (if loaded), then `bootstrap`.
+#      Without --load nothing is (re)loaded: a loaded agent keeps its old definition.
+#
+# uninstall: bootout both agents and remove their plists. The app, the venv, capture.toml and
+# the logs stay (listed at the end).
+#
+# --dry-run prints every command that would change something, and changes nothing.
+# Tools come from PATH (launchctl, uv, ditto, codesign), so tests can stub them.
+set -euo pipefail
+shopt -u patsub_replacement 2>/dev/null || true # bash 5.2: & in a replacement stays literal
+
+GATE_LABEL=com.standsure.seesaw.gate
+CAPTURE_LABEL=com.standsure.seesaw.capture
+APP_NAME="SeeSaw Capture"
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+LAUNCHD_SRC="$ROOT/packaging/launchd"
+SUPPORT="$HOME/Library/Application Support/SeeSaw"
+LOG_DIR="$HOME/Library/Logs/SeeSaw"
+VENV="$SUPPORT/venv"
+SEESAW="$VENV/bin/seesaw"
+AGENTS="$HOME/Library/LaunchAgents"
+APP_DEST="$HOME/Applications/$APP_NAME.app"
+CAPTURE_EXE="$APP_DEST/Contents/MacOS/$APP_NAME"
+DOMAIN="gui/$(id -u)"
+
+DRY_RUN=0
+LOAD=0
+AUTOSTART=0
+APP_SRC=""
+FNOX=/opt/homebrew/bin/fnox
+STAGING=""
+
+die() {
+  echo "seesaw-agents: $*" >&2
+  exit 1
+}
+
+# Run a command that changes something, or print it under --dry-run.
+run() {
+  if [ "$DRY_RUN" = 1 ]; then
+    printf 'would run:'
+    printf ' %q' "$@"
+    printf '\n'
+  else
+    "$@"
+  fi
+}
+
+usage() {
+  sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  exit 2
+}
+
+# A value that goes into a plist must need no XML escaping.
+xml_safe() {
+  case "$1" in
+    *'&'* | *'<'* | *'>'* | *'"'*) die "path not usable in a plist (has & < > or \"): $1" ;;
+  esac
+}
+
+# render TEMPLATE OUT: substitute the placeholders; capture's AUTOSTART line becomes the
+# fragment (--enable-capture-autostart) or nothing.
+render() {
+  local template="$1" out="$2" fragment="" text
+  if [ "$AUTOSTART" = 1 ]; then
+    fragment="$LAUNCHD_SRC/capture-autostart.fragment.xml"
+  fi
+  text=$(awk -v frag="$fragment" '
+    $0 == "@AUTOSTART@" {
+      if (frag != "") { while ((getline line < frag) > 0) print line }
+      next
+    }
+    { print }' "$template")
+  text=${text//@FNOX@/$FNOX}
+  text=${text//@SEESAW@/$SEESAW}
+  text=${text//@LOG_DIR@/$LOG_DIR}
+  text=${text//@CAPTURE_EXE@/$CAPTURE_EXE}
+  if grep -Eq '@[A-Z_]+@' <<<"$text"; then
+    die "placeholder left in $template"
+  fi
+  printf '%s\n' "$text" >"$out"
+}
+
+is_loaded() {
+  launchctl print "$DOMAIN/$1" >/dev/null 2>&1
+}
+
+private_dir() {
+  run mkdir -p "$1"
+  run chmod 700 "$1"
+}
+
+install_venv() {
+  local req="$STAGING/requirements.txt"
+  (cd "$ROOT" && uv export --frozen --no-dev --no-emit-project --format requirements.txt -o "$req" >/dev/null)
+  run uv venv --allow-existing --python 3.13 "$VENV"
+  run uv pip install --python "$VENV/bin/python" --require-hashes -r "$req"
+  run uv pip install --python "$VENV/bin/python" --no-deps --reinstall-package seesaw "$ROOT"
+}
+
+install_app() {
+  if [ -z "$APP_SRC" ]; then
+    [ -x "$CAPTURE_EXE" ] || [ "$DRY_RUN" = 1 ] ||
+      die "no capture app at $APP_DEST: build it (scripts/build-capture-app.sh), then pass --app"
+    return 0
+  fi
+  [ -d "$APP_SRC" ] || die "--app: not a directory: $APP_SRC"
+  case "$APP_SRC" in *.app | *.app/) ;; *) die "--app must be a .app bundle" ;; esac
+  codesign --verify --deep --strict "$APP_SRC" || die "--app: codesign --verify failed"
+  run mkdir -p "$HOME/Applications"
+  local staged="$APP_DEST.new"
+  [ ! -e "$staged" ] || run rm -rf -- "$staged"
+  run ditto "$APP_SRC" "$staged"
+  if [ -e "$APP_DEST" ]; then
+    run rm -rf -- "$APP_DEST"
+  fi
+  run mv -- "$staged" "$APP_DEST"
+}
+
+install_plist() {
+  local label="$1" template="$2" staging="$3"
+  render "$template" "$staging/$label.plist"
+  if [ "$LOAD" = 1 ] && is_loaded "$label"; then
+    run launchctl bootout "$DOMAIN/$label"
+  fi
+  run install -m 644 "$staging/$label.plist" "$AGENTS/$label.plist"
+  if [ "$LOAD" = 1 ]; then
+    run launchctl bootstrap "$DOMAIN" "$AGENTS/$label.plist"
+  fi
+}
+
+cmd_install() {
+  STAGING=$(mktemp -d "${TMPDIR:-/tmp}/seesaw-agents.XXXXXX")
+  # shellcheck disable=SC2064 # expand now: the path is fixed
+  trap "rm -rf '$STAGING'" EXIT
+  for p in "$HOME" "$FNOX" "$APP_DEST"; do xml_safe "$p"; done
+  case "$FNOX" in /*) ;; *) die "--fnox must be an absolute path" ;; esac
+  [ -x "$FNOX" ] || echo "seesaw-agents: warning: $FNOX is not executable (the gate needs it)" >&2
+
+  private_dir "$SUPPORT"
+  private_dir "$LOG_DIR"
+  run mkdir -p "$AGENTS"
+  install_venv
+  install_app
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "would run: $(printf '%q' "$SEESAW") init-config   (creates capture.toml only if missing)"
+  else
+    "$SEESAW" init-config
+  fi
+
+  install_plist "$GATE_LABEL" "$LAUNCHD_SRC/$GATE_LABEL.plist.template" "$STAGING"
+  install_plist "$CAPTURE_LABEL" "$LAUNCHD_SRC/$CAPTURE_LABEL.plist.template" "$STAGING"
+
+  echo
+  if [ "$LOAD" = 0 ]; then
+    echo "Files written; nothing (re)loaded. Load with: $0 install --load"
+  fi
+  if [ "$AUTOSTART" = 0 ]; then
+    echo "Capture auto-start is OFF (E1 pending): start it once with"
+    echo "  launchctl kickstart $DOMAIN/$CAPTURE_LABEL"
+    echo "After E1 passes: $0 install --load --enable-capture-autostart"
+  fi
+  echo "Then: $SEESAW doctor"
+}
+
+cmd_uninstall() {
+  for label in "$CAPTURE_LABEL" "$GATE_LABEL"; do
+    if is_loaded "$label"; then
+      run launchctl bootout "$DOMAIN/$label"
+    fi
+    if [ -e "$AGENTS/$label.plist" ]; then
+      run rm -f -- "$AGENTS/$label.plist"
+    fi
+  done
+  echo "Kept: $APP_DEST, $VENV, $SUPPORT/capture.toml, $LOG_DIR"
+}
+
+cmd_status() {
+  for label in "$GATE_LABEL" "$CAPTURE_LABEL"; do
+    echo "== $label"
+    if [ -e "$AGENTS/$label.plist" ]; then echo "plist: $AGENTS/$label.plist"; else echo "plist: missing"; fi
+    if is_loaded "$label"; then
+      launchctl print "$DOMAIN/$label" | grep -E '^\s*(state|pid|runs|last exit code) =' || true
+    else
+      echo "not loaded"
+    fi
+  done
+}
+
+[ $# -ge 1 ] || usage
+COMMAND="$1"
+shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1 ;;
+    --load) LOAD=1 ;;
+    --enable-capture-autostart) AUTOSTART=1 ;;
+    --app)
+      [ $# -ge 2 ] || die "--app needs a path"
+      APP_SRC="$2"
+      shift
+      ;;
+    --fnox)
+      [ $# -ge 2 ] || die "--fnox needs a path"
+      FNOX="$2"
+      shift
+      ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift
+done
+
+case "$COMMAND" in
+  install) cmd_install ;;
+  uninstall) cmd_uninstall ;;
+  status) cmd_status ;;
+  *) usage ;;
+esac

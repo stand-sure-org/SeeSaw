@@ -277,3 +277,16 @@ def test_seesaw_log_file_sends_the_json_lines_to_a_rotated_file(
     assert "capture_stopped" not in capsys.readouterr().err
     (line,) = [ln for ln in log_file.read_text().splitlines() if "capture_stopped" in ln]
     assert json.loads(line)["event"] == "capture_stopped"
+
+
+def test_init_config_creates_once_and_never_overwrites(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "home/Library/Application Support/SeeSaw/capture.toml"
+    assert cli.main(["init-config"]) == 0
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert capsys.readouterr().out == f"created {path}\n"
+    path.write_text("[crops]\nenabled = true\n")
+    assert cli.main(["init-config"]) == 0
+    assert capsys.readouterr().out == f"exists  {path}\n"
+    assert "enabled = true" in path.read_text()

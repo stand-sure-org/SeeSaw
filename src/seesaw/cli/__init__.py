@@ -133,6 +133,17 @@ def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = 
         logger.setLevel(previous)
 
 
+def _init_config(config_path: str | None) -> int:
+    from pathlib import Path
+
+    from seesaw.capture.config import create_default, default_path
+
+    path = Path(config_path) if config_path else default_path()
+    created = create_default(path)
+    print(f"{'created' if created else 'exists '} {path}")
+    return EXIT_OK
+
+
 def _account_config() -> int:
     from seesaw.nats.accounts import USERS, render_accounts
 
@@ -161,6 +172,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="retry the first connect forever (capped backoff) instead of exiting 1; "
         "what the LaunchAgent runs, since NATS may start after capture at login",
     )
+    i = sub.add_parser(
+        "init-config",
+        help="create capture.toml (mode 600, defaults, crops off) unless it exists",
+    )
+    i.add_argument("--config", default=None, help="path (default: the capture default)")
     k = sub.add_parser(
         "peek",
         help="dev: capture the frontmost app once and print it (never publishes)",
@@ -180,6 +196,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(_provision(args.url))
     if args.command == "gate":
         return _gate(args.url)
+    if args.command == "init-config":
+        return _init_config(args.config)
     if args.command == "capture":
         return _capture(args.config, args.url, wait_for_nats=args.wait_for_nats)
     return _account_config()

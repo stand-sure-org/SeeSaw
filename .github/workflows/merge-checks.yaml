@@ -2,7 +2,8 @@ name: merge-checks
 
 # Oui-DELIVER merge-checks-python-uv: SAST (semgrep), secrets (gitleaks), pip-audit,
 # outdated packages, licenses. It does not lint, test or shellcheck, so the `checks`
-# job below covers those (shellcheck replaces what merge-checks-generic ran on .githooks/).
+# job below covers those (shellcheck replaces what merge-checks-generic ran on .githooks/,
+# and also covers scripts/).
 
 on:
   workflow_dispatch:
@@ -62,5 +63,5 @@ jobs:
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
       - name: Pytest
         run: uv run pytest
-      - name: Shellcheck .githooks
-        run: shellcheck .githooks/*.sh
+      - name: Shellcheck .githooks and scripts
+        run: shellcheck .githooks/*.sh scripts/*.sh

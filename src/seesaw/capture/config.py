@@ -340,6 +340,24 @@ def render(settings: CaptureSettings) -> str:
     return "\n".join(lines) + "\n"
 
 
+def create_default(path: Path) -> bool:
+    """Create ``path`` with the default settings (``crops.enabled`` false), mode 600, and
+    its directory mode 700 if missing; True if created. Never overwrites and never follows
+    a symlink: an existing entry of any kind is left alone (False). For the install script
+    (``seesaw init-config``, K9b)."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        fd = os.open(path, flags, 0o600)
+    except FileExistsError:
+        return False
+    header = "# SeeSaw capture configuration (created by seesaw init-config). Keep it mode 600.\n\n"
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        os.fchmod(f.fileno(), 0o600)  # whatever the umask
+        f.write(header + render(CaptureSettings()))
+    return True
+
+
 # --- validators (messages name the key, never the value) ---------------------------------------
 
 

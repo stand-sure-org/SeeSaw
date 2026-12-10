@@ -14,7 +14,9 @@ from types import MappingProxyType
 
 from seesaw.capture.adapters.browser import (
     CHROMIUM_BUNDLE_IDS,
+    CHROMIUM_TITLE_MARKERS,
     SAFARI_BUNDLE_IDS,
+    SAFARI_TITLE_MARKERS,
     chromium_adapter,
     safari_adapter,
 )
@@ -95,9 +97,17 @@ class AdapterRegistry:
         return MappingProxyType({k: a.adapter_id for k, a in self._table.items()})
 
 
+ADAPTER_IDS: frozenset[str] = frozenset({"terminal", "browser", "safari", "generic", "generic-web"})
+"""Every id ``default_registry`` can hand out: what an owner override may name (K9a config
+checks it at load, so the registry's own ``ValueError`` never reaches the CLI)."""
+
+BROWSER_ADAPTER_IDS: frozenset[str] = frozenset({"browser", "safari"})
+"""The adapters with a private-window check (FR-024)."""
+
 WEB_IDE_BUNDLE_IDS = (
     "com.microsoft.VSCode",  # not verified on a local install (DESIGN 4)
     "com.google.antigravity-ide",
+    "abnerworks.Typora",  # K9a: verified from /Applications/Typora.app's Info.plist
 )
 """Electron editors routed to ``generic-web``: they show web areas but have no private
 windows (owner decision, PR #24)."""
@@ -119,18 +129,31 @@ NATIVE_IDE_BUNDLE_IDS = (
 browsers, and their AX trees are too large for the window scan to cover (owner decision)."""
 
 
-def default_registry(overrides: Mapping[str, str] | None = None) -> AdapterRegistry:
+def default_registry(
+    overrides: Mapping[str, str] | None = None,
+    *,
+    browser_title_markers: Sequence[str] = (),
+) -> AdapterRegistry:
     """The registry capture runs with: the terminals (K3) share one ``TerminalAdapter``; Chrome,
     Edge, Brave and Vivaldi get the Chromium browser adapter (id ``browser``, which a config
     override can give to another Chromium browser) and Safari its own (id ``safari``, no
     wake) (K4). Electron editors get ``generic-web`` and JetBrains IDEs an explicitly routed
     ``generic`` (PR #24); every other app falls back to ``generic`` with the unknown-browser
-    guard."""
+    guard.
+
+    ``browser_title_markers`` (owner config, K9a) are extra private-window title words for
+    both browser adapters. Add-only: they are appended to the built-in markers, never in
+    place of them. A blank marker would match every title and is refused."""
+    extra = tuple(m.strip() for m in browser_title_markers)
+    if any(not m for m in extra):
+        raise ValueError("blank browser title marker")
     terminal = TerminalAdapter()
     generic_web = GenericAdapter(adapter_id="generic-web", allow_web_area=True)
     routes: dict[str, AppAdapter] = dict.fromkeys(TERMINAL_BUNDLE_IDS, terminal)
-    routes.update(dict.fromkeys(CHROMIUM_BUNDLE_IDS, chromium_adapter()))
-    routes.update(dict.fromkeys(SAFARI_BUNDLE_IDS, safari_adapter()))
+    chromium = chromium_adapter(title_markers=(*CHROMIUM_TITLE_MARKERS, *extra))
+    safari = safari_adapter(title_markers=(*SAFARI_TITLE_MARKERS, *extra))
+    routes.update(dict.fromkeys(CHROMIUM_BUNDLE_IDS, chromium))
+    routes.update(dict.fromkeys(SAFARI_BUNDLE_IDS, safari))
     routes.update(dict.fromkeys(WEB_IDE_BUNDLE_IDS, generic_web))
     routes.update(dict.fromkeys(NATIVE_IDE_BUNDLE_IDS, GenericAdapter(allow_web_area=True)))
     return AdapterRegistry(GenericAdapter(), routes=routes, overrides=overrides)

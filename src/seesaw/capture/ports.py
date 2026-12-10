@@ -186,10 +186,30 @@ class ObserverHost(Protocol):
     def detach(self, pid: int, *, gone: bool = False) -> None: ...
 
 
+class PublishDeferred(Exception):
+    """A transient publish failure (K9a): not connected, the ack timed out, or no responders
+    (the stream is briefly unavailable). The event was not stored and may be sent again with
+    the same ``msg_id`` (JetStream dedupes on it). The message carries the cause's type name
+    only, never the event."""
+
+
 class RawPublisher(Protocol):
     async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
-        """JetStream publish (acked) with ``Nats-Msg-Id: msg_id`` (FR-012)."""
+        """JetStream publish (acked) with ``Nats-Msg-Id: msg_id`` (FR-012).
+
+        Raises ``PublishDeferred`` for a transient failure and any other exception for a
+        permanent one (a rejected subject, a permissions violation, a bad payload). K9a
+        defines the split; ``CaptureService.flush`` still counts both as ``publish_error``
+        and drops the event (slice B keeps deferred events for a retry)."""
         ...
+
+
+class HealthSink(Protocol):
+    """Capture heartbeats on ``seesaw.ops.v1.health.capture`` (AC7.2, K9). Core NATS, no ack:
+    a heartbeat lost while disconnected is simply missed. ``seesaw.nats.health.CoreHealth``
+    implements it. Declared here as well as in the gate (ISP: each consumer owns its view)."""
+
+    async def publish(self, data: bytes) -> None: ...
 
 
 class Scrubber(Protocol):

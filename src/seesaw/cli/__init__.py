@@ -1,4 +1,5 @@
-"""``seesaw`` command line: provision | account-config | gate (DESIGN 8, 9) | peek (dev, K6)."""
+"""``seesaw`` command line: provision | account-config | gate (DESIGN 8, 9) | capture (K9) |
+peek (dev, K6)."""
 
 from __future__ import annotations
 
@@ -78,6 +79,25 @@ def _gate(url: str | None) -> int:
         logger.setLevel(previous)
 
 
+def _capture(config_path: str | None, url: str | None) -> int:
+    from pathlib import Path
+
+    from seesaw.capture import app
+    from seesaw.capture.config import ConfigError, default_path, load
+
+    path = Path(config_path) if config_path else default_path()
+    try:
+        config = load(path, os.environ, url=url)
+    except ConfigError as e:
+        print(f"seesaw capture: {e}", file=sys.stderr)
+        return 2
+    try:
+        return app.run_capture(config, app.CaptureDeps(config_path=path))
+    except app.NotBuiltYet:
+        print("seesaw capture: not built yet (K9 slice B)", file=sys.stderr)
+        return 1
+
+
 def _account_config() -> int:
     from seesaw.nats.accounts import USERS, render_accounts
 
@@ -93,6 +113,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("account-config", help="print the SEESAW account block for nats-server.conf")
     g = sub.add_parser("gate", help="run the gate (raw events -> payloads + memos) until SIGTERM")
     g.add_argument("--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL)")
+    c = sub.add_parser("capture", help="run capture (AX -> raw events on NATS) until SIGTERM")
+    c.add_argument(
+        "--config",
+        default=None,
+        help="capture.toml (default: ~/Library/Application Support/SeeSaw/capture.toml)",
+    )
+    c.add_argument("--url", default=None, help="NATS URL (default: [nats] url in the config)")
     k = sub.add_parser(
         "peek",
         help="dev: capture the frontmost app once and print it (never publishes)",
@@ -112,4 +139,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(_provision(args.url))
     if args.command == "gate":
         return _gate(args.url)
+    if args.command == "capture":
+        return _capture(args.config, args.url)
     return _account_config()

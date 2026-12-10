@@ -26,9 +26,18 @@ from planted import github_pat, seeded
 from seesaw import __version__
 from seesaw.capture.adapters.registry import default_registry
 from seesaw.capture.axreader import AxFrames, ReaderLimits
-from seesaw.capture.ports import TIMED_OUT, AppInfo, AxReader, Extraction
+from seesaw.capture.ports import (
+    TIMED_OUT,
+    AppInfo,
+    AxReader,
+    Extraction,
+    HealthSink,
+    PublishDeferred,
+)
 from seesaw.capture.service import CaptureConfig
 from seesaw.contracts.models import RawEvent
+from seesaw.nats.health import CoreHealth
+from seesaw.nats.topology import HEALTH_CAPTURE
 from seesaw.privacy.denylist import Denylist
 from seesaw.privacy.scrubber import GitleaksScrubber
 
@@ -525,6 +534,41 @@ async def test_publish_failure_is_counted_and_the_event_dropped() -> None:
     assert await r.service.flush(pub) == 0
     assert r.service.counters()["publish_error"] == 1
     assert await published(r) == []
+
+
+class _DeferringPublisher:
+    """The K9a port's transient failure (not connected, timeout, no responders)."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
+        self.calls += 1
+        raise PublishDeferred("TimeoutError")
+
+
+async def test_a_deferred_publish_is_still_counted_and_dropped_until_slice_b() -> None:
+    """Pins today's ``flush``: K9a only defines ``PublishDeferred``; slice B keeps deferred
+    events for a retry and must change this test on purpose."""
+    r = rig()
+    one_event(r)
+    pub = _DeferringPublisher()
+    assert await r.service.flush(pub) == 0
+    assert pub.calls == 1
+    assert r.service.counters()["publish_error"] == 1
+    assert await published(r) == []
+
+
+async def test_core_health_is_the_capture_health_sink() -> None:
+    sent: list[tuple[str, bytes]] = []
+
+    class _Nc:
+        async def publish(self, subject: str, data: bytes) -> None:
+            sent.append((subject, data))
+
+    sink: HealthSink = CoreHealth(_Nc(), HEALTH_CAPTURE)  # type: ignore[arg-type]
+    await sink.publish(b"{}")
+    assert sent == [(HEALTH_CAPTURE, b"{}")]
 
 
 def test_next_due_reports_the_earliest_deadline() -> None:

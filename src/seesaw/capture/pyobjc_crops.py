@@ -195,8 +195,8 @@ class SCKWindowCapture:
             )
             content, error = done.wait(self._timeout_s)
             _raise_for(error)
-            if content is None:
-                raise ScreenRecordingDenied("no shareable content")
+            if content is None:  # not a missing grant (only -3801 is): issue #31
+                raise RuntimeError("no shareable content")
             self._content, self._content_at = content, now
         for window in self._content.windows() or []:
             if int(window.windowID()) == window_id:

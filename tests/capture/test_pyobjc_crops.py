@@ -228,6 +228,25 @@ def test_sck_declined_is_screen_recording_denied() -> None:
         sck_capture(sck).capture(4242, 77, 1600)
 
 
+def test_sck_no_shareable_content_without_an_error_is_a_capture_error() -> None:
+    """Issue #31: ``(None, None)`` from the content query is a capture error, not a missing
+    grant (only -3801 is), so it never turns crops off for the process."""
+    sck = fake_sck([FakeSCWindow(77, 4242)])
+
+    class NoContent:
+        @staticmethod
+        def getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler_(
+            excl, onscreen, done
+        ):
+            done(None, None)
+
+    sck.SCShareableContent = NoContent
+    with pytest.raises(RuntimeError) as info:
+        sck_capture(sck).capture(4242, 77, 1600)
+    assert not isinstance(info.value, ScreenRecordingDenied)
+    assert sck.configs == []
+
+
 def test_sck_other_error_is_a_capture_error() -> None:
     sck = fake_sck([FakeSCWindow(77, 4242)], shot=None, error=Err(-3802))
     with pytest.raises(RuntimeError):

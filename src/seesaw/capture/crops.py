@@ -415,8 +415,10 @@ class CropService:
         try:
             granted = bool(self._screen_recording())
         except Exception:
-            self._count("crop_guard_error")
-            granted = False
+            # Fail closed for this request only: a raising preflight is not a missing grant
+            # (issue #33), so crops stay on and no false permission_missing goes out. The
+            # suppression itself counts crop_guard_error.
+            raise _NoCrop("guard_error") from None
         if not granted:
             self._lose_permission()
             raise _NoCrop("permission_missing")

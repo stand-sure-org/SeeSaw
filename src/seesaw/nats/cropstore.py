@@ -13,9 +13,11 @@ slice B, owner decision 6); a put of the same name again just replaces the objec
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-from seesaw.nats.publish import deferred, is_transient
+from seesaw.capture.ports import PublishDeferred
+from seesaw.nats.publish import DISCONNECTED, deferred, is_transient
 from seesaw.nats.topology import TOPOLOGY
 
 
@@ -25,12 +27,21 @@ class ObjectStoreCropStore:
     raises: ``PublishDeferred`` if transient (the crop is kept for the next flush), else the
     error itself, and the crop worker counts ``crop_store_error`` and publishes nothing."""
 
-    def __init__(self, js: Any, bucket: str = TOPOLOGY.crops.bucket) -> None:
+    def __init__(
+        self,
+        js: Any,
+        bucket: str = TOPOLOGY.crops.bucket,
+        *,
+        connected: Callable[[], bool] | None = None,
+    ) -> None:
         self._js = js
         self._bucket = bucket
         self._store: Any = None
+        self._connected = connected
 
     async def put(self, name: str, data: bytes) -> None:
+        if self._connected is not None and not self._connected():
+            raise PublishDeferred(DISCONNECTED)  # see seesaw.nats.publish.DISCONNECTED
         try:
             if self._store is None:
                 self._store = await self._js.object_store(self._bucket)

@@ -43,6 +43,7 @@ from seesaw.capture.ports import (
     SecureInput,
     Trusted,
     TrustProbe,
+    deferred_cause,
 )
 from seesaw.capture.queues import BoundedQueue
 from seesaw.contracts.models import EventType
@@ -203,14 +204,6 @@ AX_ERROR = "ax_error"
 """The app answered with an AX error (``kAXErrorFailure`` on ``AXSubrole``, an element
 that went away): dropped, no strike."""
 _UNKNOWN = AxTrouble(reason="ax_error", unresponsive=False, nodes=0, slow_calls=0, code=None)
-
-
-def cause_of(exc: BaseException) -> str:
-    """A ``PublishDeferred``'s cause for a log line: the type name it carries by contract,
-    or ``unknown`` if the message is anything but a bare identifier (fail closed: never
-    let an exception message carry text into a log)."""
-    text = str(exc)
-    return text if text.isidentifier() and len(text) <= 64 else "unknown"
 
 
 class CaptureService:
@@ -549,7 +542,7 @@ class CaptureService:
                     log,
                     raw_id=built.id,
                     error=type(exc).__name__,
-                    cause=cause_of(exc),
+                    cause=deferred_cause(exc),
                     pending=len(self._outbox),
                 )
                 return sent

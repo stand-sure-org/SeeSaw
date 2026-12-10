@@ -35,10 +35,15 @@ from seesaw.capture.crops import (
     HealthSignal,
     build_visual_event,
 )
-from seesaw.capture.ports import ScreenRecordingDenied
+from seesaw.capture.ports import PublishDeferred, ScreenRecordingDenied
 from seesaw.contracts.models import RawEvent
 
 MiB = 1024 * 1024
+
+
+def NO_TEXT() -> bool:
+    """``text_pending`` for a flush with no text event waiting in the service outbox."""
+    return False
 
 
 def run(r, *reqs) -> int:  # type: ignore[no-untyped-def]
@@ -65,7 +70,7 @@ async def test_ac4_2_crop_is_put_then_published_as_a_follow_up_visual_event() ->
     assert r.capture.calls == [(4242, 77, 1600)]
     store = FakeStore()
     pub = OrderedPublisher(store)
-    assert await r.crops.flush(store, pub) == 1
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 1
 
     [(subject, data, msg_id)] = pub.sent
     event = RawEvent.model_validate_json(data)
@@ -499,7 +504,7 @@ async def test_a_failed_put_publishes_no_visual_event() -> None:
     run(r)
     store = FakeStore(fail=True)
     pub = OrderedPublisher(store)
-    assert await r.crops.flush(store, pub) == 0
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 0
     assert pub.sent == []
     assert r.crops.counters()["crop_store_error"] == 1
 
@@ -509,7 +514,7 @@ async def test_a_failed_publish_is_counted() -> None:
     run(r)
     store = FakeStore()
     pub = OrderedPublisher(store, fail=True)
-    assert await r.crops.flush(store, pub) == 0
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 0
     assert r.crops.counters()["crop_publish_error"] == 1
 
 
@@ -625,3 +630,130 @@ def test_ac4_3_losing_the_grant_twice_signals_once() -> None:
     r.crops._lose_permission()
     r.crops._lose_permission()  # e.g. a preflight and a capture answer in a race
     assert len(r.crops.take_health_signals()) == 1
+
+
+# --- K9a slice B: crops are kept across an outage, and never overtake text -----------------
+
+
+class _Deferring:
+    """A store or publisher that defers (transient) until ``up`` is set."""
+
+    def __init__(self, store: FakeStore, *, up: bool = False) -> None:
+        self.store = store
+        self.up = up
+        self.calls = 0
+
+    async def put(self, name: str, data: bytes) -> None:
+        self.calls += 1
+        if not self.up:
+            raise PublishDeferred("NoServersError")
+        await self.store.put(name, data)
+
+
+def _queued(r, n: int = 1) -> None:  # type: ignore[no-untyped-def]
+    for i in range(n):
+        r.clock.advance(6000)  # past the per-app rate limit
+        r.crops.request(request(requested_ms=r.clock.monotonic_ms()))
+        assert r.crops.run_once() == 1, i
+
+
+async def test_a_visual_event_waits_while_any_text_event_is_pending() -> None:
+    """A visual event refers to its text event (``related_id``): it never goes out first."""
+    r = crop_rig()
+    _queued(r)
+    store = FakeStore()
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(store, pub, text_pending=lambda: True) == 0
+    assert store.order == []
+    assert r.crops.pending_visuals() == 1
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 1
+    assert [op for op, _ in store.order] == ["put", "publish"]
+
+
+async def test_text_pending_is_asked_before_each_visual_event() -> None:
+    r = crop_rig()
+    _queued(r, 2)
+    answers = iter([False, True])
+    store = FakeStore()
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(store, pub, text_pending=lambda: next(answers)) == 1
+    assert r.crops.pending_visuals() == 1
+
+
+async def test_a_deferred_put_keeps_the_crop_for_the_next_flush() -> None:
+    r = crop_rig()
+    _queued(r, 2)
+    store = FakeStore()
+    deferring = _Deferring(store)
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(deferring, pub, text_pending=NO_TEXT) == 0
+    assert deferring.calls == 1  # the round ends at the first deferral
+    counters = r.crops.counters()
+    assert counters["crop_publish_deferred"] == 1
+    assert counters["crop_store_error"] == 0
+    assert r.crops.pending_visuals() == 2
+    deferring.up = True
+    assert await r.crops.flush(deferring, pub, text_pending=NO_TEXT) == 2
+    assert r.crops.counters()["crop_published"] == 2
+
+
+async def test_a_deferred_publish_after_the_put_only_publishes_again() -> None:
+    r = crop_rig()
+    _queued(r)
+    store = FakeStore()
+
+    class _Pub(OrderedPublisher):
+        up = False
+
+        async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
+            if not self.up:
+                raise PublishDeferred("TimeoutError")
+            await super().publish(subject, data, msg_id)
+
+    pub = _Pub(store)
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 0
+    assert r.crops.counters()["crop_publish_deferred"] == 1
+    assert r.crops.pending_visuals() == 1
+    pub.up = True
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 1
+    assert [op for op, _ in store.order] == ["put", "publish"]  # one put, not two
+
+
+async def test_a_permanent_put_failure_drops_that_crop_and_goes_on() -> None:
+    r = crop_rig()
+    _queued(r, 2)
+    store = FakeStore()
+
+    class _FailFirst:
+        calls = 0
+
+        async def put(self, name: str, data: bytes) -> None:
+            self.calls += 1
+            if self.calls == 1:
+                raise ValueError("bucket not found")
+            await store.put(name, data)
+
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(_FailFirst(), pub, text_pending=NO_TEXT) == 1
+    assert r.crops.counters()["crop_store_error"] == 1
+    assert r.crops.pending_visuals() == 0
+
+
+async def test_an_eviction_during_the_put_never_pops_the_next_crop() -> None:
+    r = crop_rig(limits=CropLimits(outbox=2))
+    _queued(r, 2)
+    store = FakeStore()
+
+    class _QueueDuringPut:
+        calls = 0
+
+        async def put(self, name: str, data: bytes) -> None:
+            self.calls += 1
+            if self.calls == 1:
+                _queued(r)  # the crop thread queues a third: the in-flight head is evicted
+            await store.put(name, data)
+
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(_QueueDuringPut(), pub, text_pending=NO_TEXT) == 3
+    assert r.crops.counters()["crop_outbox_overflow"] == 1
+    assert r.crops.pending_visuals() == 0

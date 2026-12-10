@@ -34,6 +34,7 @@ from seesaw.capture.ports import (
     Extraction,
     HealthSink,
     PublishDeferred,
+    deferred_cause,
 )
 from seesaw.capture.service import CaptureConfig
 from seesaw.contracts.models import RawEvent
@@ -931,3 +932,11 @@ def test_without_frames_the_shared_reader_is_used() -> None:
     r = rig()
     one_event(r)
     assert r.reader.calls
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [("TimeoutError", "TimeoutError"), ("FAIL src/auth.test.ts", "unknown"), ("", "unknown")],
+)
+def test_a_deferral_cause_is_a_type_name_or_unknown(message: str, shown: str) -> None:
+    assert deferred_cause(PublishDeferred(message)) == shown

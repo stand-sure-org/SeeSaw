@@ -17,7 +17,11 @@ up (fail closed) and also counts ``crop_guard_error``. The image never leaves th
 except as JPEG bytes into the Object Store, and nothing here logs a title, text or pixels.
 
 ``flush`` (asyncio thread) puts the JPEG first and publishes the ``visual`` raw event only
-once the put is acked, so the gate never sees a ``crop_ref`` that does not exist yet.
+once the put is acked, so the gate never sees a ``crop_ref`` that does not exist yet. A
+visual event leaves the outbox only once published (K9a slice B): a ``PublishDeferred`` from
+the put or the publish keeps it, in memory, for the next flush, and while any text event is
+still pending (``text_pending``) no visual event goes out, so one never overtakes the text
+event it names in ``related_id``.
 """
 
 from __future__ import annotations
@@ -39,13 +43,16 @@ from seesaw.capture.ports import (
     EncodedJpeg,
     IdFactory,
     JpegEncoder,
+    PublishDeferred,
     RawPublisher,
     ScreenRecording,
     ScreenRecordingDenied,
     SecureField,
     SecureInput,
+    TextPending,
     WindowCapture,
     WindowLocator,
+    deferred_cause,
 )
 from seesaw.capture.queues import BoundedQueue
 from seesaw.contracts.models import AxHealth, RawEvent
@@ -83,6 +90,12 @@ CROP_PUBLISH_FAILED = EVENTS.define(
     "capture_crop_publish_failed",
     logging.WARNING,
     "visual event {raw_id} not published: {stage} failed ({error})",
+)
+CROP_PUBLISH_DEFERRED = EVENTS.define(
+    4031,
+    "capture_crop_publish_deferred",
+    logging.INFO,
+    "visual event {raw_id} not sent yet: {stage} deferred ({cause}); {pending} kept in memory",
 )
 
 CROP_HEALTH: frozenset[AxHealth] = frozenset({"degraded", "empty"})
@@ -194,6 +207,8 @@ class CropService:
         self._limits = limits
         self._requests: BoundedQueue[CropRequest] = BoundedQueue(limits.queue)
         self._visuals: BoundedQueue[_Visual] = BoundedQueue(limits.outbox)
+        self._stored: _Visual | None = None
+        """The head whose put was acked but whose publish was not (asyncio thread only)."""
         self._last: dict[str, float] = {}
         """bundle id -> monotonic ms of its last capture attempt (crop thread only)."""
         self._counters: Counter[str] = Counter()
@@ -247,27 +262,54 @@ class CropService:
 
     # --- asyncio thread -----------------------------------------------------------------
 
-    async def flush(self, store: CropStore, publisher: RawPublisher) -> int:
-        """Put each crop, then publish its visual event. A failed put publishes nothing."""
+    async def flush(
+        self, store: CropStore, publisher: RawPublisher, *, text_pending: TextPending
+    ) -> int:
+        """Put each crop, then publish its visual event, in order (K9a slice B).
+
+        ``text_pending`` is asked before each visual event; while it is True the round ends
+        and the crops wait, since each visual event names a text event that must be out
+        first. ``PublishDeferred`` from the put or the publish keeps the crop at the head
+        and ends the round (``crop_publish_deferred``); a put that was acked is not repeated.
+        Any other failure is permanent: that crop is counted and dropped (a failed put
+        publishes nothing), and the round goes on."""
         sent = 0
-        while (v := self._visuals.pop()) is not None:
+        while (v := self._visuals.peek()) is not None:
+            if text_pending():
+                return sent
+            stage = "put"
             try:
-                await store.put(v.name, v.jpeg)
-            except Exception as exc:
-                self._count("crop_store_error")
-                CROP_PUBLISH_FAILED(log, raw_id=v.built.id, stage="put", error=type(exc).__name__)
-                continue
-            try:
+                if self._stored is not v:
+                    await store.put(v.name, v.jpeg)
+                    self._stored = v
+                stage = "publish"
                 await publisher.publish(v.built.subject, v.built.data, v.built.id)
-            except Exception as exc:
-                self._count("crop_publish_error")
-                CROP_PUBLISH_FAILED(
-                    log, raw_id=v.built.id, stage="publish", error=type(exc).__name__
+            except PublishDeferred as exc:
+                self._count("crop_publish_deferred")
+                CROP_PUBLISH_DEFERRED(
+                    log,
+                    raw_id=v.built.id,
+                    stage=stage,
+                    cause=deferred_cause(exc),
+                    pending=len(self._visuals),
                 )
+                return sent
+            except Exception as exc:
+                self._done(v)
+                self._count("crop_store_error" if stage == "put" else "crop_publish_error")
+                CROP_PUBLISH_FAILED(log, raw_id=v.built.id, stage=stage, error=type(exc).__name__)
                 continue
+            self._done(v)
             self._count("crop_published")
             sent += 1
         return sent
+
+    def _done(self, v: _Visual) -> None:
+        """``v`` has left for good: pop it if it is still the head (an overflow may have
+        evicted it during the await; then the next crop stays)."""
+        self._visuals.pop_if(v)
+        if self._stored is v:
+            self._stored = None
 
     # --- any thread ---------------------------------------------------------------------
 

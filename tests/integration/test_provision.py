@@ -101,6 +101,33 @@ async def test_repairs_drift_and_keeps_messages(server: Server):
     await gate.nc.close()
 
 
+async def test_inspect_reads_without_changing_anything(server: Server):
+    """K9b: ``seesaw doctor`` checks the topology read-only (``inspect``)."""
+    from seesaw.nats.provision import inspect
+
+    gate = await connect(server, GATE)
+    js = gate.nc.jetstream()
+    missing = await inspect(js)
+    assert [(f.kind, f.name, f.state) for f in missing] == [
+        ("stream", "SEESAW_RAW", "missing"),
+        ("stream", "SEESAW_MEMOS", "missing"),
+        ("kv", "KV_ax_contexts", "missing"),
+        ("object_store", "OBJ_SEESAW_CROPS", "missing"),
+        ("consumer", "seesaw-gate", "missing"),
+        ("consumer", "ypka", "missing"),
+    ]
+    assert (await js.account_info()).streams == 0  # nothing created
+    await provision(js)
+    assert {f.state for f in await inspect(js)} == {"ok"}
+    raw = (await js.stream_info("SEESAW_RAW")).config
+    await js.update_stream(raw.evolve(max_age=60.0, duplicate_window=30.0))
+    found = {f.name: f for f in await inspect(js)}
+    assert found["SEESAW_RAW"].state == "drift"
+    assert set(found["SEESAW_RAW"].fields) == {"max_age", "duplicate_window"}
+    assert (await js.stream_info("SEESAW_RAW")).config.max_age == 60.0  # left as it is
+    await gate.nc.close()
+
+
 async def test_immutable_drift_is_an_error_not_a_recreate(server: Server):
     gate = await connect(server, GATE)
     js = gate.nc.jetstream()

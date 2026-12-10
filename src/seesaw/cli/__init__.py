@@ -133,6 +133,46 @@ def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = 
         logger.setLevel(previous)
 
 
+def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
+    """AC7.1. Read-only; publishes nothing. Log in as seesaw-gate and seesaw-capture with
+    the passwords in the environment (``fnox exec -- seesaw doctor``) or from ``fnox get``."""
+    from pathlib import Path
+
+    from seesaw import fnox
+    from seesaw.capture.config import default_path, read_settings
+    from seesaw.doctor import DoctorDeps, run_doctor
+    from seesaw.doctor.bus import connector
+    from seesaw.doctor.probes import MacCodeSigning, MacKeychain, MacLaunchd, MacSecureInput
+    from seesaw.privacy.scrubber import GitleaksScrubber
+
+    if url is None:
+        try:
+            url = read_settings(default_path()).nats.url
+        except Exception:  # the config check reports it; connect to the default meanwhile
+            url = DEFAULT_URL
+
+    def secret(name: str, fnox_path: str | None) -> str:
+        return fnox.fnox_get(
+            name, fnox=fnox_path or fnox.DEFAULT_FNOX, timeout_s=fnox.FETCH_TIMEOUT_S
+        )
+
+    deps = DoctorDeps(
+        home=Path.home(),
+        env=os.environ,
+        codesign=MacCodeSigning(),
+        launchd=MacLaunchd(uid=os.getuid()),
+        keychain=MacKeychain(),
+        secure_input=MacSecureInput(),
+        connect=connector(url),
+        secret=secret,
+        scrubber=GitleaksScrubber,
+        wait_s=wait_s,
+    )
+    report = run_doctor(deps)
+    print(report.render_json() if as_json else report.render_text(), end="")
+    return report.exit_code
+
+
 def _init_config(config_path: str | None) -> int:
     from pathlib import Path
 
@@ -172,6 +212,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="retry the first connect forever (capped backoff) instead of exiting 1; "
         "what the LaunchAgent runs, since NATS may start after capture at login",
     )
+    d = sub.add_parser(
+        "doctor",
+        help="check signing, TCC, NATS, LaunchAgents and config (read-only; exit 1 on FAIL)",
+    )
+    d.add_argument("--json", action="store_true", help="JSON instead of the checklist")
+    d.add_argument(
+        "--wait",
+        type=float,
+        default=None,
+        help="seconds to listen for heartbeats (default: one interval plus 5)",
+    )
+    d.add_argument("--url", default=None, help="NATS URL (default: [nats] url in capture.toml)")
     i = sub.add_parser(
         "init-config",
         help="create capture.toml (mode 600, defaults, crops off) unless it exists",
@@ -196,6 +248,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(_provision(args.url))
     if args.command == "gate":
         return _gate(args.url)
+    if args.command == "doctor":
+        return _doctor(as_json=args.json, wait_s=args.wait, url=args.url)
     if args.command == "init-config":
         return _init_config(args.config)
     if args.command == "capture":

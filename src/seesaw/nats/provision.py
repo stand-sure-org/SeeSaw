@@ -182,3 +182,43 @@ async def provision(js: JetStreamContext, topology: Topology = TOPOLOGY) -> list
     changes.append(await _ensure_consumer(js, t.gate))
     changes.append(await _ensure_consumer(js, t.ypka))
     return changes
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    """What ``inspect`` saw for one item: ``ok``, ``missing``, or ``drift`` (``fields``)."""
+
+    kind: Literal["stream", "kv", "object_store", "consumer"]
+    name: str
+    state: Literal["ok", "missing", "drift"]
+    fields: tuple[str, ...] = ()
+
+
+async def inspect(js: JetStreamContext, topology: Topology = TOPOLOGY) -> list[Finding]:
+    """Read-only twin of ``provision`` for ``seesaw doctor`` (K9b): the same items and the
+    same declared fields, compared but never created or changed (info requests only)."""
+    t = topology
+    streams: list[tuple[Literal["stream", "kv", "object_store"], str, Mapping[str, Any]]] = [
+        ("stream", t.raw.name, _stream_fields(t.raw)),
+        ("stream", t.memos.name, _stream_fields(t.memos)),
+        ("kv", t.payloads.stream, _kv_fields(t.payloads)),
+        ("object_store", t.crops.stream, _obj_fields(t.crops)),
+    ]
+    found: list[Finding] = []
+    for kind, name, wanted in streams:
+        try:
+            info = await js.stream_info(name)
+        except NotFoundError:
+            found.append(Finding(kind, name, "missing"))
+            continue
+        changed = _diff(info.config, wanted)
+        found.append(Finding(kind, name, "drift" if changed else "ok", changed))
+    for spec in (t.gate, t.ypka):
+        try:
+            cinfo = await js.consumer_info(spec.stream, spec.durable)
+        except NotFoundError:
+            found.append(Finding("consumer", spec.durable, "missing"))
+            continue
+        changed = _diff(cinfo.config, _consumer_fields(spec))
+        found.append(Finding("consumer", spec.durable, "drift" if changed else "ok", changed))
+    return found

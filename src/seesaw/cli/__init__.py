@@ -12,6 +12,14 @@ from collections.abc import Sequence
 DEFAULT_URL = "nats://127.0.0.1:4222"
 """Loopback by address, not ``localhost`` (DESIGN 9.3)."""
 
+EXIT_OK = 0
+EXIT_START = 1
+"""A start-up or run failure (rules, connect, AppKit, a stop overrun); stderr names the type."""
+EXIT_CONFIG = 2
+"""A ``ConfigError``: a bad ``capture.toml`` or argument."""
+EXIT_PASSWORD = 3
+"""``seesaw capture``: no password in the environment and ``fnox get`` failed."""
+
 
 async def _provision(url: str) -> int:
     import nats
@@ -79,20 +87,35 @@ def _gate(url: str | None) -> int:
         logger.setLevel(previous)
 
 
-def _capture(config_path: str | None, url: str | None) -> int:
+def _fetch_capture_password(fnox_path: str | None) -> str:
+    """``fnox get SEESAW_NATS_CAPTURE_PASSWORD`` (owner decision 1); module attributes are
+    read at call time, so tests can point them at fakes."""
+    from seesaw import fnox
+    from seesaw.nats.accounts import CAPTURE
+
+    return fnox.fnox_get(
+        CAPTURE.auth_env, fnox=fnox_path or fnox.DEFAULT_FNOX, timeout_s=fnox.FETCH_TIMEOUT_S
+    )
+
+
+def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = False) -> int:
     import logging
     from pathlib import Path
 
     from seesaw.capture import app
     from seesaw.capture.config import ConfigError, default_path, load
+    from seesaw.fnox import PasswordUnavailable
     from seesaw.log import JsonFormatter
 
     path = Path(config_path) if config_path else default_path()
     try:
-        config = load(path, os.environ, url=url)
+        config = load(path, os.environ, url=url, fetch=_fetch_capture_password)
     except ConfigError as e:
         print(f"seesaw capture: {e}", file=sys.stderr)
-        return 2
+        return EXIT_CONFIG
+    except PasswordUnavailable as e:
+        print(f"seesaw capture: password unavailable ({e.cause})", file=sys.stderr)
+        return EXIT_PASSWORD
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(JsonFormatter())
     logger = logging.getLogger("seesaw")

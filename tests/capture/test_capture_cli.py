@@ -14,7 +14,7 @@ from typing import Any
 import nats.errors
 import pytest
 
-from seesaw import cli
+from seesaw import cli, fnox
 from seesaw.capture import app as capture_app
 from seesaw.capture.app import CaptureDeps
 from seesaw.capture.config import PASSWORD_ENV, CaptureSettings
@@ -31,6 +31,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
             monkeypatch.delenv(key)
     monkeypatch.setenv(PASSWORD_ENV, PASSWORD)
     monkeypatch.setenv("HOME", str(tmp_path / "home"))  # never the owner's real capture.toml
+    monkeypatch.setattr(fnox, "DEFAULT_FNOX", str(tmp_path / "no-fnox"))  # never the real fnox
 
 
 @pytest.fixture
@@ -100,13 +101,63 @@ def test_group_readable_config_exits_2(tmp_path: Path, calls: list[Any]) -> None
     assert calls == []
 
 
-def test_missing_password_exits_2(
-    monkeypatch: pytest.MonkeyPatch, calls: list[Any], capsys: pytest.CaptureFixture[str]
+def fake_fnox(tmp_path: Path, body: str) -> Path:
+    path = tmp_path / "fake-fnox"
+    path.write_text("#!/bin/sh\n" + body + "\n")
+    path.chmod(0o700)
+    return path
+
+
+def test_without_a_password_in_the_environment_fnox_get_supplies_it(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    calls: list[Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Owner decision 1: the LaunchAgent runs the bundle itself (no ``fnox exec``)."""
+    monkeypatch.delenv(PASSWORD_ENV)
+    fnox_path = fake_fnox(tmp_path, f'[ "$2" = {PASSWORD_ENV} ] && printf "%s\\n" {SENTINEL}')
+    path = config_file(tmp_path, f'[secrets]\nfnox = "{fnox_path}"\n')
+    assert run("--config", str(path)) == 0
+    ((config, _),) = calls
+    assert config.nats.password == SENTINEL
+    assert SENTINEL not in capsys.readouterr().err
+
+
+def test_the_default_fnox_path_is_used_without_a_secrets_section(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, calls: list[Any]
 ) -> None:
     monkeypatch.delenv(PASSWORD_ENV)
-    assert run() == 2
+    monkeypatch.setattr(fnox, "DEFAULT_FNOX", str(fake_fnox(tmp_path, f"printf {SENTINEL}")))
+    assert run() == 0
+    assert calls[0][0].nats.password == SENTINEL
+
+
+@pytest.mark.parametrize(
+    ("body", "cause"),
+    [
+        (None, "FileNotFoundError"),
+        (f"printf {SENTINEL}; echo {SENTINEL} >&2; exit 1", "FnoxFailed"),
+        (f"printf {SENTINEL}; exec sleep 30", "TimeoutExpired"),
+    ],
+)
+def test_password_unavailable_exits_3_naming_the_cause_only(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    calls: list[Any],
+    capsys: pytest.CaptureFixture[str],
+    body: str | None,
+    cause: str,
+) -> None:
+    monkeypatch.delenv(PASSWORD_ENV)
+    monkeypatch.setattr(fnox, "FETCH_TIMEOUT_S", 0.3)
+    if body is not None:
+        monkeypatch.setattr(fnox, "DEFAULT_FNOX", str(fake_fnox(tmp_path, body)))
+    assert run() == 3
     assert calls == []
-    assert PASSWORD_ENV in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err == f"seesaw capture: password unavailable ({cause})\n"
+    assert SENTINEL not in err
 
 
 def test_bad_url_argument_exits_2(calls: list[Any], capsys: pytest.CaptureFixture[str]) -> None:

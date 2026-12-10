@@ -427,3 +427,59 @@ def test_reload_logs_no_path_and_no_value(tmp_path: Path, caplog: pytest.LogCapt
 def test_settings_replace_keeps_password_out_of_repr() -> None:
     s = replace(CaptureSettings(), nats=NatsSettings(password=SENTINEL))
     assert SENTINEL not in repr(s)
+
+
+# --- K9b: the password from fnox when the environment has none (owner decision 1) -----------
+
+
+def test_secrets_fnox_must_be_an_absolute_path(tmp_path: Path) -> None:
+    ok = read_settings(write(tmp_path, '[secrets]\nfnox = "/usr/local/bin/fnox"\n'))
+    assert ok.fnox == "/usr/local/bin/fnox"
+    assert read_settings(write(tmp_path, "")).fnox is None
+    for bad in ('"fnox"', '"./fnox"', '""', "1", f'"/bin/{SENTINEL}\\u0007"'):
+        exc = error_of(write(tmp_path, f"[secrets]\nfnox = {bad}\n"))
+        assert "secrets.fnox" in str(exc)
+        assert SENTINEL not in everything_said(exc)
+
+
+def test_secrets_round_trip(tmp_path: Path) -> None:
+    s = CaptureSettings(fnox="/opt/x/fnox")
+    assert read_settings(write(tmp_path, render(s))) == s
+    assert "# fnox = " in render(CaptureSettings())  # the default, as a hint
+
+
+def test_load_asks_fetch_only_when_the_environment_has_no_password(tmp_path: Path) -> None:
+    asked: list[str | None] = []
+
+    def fetch(fnox: str | None) -> str:
+        asked.append(fnox)
+        return SENTINEL
+
+    assert load(tmp_path / "absent.toml", ENV, fetch=fetch).nats.password == ENV[PASSWORD_ENV]
+    assert asked == []
+    settings = load(tmp_path / "absent.toml", {}, fetch=fetch)
+    assert settings.nats.password == SENTINEL
+    assert asked == [None]
+    path = write(tmp_path, '[secrets]\nfnox = "/opt/x/fnox"\n')
+    load(path, {}, fetch=fetch)
+    assert asked == [None, "/opt/x/fnox"]
+
+
+def test_load_reads_the_file_before_fetching(tmp_path: Path) -> None:
+    """A bad file exits 2 without running fnox."""
+
+    def fetch(fnox: str | None) -> str:
+        raise AssertionError("must not fetch")
+
+    with pytest.raises(ConfigError):
+        load(write(tmp_path, "[nats]\nnope = 1\n"), {}, fetch=fetch)
+
+
+def test_load_passes_a_fetch_failure_through(tmp_path: Path) -> None:
+    from seesaw.fnox import PasswordUnavailable
+
+    def fetch(fnox: str | None) -> str:
+        raise PasswordUnavailable("TimeoutExpired")
+
+    with pytest.raises(PasswordUnavailable):
+        load(tmp_path / "absent.toml", {}, fetch=fetch)

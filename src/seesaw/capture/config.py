@@ -2,7 +2,9 @@
 
 The owner's file, mode 600, read with stdlib ``tomllib``. Every section is optional and a
 missing file means the defaults. The NATS password never comes from the file: it is read from
-``SEESAW_NATS_CAPTURE_PASSWORD`` only (a ``password`` key is an unknown key).
+``SEESAW_NATS_CAPTURE_PASSWORD`` (a ``password`` key is an unknown key) or, when that is not
+set and the caller passes ``fetch`` (the CLI does, K9b), from ``fnox get`` run at the absolute
+path in ``[secrets] fnox`` (default ``seesaw.fnox.DEFAULT_FNOX``).
 
 Rules (owner decisions, provisional):
 
@@ -29,7 +31,7 @@ import os
 import re
 import stat
 import tomllib
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,7 @@ from seesaw.capture.adapters.registry import (
 from seesaw.capture.build import Limits
 from seesaw.capture.crops import CropConfig
 from seesaw.capture.service import CaptureConfig
+from seesaw.fnox import DEFAULT_FNOX
 from seesaw.log import EVENTS, MAX_FIELD_STR
 from seesaw.nats.accounts import CAPTURE
 from seesaw.privacy.denylist import Denylist
@@ -82,6 +85,7 @@ MAX_DENYLIST_EXTRA = 1024
 MAX_MARKERS = 32
 MAX_MARKER_CHARS = 64
 MAX_URL_CHARS = 2048
+MAX_PATH_CHARS = 1024
 _KEY_SHOWN = 64
 """Longest key echoed in a message (a key is named, but never at any length)."""
 
@@ -100,6 +104,7 @@ _SCHEMA: Mapping[str, frozenset[str]] = {
     "limits": frozenset(_LIMIT_KEYS),
     "crops": frozenset({"enabled", "min_interval_s"}),
     "nats": frozenset({"url", "heartbeat_s"}),
+    "secrets": frozenset({"fnox"}),
 }
 _BUILT_IN_BROWSERS = frozenset(b.casefold() for b in (*CHROMIUM_BUNDLE_IDS, *SAFARI_BUNDLE_IDS))
 
@@ -127,6 +132,9 @@ class CaptureSettings:
     limits: Limits = Limits()  # noqa: RUF009 - frozen dataclass, safe as a default
     crops: CropConfig = CropConfig()  # noqa: RUF009 - frozen dataclass, safe as a default
     nats: NatsSettings = NatsSettings()
+    fnox: str | None = None
+    """``[secrets] fnox``: the absolute fnox path for the password fetch; None means
+    ``seesaw.fnox.DEFAULT_FNOX`` (read when fetching)."""
 
     def capture_config(self) -> CaptureConfig:
         return CaptureConfig(limits=self.limits, crops=self.crops)
@@ -145,11 +153,26 @@ def default_path() -> Path:
     return Path.home() / "Library" / "Application Support" / "SeeSaw" / FILE_NAME
 
 
-def load(path: Path, env: Mapping[str, str], *, url: str | None = None) -> CaptureSettings:
-    """``read_settings`` plus the password from ``env``; ``url`` (the CLI's ``--url``) wins
-    over the file. Raises ``ConfigError`` before anything starts."""
+PasswordFetch = Callable[[str | None], str]
+"""Takes ``[secrets] fnox`` (None: the default path), returns the password or raises
+``seesaw.fnox.PasswordUnavailable``."""
+
+
+def load(
+    path: Path,
+    env: Mapping[str, str],
+    *,
+    url: str | None = None,
+    fetch: PasswordFetch | None = None,
+) -> CaptureSettings:
+    """``read_settings`` plus the password from ``env`` or, if ``env`` has none, from
+    ``fetch`` (after the file is read, so a bad file never runs fnox); ``url`` (the CLI's
+    ``--url``) wins over the file. Raises ``ConfigError`` before anything starts, or whatever
+    ``fetch`` raises (``PasswordUnavailable``)."""
     settings = read_settings(path)
     password = env.get(PASSWORD_ENV, "")
+    if not password and fetch is not None:
+        password = fetch(settings.fnox)
     if not password:
         raise ConfigError(f"set {PASSWORD_ENV} (e.g. via fnox exec)")
     nats = replace(
@@ -248,6 +271,7 @@ def parse(text: str) -> CaptureSettings:
     limits = sections["limits"]
     crops = sections["crops"]
     nats = sections["nats"]
+    fnox = sections["secrets"].get("fnox")
     return CaptureSettings(
         denylist_extra=_strings(
             sections["denylist"].get("extra", []),
@@ -280,6 +304,7 @@ def parse(text: str) -> CaptureSettings:
                 nats, "heartbeat_s", "nats.", _DEFAULT_NATS.heartbeat_s, HEARTBEAT_S
             ),
         ),
+        fnox=None if fnox is None else _abs_path(fnox, "secrets.fnox"),
     )
 
 
@@ -307,6 +332,10 @@ def render(settings: CaptureSettings) -> str:
         "[nats]",
         f"url = {_toml_str(s.nats.url)}",
         f"heartbeat_s = {float(s.nats.heartbeat_s)!r}",
+        "",
+        "[secrets]",
+        "# The password is SEESAW_NATS_CAPTURE_PASSWORD, or `fnox get` of it at this path.",
+        f"fnox = {_toml_str(s.fnox)}" if s.fnox else f"# fnox = {_toml_str(DEFAULT_FNOX)}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -427,6 +456,15 @@ def _url(value: object, name: str) -> str:
         loopback = False
     if not loopback:
         raise ConfigError(f"{name} must name a loopback address (127.0.0.1 or ::1)")
+    return value
+
+
+def _abs_path(value: object, name: str) -> str:
+    rule = f"{name} must be an absolute path of at most {MAX_PATH_CHARS} printable characters"
+    if not isinstance(value, str) or not value.isprintable() or len(value) > MAX_PATH_CHARS:
+        raise ConfigError(rule)
+    if not value.startswith("/"):
+        raise ConfigError(rule)
     return value
 
 

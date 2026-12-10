@@ -452,6 +452,12 @@ def _bool(table: Mapping[str, Any], key: str, prefix: str, default: bool) -> boo
     return value
 
 
+def check_url(value: object, name: str = "--url") -> str:
+    """The NATS URL rule every SeeSaw client follows: ``nats://`` or ``tls://``, no
+    credentials, and a loopback IP (not ``localhost``). Raises ``ConfigError``."""
+    return _url(value, name)
+
+
 def _url(value: object, name: str) -> str:
     rule = f"{name} must be a nats:// or tls:// URL with a host"
     if not isinstance(value, str) or len(value) > MAX_URL_CHARS or not value.isprintable():

@@ -139,13 +139,19 @@ def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
     from pathlib import Path
 
     from seesaw import fnox
-    from seesaw.capture.config import default_path, read_settings
+    from seesaw.capture.config import ConfigError, check_url, default_path, read_settings
     from seesaw.doctor import DoctorDeps, run_doctor
     from seesaw.doctor.bus import connector
     from seesaw.doctor.probes import MacCodeSigning, MacKeychain, MacLaunchd, MacSecureInput
     from seesaw.privacy.scrubber import GitleaksScrubber
 
-    if url is None:
+    if url is not None:
+        try:  # NFR-S1: never send the passwords off this Mac (DESIGN 9.3)
+            url = check_url(url, "--url")
+        except ConfigError as e:
+            print(f"seesaw doctor: {e}", file=sys.stderr)
+            return EXIT_CONFIG
+    else:
         try:
             url = read_settings(default_path()).nats.url
         except Exception:  # the config check reports it; connect to the default meanwhile

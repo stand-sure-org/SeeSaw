@@ -57,3 +57,57 @@ def test_the_real_probes_are_wired(seen: Any, tmp_path: Path) -> None:
     assert isinstance(deps.keychain, MacKeychain)
     assert isinstance(deps.secure_input, MacSecureInput)
     assert deps.wait_s is None
+
+
+# --- --url is loopback only (NFR-S1; the same rule as ``seesaw capture --url``) ----------
+
+
+@pytest.fixture
+def no_contact(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record any attempt to fetch a password or build a connector."""
+    import seesaw.doctor.bus as bus
+    from seesaw import fnox
+
+    touched: list[str] = []
+
+    def fake_fnox_get(name: str, **_: object) -> str:
+        touched.append(f"fnox:{name}")
+        return "x"
+
+    def fake_connector(url: str):  # type: ignore[no-untyped-def]
+        touched.append(f"connect:{url}")
+
+        async def connect(*_: object) -> None:
+            raise AssertionError("no connection may be attempted")
+
+        return connect
+
+    monkeypatch.setattr(fnox, "fnox_get", fake_fnox_get)
+    monkeypatch.setattr(bus, "connector", fake_connector)
+    return touched
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "nats://10.0.0.5:4222",
+        "nats://localhost:4222",
+        "nats://user:pw@127.0.0.1:4222",
+        "http://127.0.0.1",
+    ],
+)
+def test_a_non_loopback_url_is_refused_before_any_contact(
+    seen: Any, no_contact: list[str], capsys: pytest.CaptureFixture[str], url: str
+) -> None:
+    assert cli.main(["doctor", "--url", url]) == cli.EXIT_CONFIG
+    assert no_contact == []
+    assert seen == []  # run_doctor never ran
+    err = capsys.readouterr().err
+    assert err.startswith("seesaw doctor: --url ")
+    assert "pw" not in err
+
+
+@pytest.mark.parametrize("url", ["nats://127.0.0.1:4222", "nats://[::1]:4222"])
+def test_a_loopback_url_is_accepted(seen: Any, no_contact: list[str], url: str) -> None:
+    assert cli.main(["doctor", "--url", url]) == 0
+    assert no_contact == [f"connect:{url}"]

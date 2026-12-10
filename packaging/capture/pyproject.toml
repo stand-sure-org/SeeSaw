@@ -21,8 +21,10 @@ description = "SeeSaw capture: Accessibility context to NATS (seesaw capture --w
 # `seesaw capture --wait-for-nats`; the seesaw package itself comes from the repo root.
 sources = ["src/capture"]
 requires = [
-    # The repo root, as a local path (resolved against this file's directory). Its own
-    # dependencies (nats-py, pydantic, google-re2, PyObjC) come with it.
+    # The repo root, as a local path (resolved against this file's directory). For
+    # reading only: scripts/build-capture-app.sh overrides `requires` with `-C` so the
+    # bundle installs exactly uv.lock (hash-checked, `--require-hashes`) plus a hashed
+    # wheel of this checkout. Do not run `briefcase create`/`update -r` by hand.
     "../..",
 ]
 

@@ -1351,7 +1351,7 @@ Decisions that follow:
   - A rejected password is not retried: it exits 1.
 - **Bundle** (Briefcase, `packaging/capture/`): `com.standsure.seesaw.capture`, `LSUIElement`, minimum macOS 14.0 (google-re2 has no older arm64 cp313 wheel), hardened runtime, and both relaxing entitlements false. It is installed to `~/Applications/SeeSaw Capture.app`.
   - `scripts/build-capture-app.sh` signs with the Developer ID from `SEESAW_SIGN_IDENTITY` or fnox, and packages with `--no-notarize`. Notarisation stays a release step.
-  - The bundle's dependencies are not yet pinned to `uv.lock`.
+  - The bundle's dependencies are pinned to `uv.lock` (owner approved). The script exports the lock (`uv export --frozen`, with hashes) and adds a hashed wheel of this checkout. It passes that file to Briefcase with `-C requires=["-r", <file>]` and `--require-hashes`, so pip installs exactly the lock and refuses anything else. The build stops before signing if the bundle's packages differ from the file. CI's pip-audit and license check on `uv.lock` therefore cover what ships.
 - **Capture LaunchAgent** (`packaging/launchd/com.standsure.seesaw.capture.plist.template`):
   - `ProgramArguments[0]` is the `.app` executable.
   - Keys: ProcessType Interactive, LimitLoadToSessionType Aqua, ExitTimeOut 30 (worst-case stop about 17 s), ThrottleInterval 10, Umask 077, WorkingDirectory `/`.

@@ -50,6 +50,9 @@ class Built:
     id: str
     subject: str
     data: bytes
+    redactions: int = 0
+    """How many redactions the scrubber made in this event (all rules), for the heartbeat's
+    ``redactions`` counter (AC7.2). The per-rule counts are in ``privacy.redactions``."""
 
 
 def _scrub(scrubber: Scrubber, value: str, counts: Counter[str], *, kind: str) -> str | None:
@@ -155,4 +158,9 @@ def build_raw_event(
         RawEvent.model_validate_json(data)
     except Exception as exc:
         raise InvalidEvent(type(exc).__name__) from None
-    return Built(event_id, RAW_SUBJECT.format(event_type=event_type), data)
+    return Built(
+        event_id,
+        RAW_SUBJECT.format(event_type=event_type),
+        data,
+        redactions=sum(counts.values()),
+    )

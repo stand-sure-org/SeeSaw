@@ -219,7 +219,11 @@ class AsyncBridge:
     """Worker -> asyncio thread. ``notify`` is called on the worker after a step queued
     events (and on the crop thread after a crop was queued); at most one flush task runs,
     and a notify during it makes it go round again. With ``crops`` and ``store`` (K8) each
-    round also puts the queued crops and publishes their ``visual`` events."""
+    round also puts the queued crops and publishes their ``visual`` events, after the text
+    outbox and only while it is empty (K9a slice B).
+
+    Not here yet (slice C): nothing re-runs a round after a reconnect, so events kept across
+    an outage go out with the next notify; ``run_capture`` should also notify on reconnect."""
 
     def __init__(
         self,
@@ -247,12 +251,19 @@ class AsyncBridge:
         else:
             self._again = True
 
+    def _text_pending(self) -> bool:
+        """Read live before each visual event: a text event queued (or kept across an
+        outage) holds the crops back until it is out (K9a slice B)."""
+        return self._service.pending() > 0
+
     async def _drain(self) -> None:
         while True:
             self._again = False
             await self._service.flush(self._publisher)
             if self._crops is not None and self._store is not None:
-                await self._crops.flush(self._store, self._publisher)
+                await self._crops.flush(
+                    self._store, self._publisher, text_pending=self._text_pending
+                )
             if not self._again:
                 return
 

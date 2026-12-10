@@ -58,7 +58,10 @@ async def test_k8_crop_put_then_visual_event_round_trip(server: Server) -> None:
     r = crop_rig(encoder=JpegEncoder(width=3200, height=2000))
     r.crops.request(request())
     assert r.crops.run_once() == 1
-    assert await r.crops.flush(ObjectStoreCropStore(js), JetStreamRaw(js)) == 1
+    assert (
+        await r.crops.flush(ObjectStoreCropStore(js), JetStreamRaw(js), text_pending=lambda: False)
+        == 1
+    )
     assert cap.violations() == []
     await cap.nc.close()
 
@@ -94,7 +97,7 @@ async def test_k8_a_failed_put_publishes_no_visual_event(server: Server) -> None
         async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
             sent.append(msg_id)
 
-    assert await r.crops.flush(ObjectStoreCropStore(js), Spy()) == 0
+    assert await r.crops.flush(ObjectStoreCropStore(js), Spy(), text_pending=lambda: False) == 0
     assert sent == []
     assert r.crops.counters()["crop_store_error"] == 1
     await cap.nc.close()

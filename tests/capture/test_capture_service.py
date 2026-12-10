@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from seesaw.capture.ports import (
     Extraction,
     HealthSink,
     PublishDeferred,
+    deferred_cause,
 )
 from seesaw.capture.service import CaptureConfig
 from seesaw.contracts.models import RawEvent
@@ -547,16 +549,126 @@ class _DeferringPublisher:
         raise PublishDeferred("TimeoutError")
 
 
-async def test_a_deferred_publish_is_still_counted_and_dropped_until_slice_b() -> None:
-    """Pins today's ``flush``: K9a only defines ``PublishDeferred``; slice B keeps deferred
-    events for a retry and must change this test on purpose."""
+async def test_a_deferred_publish_keeps_the_event_for_the_next_flush() -> None:
+    """K9a slice B (AC7.3): a transient failure leaves the event at the head of the outbox,
+    in memory; the next flush sends it with the same ``msg_id`` (JetStream dedupes on it)."""
     r = rig()
     one_event(r)
     pub = _DeferringPublisher()
     assert await r.service.flush(pub) == 0
     assert pub.calls == 1
-    assert r.service.counters()["publish_error"] == 1
-    assert await published(r) == []
+    counters = r.service.counters()
+    assert counters["publish_deferred"] == 1
+    assert counters["publish_error"] == 0
+    assert counters["published"] == 0
+    assert r.service.pending() == 1
+    assert r.service.latency_ms() == []  # only a real ack is a latency sample
+
+    r.clock.advance(5000)
+    good = FakePublisher()
+    assert await r.service.flush(good) == 1
+    [(_, data, msg_id)] = good.sent
+    assert msg_id == RawEvent.model_validate_json(data).id
+    assert r.service.pending() == 0
+    assert r.service.counters()["published"] == 1
+    assert r.service.latency_ms() == [6000.0]  # settle (1 s) + the outage (5 s)
+
+
+def _queue(r: Rig, *apps: AppInfo) -> None:
+    for app in apps:
+        r.service.on_launch(app)
+        r.service.signal(app.pid, "activate")
+    settle(r)
+
+
+APPS = [AppInfo(pid=p, bundle_id=f"com.example.a{p}", name=f"A{p}") for p in range(1, 6)]
+
+
+def _pids(sent: list[tuple[str, bytes, str]]) -> list[int]:
+    return [RawEvent.model_validate_json(d).app.pid for _, d, _ in sent]
+
+
+async def test_a_deferred_publish_ends_the_round_and_keeps_the_order() -> None:
+    r = rig()
+    _queue(r, *APPS[:3])
+    pub = _DeferringPublisher()
+    assert await r.service.flush(pub) == 0
+    assert pub.calls == 1  # the round ends: no hammering a server that is not there
+    assert r.service.pending() == 3
+    good = FakePublisher()
+    assert await r.service.flush(good) == 3
+    assert _pids(good.sent) == [1, 2, 3]
+
+
+async def test_a_permanent_failure_drops_only_that_event() -> None:
+    class _FailFirst:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, bytes, str]] = []
+
+        async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
+            if not self.sent and not hasattr(self, "failed"):
+                self.failed = True
+                raise ValueError("rejected subject")
+            self.sent.append((subject, data, msg_id))
+
+    r = rig()
+    _queue(r, *APPS[:2])
+    pub = _FailFirst()
+    assert await r.service.flush(pub) == 1
+    assert _pids(pub.sent) == [2]
+    counters = r.service.counters()
+    assert counters["publish_error"] == 1
+    assert counters["publish_deferred"] == 0
+    assert r.service.pending() == 0
+
+
+async def test_the_outage_buffer_is_the_bounded_outbox() -> None:
+    """Drop-oldest while deferred (AC7.3): the newest ``outbox`` events survive the outage."""
+    r = rig(config=CaptureConfig(outbox=2))
+    _queue(r, *APPS[:2])
+    assert await r.service.flush(_DeferringPublisher()) == 0
+    _queue(r, *APPS[2:])
+    assert r.service.pending() == 2
+    assert r.service.counters()["outbox_overflow"] == 3
+    good = FakePublisher()
+    assert await r.service.flush(good) == 2
+    assert _pids(good.sent) == [4, 5]
+
+
+async def test_an_eviction_during_the_ack_never_pops_the_next_event() -> None:
+    """The worker can push (and evict the in-flight head) while ``flush`` awaits the ack: the
+    head is popped by identity, so the next, unpublished event is never lost."""
+    r = rig(config=CaptureConfig(outbox=2))
+    _queue(r, *APPS[:2])
+    r.service.on_launch(APPS[2])
+    r.service.signal(APPS[2].pid, "activate")
+
+    class _PushDuringAck(FakePublisher):
+        async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
+            if not self.sent:
+                settle(r)  # the worker queues C: A (in flight) is evicted
+            await super().publish(subject, data, msg_id)
+
+    pub = _PushDuringAck()
+    assert await r.service.flush(pub) == 3
+    assert _pids(pub.sent) == [1, 2, 3]
+    counters = r.service.counters()
+    assert counters["outbox_overflow"] == 1
+    assert counters["published"] == 3
+    assert r.service.pending() == 0
+
+
+async def test_a_deferral_is_logged_as_metadata_only(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    r = rig()
+    one_event(r)
+    await r.service.flush(_DeferringPublisher())
+    [rec] = [x for x in caplog.records if getattr(x, "event", "") == "capture_publish_deferred"]
+    fields = rec.fields  # type: ignore[attr-defined]
+    assert fields["error"] == "PublishDeferred"
+    assert fields["cause"] == "TimeoutError"
+    assert fields["pending"] == 1
+    assert "FAIL src" not in rec.getMessage()
 
 
 async def test_core_health_is_the_capture_health_sink() -> None:
@@ -820,3 +932,11 @@ def test_without_frames_the_shared_reader_is_used() -> None:
     r = rig()
     one_event(r)
     assert r.reader.calls
+
+
+@pytest.mark.parametrize(
+    ("message", "shown"),
+    [("TimeoutError", "TimeoutError"), ("FAIL src/auth.test.ts", "unknown"), ("", "unknown")],
+)
+def test_a_deferral_cause_is_a_type_name_or_unknown(message: str, shown: str) -> None:
+    assert deferred_cause(PublishDeferred(message)) == shown

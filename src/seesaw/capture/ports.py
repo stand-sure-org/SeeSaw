@@ -193,14 +193,23 @@ class PublishDeferred(Exception):
     only, never the event."""
 
 
+def deferred_cause(exc: BaseException) -> str:
+    """A ``PublishDeferred``'s cause for a log line: the type name it carries by contract, or
+    ``unknown`` if its message is anything but a short bare identifier (fail closed: an
+    exception message never carries text into a log)."""
+    text = str(exc)
+    return text if text.isidentifier() and len(text) <= 64 else "unknown"
+
+
 class RawPublisher(Protocol):
     async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
         """JetStream publish (acked) with ``Nats-Msg-Id: msg_id`` (FR-012).
 
         Raises ``PublishDeferred`` for a transient failure and any other exception for a
-        permanent one (a rejected subject, a permissions violation, a bad payload). K9a
-        defines the split; ``CaptureService.flush`` still counts both as ``publish_error``
-        and drops the event (slice B keeps deferred events for a retry)."""
+        permanent one (a rejected subject, a permissions violation, a bad payload). On
+        ``PublishDeferred`` the flush keeps the event at the head of its outbox (memory only,
+        bounded) and ends the round; on anything else it counts ``publish_error`` and drops
+        that event (K9a slice B). ``seesaw.nats.publish.JsRawPublisher`` implements it."""
         ...
 
 
@@ -275,6 +284,13 @@ class CropRequest:
 CropSink = Callable[[CropRequest], None]
 """What ``CaptureService(crops=...)`` calls on the worker: a bounded, non-blocking push
 (``crops.CropService.request``). It must never block or raise into the text path."""
+
+
+TextPending = Callable[[], bool]
+"""What ``CropService.flush`` asks before each visual event (K9a slice B): True while any text
+event is still waiting in the service outbox (queued, or kept across an outage). A visual
+event names its text event in ``related_id``, so it never goes out first. The service queues
+the text event before it asks for the crop, so a True here covers it."""
 
 
 class ScreenRecordingDenied(Exception):

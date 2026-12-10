@@ -442,3 +442,44 @@ def test_worker_runs_delayed_items_in_order(delay: float) -> None:
         assert wait_for(lambda: seen == ["a", "b"], 2)
     finally:
         s.stop()
+
+
+async def test_bridge_flushes_text_first_and_tells_crops_what_is_pending() -> None:
+    """K9a slice B: each round flushes the text outbox, then the crops, which ask the service
+    (``pending``) before each visual event, so a crop never overtakes its text event."""
+    order: list[str] = []
+    seen: list[bool] = []
+
+    class Service:
+        depth = 1
+
+        async def flush(self, publisher: object) -> int:
+            order.append("text")
+            return 0
+
+        def pending(self) -> int:
+            return self.depth
+
+    class Crops:
+        async def flush(
+            self, store: object, publisher: object, *, text_pending: Callable[[], bool]
+        ) -> int:
+            order.append("crops")
+            seen.append(text_pending())
+            service.depth = 0
+            seen.append(text_pending())
+            return 0
+
+    service = Service()
+    loop = asyncio.get_running_loop()
+    bridge = AsyncBridge(
+        service,  # type: ignore[arg-type]
+        Publisher(),
+        loop,
+        crops=Crops(),  # type: ignore[arg-type]
+        store=object(),  # type: ignore[arg-type]
+    )
+    bridge.notify()
+    await asyncio.sleep(0.05)
+    assert order == ["text", "crops"]
+    assert seen == [True, False]  # read live, per visual event, not once per round

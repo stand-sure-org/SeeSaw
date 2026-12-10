@@ -110,3 +110,35 @@ def test_core_health_publishes_to_its_subject(fake_connect: list[_FakeClient]) -
     nc = _connect()
     asyncio.run(CoreHealth(nc, HEALTH_CAPTURE).publish(b"{}"))
     assert nc.published == [(HEALTH_CAPTURE, b"{}")]
+
+
+def test_on_reconnected_is_called_once_after_the_log_line(
+    fake_connect: list[_FakeClient], caplog: pytest.LogCaptureFixture
+) -> None:
+    """K9a slice C: capture re-runs its flush on reconnect (events kept across an outage)."""
+    calls: list[int] = []
+
+    def hook() -> None:
+        calls.append(len(caplog.records))
+
+    _connect(on_reconnected=hook)
+    kw = fake_connect[0].kwargs
+    with caplog.at_level(logging.INFO, logger=LOG.name):
+        asyncio.run(kw["disconnected_cb"]())
+        assert calls == []
+        asyncio.run(kw["reconnected_cb"]())
+    assert calls == [2]  # once, after the reconnected line
+
+
+def test_a_raising_on_reconnected_hook_is_logged_not_raised(
+    fake_connect: list[_FakeClient], caplog: pytest.LogCaptureFixture
+) -> None:
+    def hook() -> None:
+        raise RuntimeError("detail that must not be logged")
+
+    _connect(on_reconnected=hook)
+    with caplog.at_level(logging.INFO, logger=LOG.name):
+        asyncio.run(fake_connect[0].kwargs["reconnected_cb"]())
+    events = [(r.event, r.fields) for r in caplog.records]  # type: ignore[attr-defined]
+    assert events == [("t_reconnected", {}), ("t_nats_error", {"error": "RuntimeError"})]
+    assert "detail that must not" not in caplog.text

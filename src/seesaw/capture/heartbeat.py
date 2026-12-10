@@ -34,7 +34,7 @@ import json
 import logging
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -49,6 +49,13 @@ HEARTBEAT_FAILED = EVENTS.define(
     "capture_heartbeat_failed",
     logging.WARNING,
     "capture heartbeat not sent ({error}); {signals} health signal(s) kept for the next",
+)
+
+TICK_FAILED = EVENTS.define(
+    4033,
+    "capture_heartbeat_tick_failed",
+    logging.WARNING,
+    "capture heartbeat tick hook failed ({error}); heartbeats continue",
 )
 
 MAX_SIGNALS = 16
@@ -186,10 +193,22 @@ class CaptureHeartbeat:
         del self._signals[:sent]  # only those it carried: one taken meanwhile stays
         return True
 
-    async def run(self, interval_s: float, stop: asyncio.Event) -> None:
-        """Beat at start, every ``interval_s``, and once more (``stopping``) after ``stop``."""
+    async def run(
+        self,
+        interval_s: float,
+        stop: asyncio.Event,
+        *,
+        on_tick: Callable[[], None] = lambda: None,
+    ) -> None:
+        """Beat at start, every ``interval_s``, and once more (``stopping``) after ``stop``.
+        ``on_tick`` runs after each ``running`` beat, sent or not (capture re-runs its flush,
+        so events kept across an outage drain on an idle desktop); it never stops the run."""
         while not stop.is_set():
             await self.beat("running")
+            try:
+                on_tick()
+            except Exception as exc:
+                TICK_FAILED(log, error=type(exc).__name__)
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(stop.wait(), interval_s)
         await self.beat("stopping")

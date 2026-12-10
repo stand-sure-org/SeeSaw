@@ -15,7 +15,9 @@ CI imports this module and skips the live tests. Everything here runs on the run
   apps (``NSApplicationActivationPolicyRegular``), to ``CaptureRuntime``.
 - ``build_live``: wires the real pieces: ``CaptureService(frames=pyobjc_ax.ax_frames(),
   trusted=pyobjc_ax.is_trusted)``, the observer host, the worker, the asyncio thread and the
-  bridge to an INJECTED ``RawPublisher`` (K9 builds the NATS one).
+  bridge to an INJECTED ``RawPublisher`` (K9 builds the NATS one). With ``crops.enabled``
+  (default false; K9a slice C) also the ``CropService`` and ``CropWorker``, after
+  ``accessory_app()``; disabled, ``pyobjc_crops`` and ScreenCaptureKit are never imported.
 """
 
 from __future__ import annotations
@@ -27,13 +29,31 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from seesaw.capture.adapters.registry import default_registry
+from seesaw.capture.adapters.registry import AdapterRegistry, default_registry
 from seesaw.capture.axreader import probe_trust
+from seesaw.capture.crops import CropService
 from seesaw.capture.ids import new_ulid
 from seesaw.capture.observer import AttachPolicy, AxObserverHost
-from seesaw.capture.ports import AppInfo, RawPublisher, SecureField, SecureInput
+from seesaw.capture.ports import (
+    AppInfo,
+    CropStore,
+    JpegEncoder,
+    RawPublisher,
+    Scrubber,
+    SecureField,
+    SecureInput,
+    WindowCapture,
+    WindowLocator,
+)
 from seesaw.capture.pyobjc_ax import ObserverHandle, PyObjCAxApi, ax_frames, is_trusted
-from seesaw.capture.runtime import AsyncBridge, CaptureRuntime, LoopThread, SystemClock, Worker
+from seesaw.capture.runtime import (
+    AsyncBridge,
+    CaptureRuntime,
+    CropWorker,
+    LoopThread,
+    SystemClock,
+    Worker,
+)
 from seesaw.capture.service import CaptureConfig, CaptureService
 from seesaw.privacy.denylist import Denylist
 from seesaw.privacy.scrubber import GitleaksScrubber
@@ -214,21 +234,67 @@ class LiveCapture:
     factory: PyObjCObserverFactory
     loop_thread: LoopThread
     watcher: WorkspaceWatcher
+    bridge: AsyncBridge
+    crops: CropService | None = None
+    """K8 crops, only when ``crops.enabled`` (default false)."""
+    crop_worker: CropWorker | None = None
+    owns_loop: bool = True
+    """False when the caller made (and stops) the asyncio thread (``run_capture``)."""
     stop_event: threading.Event = field(default_factory=threading.Event)
 
     def start(self) -> list[AppInfo]:
-        self.loop_thread.start()
+        if self.owns_loop:
+            self.loop_thread.start()
         self.worker.start()
+        if self.crop_worker is not None:
+            self.crop_worker.start()
         return self.watcher.start()
 
     def run(self) -> None:
         """Spin the run loop until ``stop_event`` is set (call on the run-loop thread)."""
         self.runloop.run(self.stop_event)
 
-    def close(self) -> None:
+    def stop_producers(self) -> None:
+        """Stop what makes events: NSWorkspace notifications, the AX worker, the crop worker.
+        The asyncio thread keeps running, so what is queued can still be flushed."""
         self.watcher.stop()
         self.worker.stop()
-        self.loop_thread.stop()
+        if self.crop_worker is not None:
+            self.crop_worker.stop()
+
+    def close(self) -> None:
+        self.stop_producers()
+        if self.owns_loop:
+            self.loop_thread.stop()
+
+
+@dataclass(frozen=True, slots=True)
+class CropEdges:
+    """The PyObjC pieces of a ``CropService`` (``pyobjc_crops``)."""
+
+    screen_recording: Callable[[], bool]
+    locate: WindowLocator
+    capturer: WindowCapture
+    encoder: JpegEncoder
+
+
+def live_crop_edges() -> CropEdges:
+    """Imports ``pyobjc_crops`` (and so ScreenCaptureKit and Quartz) now: call it only with
+    crops enabled, and only after ``accessory_app()`` (ScreenCaptureKit and CoreGraphics
+    abort on ``CGS_REQUIRE_INIT`` without NSApplication; DESIGN 6 "Note for K9")."""
+    from seesaw.capture.pyobjc_crops import (
+        AxWindowLocator,
+        ImageIOJpeg,
+        SCKWindowCapture,
+        screen_recording_granted,
+    )
+
+    return CropEdges(
+        screen_recording=screen_recording_granted,
+        locate=AxWindowLocator(),
+        capturer=SCKWindowCapture(),
+        encoder=ImageIOJpeg(),
+    )
 
 
 def build_live(
@@ -240,40 +306,102 @@ def build_live(
     policy: AttachPolicy | None = None,
     denylist: Denylist | None = None,
     trust_poll_s: float = 1.0,
+    scrubber: Scrubber | None = None,
+    adapters: AdapterRegistry | None = None,
+    store: Callable[[LoopThread], CropStore] | None = None,
+    loop_thread: LoopThread | None = None,
+    crop_edges: Callable[[], CropEdges] = live_crop_edges,
 ) -> LiveCapture:
     """Wire the live capture on the calling (run-loop) thread. ``publisher`` is given the
     asyncio thread and returns the ``RawPublisher`` to flush to: K9 passes the NATS one;
-    the K6 bench passes a measuring one. Nothing here builds a NATS client."""
-    accessory_app()
+    the K6 bench passes a measuring one. Nothing here builds a NATS client.
+
+    ``scrubber``, ``adapters`` (``CaptureSettings.registry()``: the owner's overrides and
+    private-window markers) and ``denylist`` default to the built-ins. ``loop_thread``, if
+    given, is the caller's: ``LiveCapture`` neither starts nor stops it. With
+    ``config.crops.enabled`` (default false) a ``CropService`` and its worker are built
+    after ``accessory_app()``, with the same adapters and the service's live denylist, and
+    ``store`` (required then) gives the bridge its ``CropStore``. With crops disabled
+    nothing here imports ``pyobjc_crops`` or ScreenCaptureKit."""
+    config = config or CaptureConfig()
+    if config.crops.enabled and store is None:
+        raise ValueError("crops are enabled but no crop store was given")
+    accessory_app()  # first: before any AX, ScreenCaptureKit or CoreGraphics use
     api = PyObjCAxApi()
     frames = ax_frames()
     clock = SystemClock()
     runloop = CFRunLoopRun()
     factory = PyObjCObserverFactory()
-    loop_thread = LoopThread()
+    owns_loop = loop_thread is None
+    loop_thread = loop_thread or LoopThread()
+    adapters = adapters or default_registry()
+    crops: CropService | None = None
+    service: CaptureService | None = None
+
+    def live_denylist() -> Denylist:
+        assert service is not None  # noqa: S101 - set below, before any crop request
+        return service.denylist
+
+    if config.crops.enabled:
+        edges = crop_edges()
+        crops = CropService(
+            config=config.crops,
+            adapters=adapters,
+            frames=frames,
+            secure_input=secure_input,
+            secure_field=secure_field,
+            denylist=live_denylist,
+            screen_recording=edges.screen_recording,
+            locate=edges.locate,
+            capturer=edges.capturer,
+            encoder=edges.encoder,
+            clock=clock,
+            new_id=new_ulid,
+        )
     service = CaptureService(
         reader=frames.reader(),
-        adapters=default_registry(),
+        adapters=adapters,
         observers=_Pending(),
-        scrubber=GitleaksScrubber(),
+        scrubber=scrubber or GitleaksScrubber(),
         clock=clock,
         secure_input=secure_input,
         secure_field=secure_field,
         new_id=new_ulid,
         denylist=denylist or Denylist.default(),
-        config=config or CaptureConfig(),
+        config=config,
         frames=frames,
         trusted=is_trusted,
         trust_probe=partial(probe_trust, api),
+        crops=None if crops is None else crops.request,
     )
-    bridge = AsyncBridge(service, publisher(loop_thread), loop_thread.loop)
+    bridge = AsyncBridge(
+        service,
+        publisher(loop_thread),
+        loop_thread.loop,
+        crops=crops,
+        store=None if crops is None or store is None else store(loop_thread),
+    )
     worker = Worker(service, clock=clock, on_queued=bridge.notify, trust_poll_s=trust_poll_s)
+    crop_worker = None if crops is None else CropWorker(crops, on_ready=bridge.notify)
     host = AxObserverHost(api, factory, runloop, worker, policy=policy or AttachPolicy())
     service.set_observers(host)
     runtime = CaptureRuntime(service, worker)
     host.connect(runtime.ax_notification, service.observer_failed)
     watcher = WorkspaceWatcher(runtime)
-    return LiveCapture(service, host, worker, runtime, runloop, factory, loop_thread, watcher)
+    return LiveCapture(
+        service=service,
+        host=host,
+        worker=worker,
+        runtime=runtime,
+        runloop=runloop,
+        factory=factory,
+        loop_thread=loop_thread,
+        watcher=watcher,
+        bridge=bridge,
+        crops=crops,
+        crop_worker=crop_worker,
+        owns_loop=owns_loop,
+    )
 
 
 class _Pending:

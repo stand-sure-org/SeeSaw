@@ -1,0 +1,25 @@
+# SeeSaw capture configuration (K9a). Every section is optional; a missing file means defaults.
+
+[denylist]
+extra = ["com.example.Diary", "com.example.Bank"]
+
+[adapters.overrides]
+"com.example.ChromiumFork" = "browser"
+"com.example.NativeEditor" = "generic"
+
+[browser]
+extra_title_markers = ["sekrit mode"]
+
+[limits]
+text_bytes = 4096
+title_chars = 256
+document_chars = 512
+url_chars = 1024
+
+[crops]
+enabled = false
+min_interval_s = 10.0
+
+[nats]
+url = "nats://127.0.0.1:4333"
+heartbeat_s = 15.0

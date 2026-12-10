@@ -1,0 +1,431 @@
+"""Capture configuration: ``~/Library/Application Support/SeeSaw/capture.toml`` (K9a).
+
+The owner's file, mode 600, read with stdlib ``tomllib``. Every section is optional and a
+missing file means the defaults. The NATS password never comes from the file: it is read from
+``SEESAW_NATS_CAPTURE_PASSWORD`` only (a ``password`` key is an unknown key).
+
+Rules (owner decisions, provisional):
+
+- An unknown key or a bad value is a ``ConfigError`` (the CLI exits 2). The message names the
+  key, never the value: a value can be anything, including a secret pasted into the wrong
+  place. TOML and UTF-8 errors give only a position.
+- Add-only: ``[denylist] extra`` adds to the built-in denylist and ``[browser]
+  extra_title_markers`` to the built-in private-window markers; neither can remove a
+  built-in entry. An override cannot route a built-in browser to an adapter without the
+  private-window check.
+- A denylist hot reload (``reload_denylist``) starts from the built-in default every time,
+  and on any failure keeps the last good denylist.
+
+What the settings map onto, unchanged: ``service.CaptureConfig`` (limits, crops),
+``Denylist.default().with_extra`` and ``default_registry(overrides, browser_title_markers=)``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import stat
+import tomllib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from seesaw.capture.adapters.browser import CHROMIUM_BUNDLE_IDS, SAFARI_BUNDLE_IDS
+from seesaw.capture.adapters.registry import (
+    ADAPTER_IDS,
+    BROWSER_ADAPTER_IDS,
+    AdapterRegistry,
+    default_registry,
+)
+from seesaw.capture.build import Limits
+from seesaw.capture.crops import CropConfig
+from seesaw.capture.service import CaptureConfig
+from seesaw.log import EVENTS, MAX_FIELD_STR
+from seesaw.nats.accounts import CAPTURE
+from seesaw.privacy.denylist import Denylist
+from seesaw.settings import ConfigError, check_range
+
+log = logging.getLogger(__name__)
+
+LOADED = EVENTS.define(
+    4027,
+    "capture_config_loaded",
+    logging.INFO,
+    "capture config: {denylist_extra} denylist additions, {overrides} adapter overrides, "
+    "{markers} extra browser markers, crops enabled {crops}",
+)
+RELOADED = EVENTS.define(
+    4028,
+    "capture_denylist_reloaded",
+    logging.INFO,
+    "denylist reloaded: {entries} entries ({extra} from config)",
+)
+RELOAD_FAILED = EVENTS.define(
+    4029,
+    "capture_denylist_reload_failed",
+    logging.WARNING,
+    "denylist reload failed ({error}: {reason}); keeping the last good denylist",
+)
+
+DEFAULT_URL = "nats://127.0.0.1:4222"
+"""Loopback by address, not ``localhost`` (DESIGN 9.3)."""
+PASSWORD_ENV = CAPTURE.auth_env
+FILE_NAME = "capture.toml"
+MAX_FILE_BYTES = 64 * 1024
+MAX_BUNDLE_ID_CHARS = 255
+"""The raw contract's ``app.bundle_id`` limit."""
+MAX_DENYLIST_EXTRA = 1024
+MAX_MARKERS = 32
+MAX_MARKER_CHARS = 64
+MAX_URL_CHARS = 2048
+_KEY_SHOWN = 64
+"""Longest key echoed in a message (a key is named, but never at any length)."""
+
+_DEFAULT_LIMITS = Limits()
+_DEFAULT_CROPS = CropConfig()
+_LIMIT_KEYS = ("text_bytes", "title_chars", "document_chars", "url_chars")
+"""Each 1..its FR-009 default: the owner can lower a limit, never raise it past the default
+(which the raw contract and the gate's budget assume)."""
+CROP_INTERVAL_S = (1.0, 3600.0)
+HEARTBEAT_S = (0.1, 3600.0)
+
+_SCHEMA: Mapping[str, frozenset[str]] = {
+    "denylist": frozenset({"extra"}),
+    "adapters": frozenset({"overrides"}),
+    "browser": frozenset({"extra_title_markers"}),
+    "limits": frozenset(_LIMIT_KEYS),
+    "crops": frozenset({"enabled", "min_interval_s"}),
+    "nats": frozenset({"url", "heartbeat_s"}),
+}
+_BUILT_IN_BROWSERS = frozenset(b.casefold() for b in (*CHROMIUM_BUNDLE_IDS, *SAFARI_BUNDLE_IDS))
+
+
+@dataclass(frozen=True, slots=True)
+class NatsSettings:
+    url: str = DEFAULT_URL
+    heartbeat_s: float = 30.0
+    """Capture heartbeat interval on ``seesaw.ops.v1.health.capture`` (AC7.2)."""
+    password: str = field(default="", repr=False)
+    """From ``SEESAW_NATS_CAPTURE_PASSWORD`` only (``load``); never in the file."""
+
+
+_DEFAULT_NATS = NatsSettings()
+
+
+@dataclass(frozen=True, slots=True)
+class CaptureSettings:
+    """Everything in ``capture.toml``, validated. ``load`` adds the password."""
+
+    denylist_extra: tuple[str, ...] = ()
+    adapter_overrides: tuple[tuple[str, str], ...] = ()
+    """(bundle id, adapter id) pairs, in file order."""
+    browser_title_markers: tuple[str, ...] = ()
+    limits: Limits = Limits()  # noqa: RUF009 - frozen dataclass, safe as a default
+    crops: CropConfig = CropConfig()  # noqa: RUF009 - frozen dataclass, safe as a default
+    nats: NatsSettings = NatsSettings()
+
+    def capture_config(self) -> CaptureConfig:
+        return CaptureConfig(limits=self.limits, crops=self.crops)
+
+    def denylist(self) -> Denylist:
+        """The built-in default plus this file's additions (add-only)."""
+        return Denylist.default().with_extra(self.denylist_extra)
+
+    def registry(self) -> AdapterRegistry:
+        return default_registry(
+            dict(self.adapter_overrides), browser_title_markers=self.browser_title_markers
+        )
+
+
+def default_path() -> Path:
+    return Path.home() / "Library" / "Application Support" / "SeeSaw" / FILE_NAME
+
+
+def load(path: Path, env: Mapping[str, str], *, url: str | None = None) -> CaptureSettings:
+    """``read_settings`` plus the password from ``env``; ``url`` (the CLI's ``--url``) wins
+    over the file. Raises ``ConfigError`` before anything starts."""
+    settings = read_settings(path)
+    password = env.get(PASSWORD_ENV, "")
+    if not password:
+        raise ConfigError(f"set {PASSWORD_ENV} (e.g. via fnox exec)")
+    nats = replace(
+        settings.nats,
+        password=password,
+        url=settings.nats.url if url is None else _url(url, "--url"),
+    )
+    settings = replace(settings, nats=nats)
+    LOADED(
+        log,
+        denylist_extra=len(settings.denylist_extra),
+        overrides=len(settings.adapter_overrides),
+        markers=len(settings.browser_title_markers),
+        crops=settings.crops.enabled,
+    )
+    return settings
+
+
+def read_settings(path: Path, *, missing_ok: bool = True) -> CaptureSettings:
+    """The file's settings, without the password. A missing file means the defaults (unless
+    ``missing_ok`` is False). The file must be a regular file of at most 64 KiB, owned by
+    this user, with no group or other access (mode 600 or stricter)."""
+    text = _read_text(path, missing_ok=missing_ok)
+    return CaptureSettings() if text is None else parse(text)
+
+
+def reload_denylist(path: Path, last_good: Denylist) -> tuple[Denylist, bool]:
+    """A denylist hot reload: ``(denylist, True)`` built from the built-in default plus the
+    file's ``[denylist] extra``, or ``(last_good, False)`` if the file is missing, unreadable
+    or invalid anywhere. Starting from the default every time means no file and no
+    ``last_good`` can lift a built-in entry. Pure: no threads, no observers."""
+    try:
+        settings = read_settings(path, missing_ok=False)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, ConfigError) else "unexpected"
+        RELOAD_FAILED(log, error=type(exc).__name__, reason=reason[:MAX_FIELD_STR])
+        return last_good, False
+    denylist = settings.denylist()
+    RELOADED(log, entries=len(denylist.bundle_ids), extra=len(settings.denylist_extra))
+    return denylist, True
+
+
+# --- reading ------------------------------------------------------------------------------------
+
+
+def _read_text(path: Path, *, missing_ok: bool) -> str | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # NONBLOCK: a FIFO cannot hang us
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise ConfigError(f"{FILE_NAME} is missing") from None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {FILE_NAME} ({type(exc).__name__})") from None
+    try:
+        st = os.fstat(fd)  # the file we opened, not whatever the path names by now
+        if not stat.S_ISREG(st.st_mode):
+            raise ConfigError(f"{FILE_NAME} must be a regular file")
+        if st.st_mode & 0o077:
+            raise ConfigError(f"{FILE_NAME} must be mode 600 (no access for group or others)")
+        if st.st_uid != os.getuid():
+            raise ConfigError(f"{FILE_NAME} must be owned by the user running capture")
+        data = b""
+        while len(data) <= MAX_FILE_BYTES and (chunk := os.read(fd, MAX_FILE_BYTES + 1)):
+            data += chunk
+    except OSError as exc:
+        raise ConfigError(f"cannot read {FILE_NAME} ({type(exc).__name__})") from None
+    finally:
+        os.close(fd)
+    if len(data) > MAX_FILE_BYTES:
+        raise ConfigError(f"{FILE_NAME} is larger than {MAX_FILE_BYTES // 1024} KiB")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{FILE_NAME} is not UTF-8") from None
+
+
+def parse(text: str) -> CaptureSettings:
+    """Validate a ``capture.toml`` document (no file checks, no password)."""
+    try:
+        doc = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        m = re.search(r"line (\d+), column (\d+)", str(exc))
+        where = f" (line {m[1]}, column {m[2]})" if m else ""
+        raise ConfigError(f"{FILE_NAME} is not valid TOML{where}") from None
+    _known(doc, frozenset(_SCHEMA), "")
+    sections: dict[str, dict[str, Any]] = {}
+    for name in _SCHEMA:
+        table = doc.get(name, {})
+        if not isinstance(table, dict):
+            raise ConfigError(f"{name} must be a table")
+        _known(table, _SCHEMA[name], f"{name}.")
+        sections[name] = table
+    limits = sections["limits"]
+    crops = sections["crops"]
+    nats = sections["nats"]
+    return CaptureSettings(
+        denylist_extra=_strings(
+            sections["denylist"].get("extra", []),
+            "denylist.extra",
+            max_items=MAX_DENYLIST_EXTRA,
+            max_chars=MAX_BUNDLE_ID_CHARS,
+        ),
+        adapter_overrides=_overrides(sections["adapters"].get("overrides", {})),
+        browser_title_markers=_strings(
+            sections["browser"].get("extra_title_markers", []),
+            "browser.extra_title_markers",
+            max_items=MAX_MARKERS,
+            max_chars=MAX_MARKER_CHARS,
+        ),
+        limits=Limits(
+            **{
+                k: _int(limits, k, "limits.", getattr(_DEFAULT_LIMITS, k), lo=1)
+                for k in _LIMIT_KEYS
+            }
+        ),
+        crops=CropConfig(
+            enabled=_bool(crops, "enabled", "crops.", _DEFAULT_CROPS.enabled),
+            min_interval_s=_float(
+                crops, "min_interval_s", "crops.", _DEFAULT_CROPS.min_interval_s, CROP_INTERVAL_S
+            ),
+        ),
+        nats=NatsSettings(
+            url=_url(nats["url"], "nats.url") if "url" in nats else DEFAULT_URL,
+            heartbeat_s=_float(
+                nats, "heartbeat_s", "nats.", _DEFAULT_NATS.heartbeat_s, HEARTBEAT_S
+            ),
+        ),
+    )
+
+
+def render(settings: CaptureSettings) -> str:
+    """``settings`` as a ``capture.toml`` that ``parse`` reads back equal (never the
+    password). For the install script (K9b) and the round-trip test."""
+    s = settings
+    lines = [
+        "[denylist]",
+        f"extra = {_toml_list(s.denylist_extra)}",
+        "",
+        "[adapters.overrides]",
+        *(f"{_toml_str(b)} = {_toml_str(a)}" for b, a in s.adapter_overrides),
+        "",
+        "[browser]",
+        f"extra_title_markers = {_toml_list(s.browser_title_markers)}",
+        "",
+        "[limits]",
+        *(f"{k} = {getattr(s.limits, k)}" for k in _LIMIT_KEYS),
+        "",
+        "[crops]",
+        f"enabled = {'true' if s.crops.enabled else 'false'}",
+        f"min_interval_s = {float(s.crops.min_interval_s)!r}",
+        "",
+        "[nats]",
+        f"url = {_toml_str(s.nats.url)}",
+        f"heartbeat_s = {float(s.nats.heartbeat_s)!r}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+# --- validators (messages name the key, never the value) ---------------------------------------
+
+
+def _shown(key: str) -> str:
+    cut = "".join(c if c.isprintable() else "?" for c in key[:_KEY_SHOWN])
+    return cut + ("..." if len(key) > _KEY_SHOWN else "")
+
+
+def _known(table: Mapping[str, Any], allowed: frozenset[str], prefix: str) -> None:
+    for key in table:
+        if key not in allowed:
+            hint = f" (the password comes from {PASSWORD_ENV} only)" if key == "password" else ""
+            raise ConfigError(f"unknown key '{prefix}{_shown(key)}'{hint}")
+
+
+def _text_ok(value: str, max_chars: int) -> bool:
+    return bool(value.strip()) and len(value) <= max_chars and value.isprintable()
+
+
+def _strings(value: object, name: str, *, max_items: int, max_chars: int) -> tuple[str, ...]:
+    rule = f"{name} must be a list of at most {max_items} non-empty strings of at most "
+    rule += f"{max_chars} printable characters"
+    if not isinstance(value, list) or len(value) > max_items:
+        raise ConfigError(rule)
+    for item in value:
+        if not isinstance(item, str) or not _text_ok(item, max_chars):
+            raise ConfigError(rule)
+    return tuple(item.strip() for item in value)
+
+
+def _overrides(value: object) -> tuple[tuple[str, str], ...]:
+    name = "adapters.overrides"
+    if not isinstance(value, dict):
+        raise ConfigError(f"{name} must be a table")
+    seen: set[str] = set()
+    out: list[tuple[str, str]] = []
+    for bundle_id, adapter_id in value.items():
+        if isinstance(adapter_id, dict):
+            raise ConfigError(
+                f'{name}: quote each bundle id, e.g. "com.example.App" = "browser" '
+                "(an unquoted dotted key is read as nested tables)"
+            )
+        if not _text_ok(bundle_id, MAX_BUNDLE_ID_CHARS):
+            raise ConfigError(f"{name} has a key that is not a bundle id")
+        key = f'{name}."{_shown(bundle_id)}"'
+        if not isinstance(adapter_id, str) or adapter_id not in ADAPTER_IDS:
+            raise ConfigError(f"{key} names an unknown adapter (one of {sorted(ADAPTER_IDS)})")
+        folded = bundle_id.strip().casefold()
+        if folded in seen:
+            raise ConfigError(f"{name} repeats {key} (bundle ids are case-insensitive)")
+        seen.add(folded)
+        if folded in _BUILT_IN_BROWSERS and adapter_id not in BROWSER_ADAPTER_IDS:
+            raise ConfigError(
+                f"{key} would drop the private-window check: a built-in browser may only map "
+                f"to {' or '.join(sorted(BROWSER_ADAPTER_IDS))}"
+            )
+        out.append((bundle_id.strip(), adapter_id))
+    return tuple(out)
+
+
+def _int(table: Mapping[str, Any], key: str, prefix: str, default: int, *, lo: int) -> int:
+    """At least ``lo``, at most ``default`` (a limit can be lowered, never raised)."""
+    if key not in table:
+        return default
+    value = table[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{prefix}{key} must be an integer")
+    return check_range(f"{prefix}{key}", value, lo=lo, hi=default)
+
+
+def _float(
+    table: Mapping[str, Any],
+    key: str,
+    prefix: str,
+    default: float,
+    bounds: tuple[float, float],
+) -> float:
+    if key not in table:
+        return default
+    value = table[key]
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ConfigError(f"{prefix}{key} must be a number")
+    return check_range(f"{prefix}{key}", float(value), lo=bounds[0], hi=bounds[1])
+
+
+def _bool(table: Mapping[str, Any], key: str, prefix: str, default: bool) -> bool:
+    if key not in table:
+        return default
+    value = table[key]
+    if not isinstance(value, bool):
+        raise ConfigError(f"{prefix}{key} must be true or false")
+    return value
+
+
+def _url(value: object, name: str) -> str:
+    rule = f"{name} must be a nats:// or tls:// URL with a host"
+    if not isinstance(value, str) or len(value) > MAX_URL_CHARS or not value.isprintable():
+        raise ConfigError(rule)
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+        _ = parts.port
+    except ValueError:
+        raise ConfigError(rule) from None
+    if "@" in parts.netloc:
+        raise ConfigError(f"{name} must not carry credentials (the password comes from env)")
+    if parts.scheme not in ("nats", "tls") or not host:
+        raise ConfigError(rule)
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise ConfigError(rule)
+    return value
+
+
+def _toml_str(value: str) -> str:
+    """A TOML basic string: JSON's escaping is a subset of TOML's for printable text."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _toml_list(values: Sequence[str]) -> str:
+    return "[" + ", ".join(_toml_str(v) for v in values) + "]"

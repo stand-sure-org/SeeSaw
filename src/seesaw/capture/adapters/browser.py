@@ -97,6 +97,7 @@ CHROMIUM_TITLE_SUFFIXES: tuple[str, ...] = ("private",)
 """Matched only as the title's last word after a separator (``Page - Private``, ``(Private)``),
 so "Private equity" or "private key rotation" in a page title does not trigger it."""
 SAFARI_BUNDLE_IDS: tuple[str, ...] = ("com.apple.Safari", "com.apple.SafariTechnologyPreview")
+SAFARI_TITLE_MARKERS: tuple[str, ...] = ("private browsing",)
 
 WAKE_ATTRIBUTE = "AXManualAccessibility"
 WEB_AREA = "AXWebArea"
@@ -421,6 +422,6 @@ def chromium_adapter(**kw: object) -> BrowserAdapter:
 
 def safari_adapter(**kw: object) -> BrowserAdapter:
     """Safari (WebKit): no wake; its private windows' title marker is "Private Browsing"."""
-    kw.setdefault("title_markers", ("private browsing",))
+    kw.setdefault("title_markers", SAFARI_TITLE_MARKERS)
     kw.setdefault("title_suffixes", ())
     return BrowserAdapter("safari", wake=False, **kw)  # type: ignore[arg-type]

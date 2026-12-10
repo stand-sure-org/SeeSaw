@@ -12,6 +12,8 @@ from capture_fakes import TERMINAL, FakeAdapter, FakePublisher, rig
 
 from seesaw.capture.adapters.generic import GenericAdapter
 from seesaw.capture.adapters.registry import (
+    ADAPTER_IDS,
+    BROWSER_ADAPTER_IDS,
     NATIVE_IDE_BUNDLE_IDS,
     WEB_IDE_BUNDLE_IDS,
     AdapterRegistry,
@@ -123,6 +125,7 @@ def test_default_registry_falls_back_to_generic() -> None:
         "com.apple.safaritechnologypreview": "safari",
         "com.microsoft.vscode": "generic-web",
         "com.google.antigravity-ide": "generic-web",
+        "abnerworks.typora": "generic-web",
         "com.jetbrains.rider": "generic",
         "com.jetbrains.goland": "generic",
         "com.jetbrains.pycharm": "generic",
@@ -223,6 +226,7 @@ def test_parent_timeout_in_an_unknown_app_publishes_nothing_and_is_counted() -> 
     [
         ("com.microsoft.VSCode", "generic-web"),
         ("com.google.antigravity-ide", "generic-web"),
+        ("abnerworks.Typora", "generic-web"),  # K9a: read from the installed Info.plist
         ("com.jetbrains.rider", "generic"),
         ("com.jetbrains.goland", "generic"),
         ("com.jetbrains.pycharm", "generic"),
@@ -289,3 +293,50 @@ def test_address_bar_in_an_unknown_browser_is_dropped_through_the_service() -> N
     assert pub.sent == []
     assert r.service.counters()["unsupported_browser"] == 1
     assert "AXValue" not in field.reads
+
+
+# --- K9a: the ids config may name, and the owner's extra private-window markers -------------
+
+
+def test_adapter_ids_are_exactly_the_ids_the_default_registry_can_hand_out() -> None:
+    registry = default_registry()
+    assert frozenset(registry.routes.values()) | {"generic"} == ADAPTER_IDS
+    assert frozenset({"browser", "safari"}) == BROWSER_ADAPTER_IDS
+
+
+def _private(adapter: object, title: str) -> bool:
+    web = FakeNode(role="AXWebArea", attrs={"AXURL": "https://example.com/"})
+    reader = FakeAxReader(window=window(title, kids=[web]), element=web)
+    ex = adapter.extract(reader, 7)  # type: ignore[attr-defined]
+    assert ex is not None
+    return bool(ex.private)
+
+
+def test_extra_title_markers_make_a_window_private_in_every_browser_adapter() -> None:
+    registry = default_registry(browser_title_markers=("sekrit mode",))
+    assert _private(registry("com.google.Chrome"), "Docs - Sekrit Mode")
+    assert _private(registry("com.apple.Safari"), "Sekrit Mode - Start Page")
+    assert not _private(registry("com.google.Chrome"), "Docs - Sekrit")
+
+
+@pytest.mark.parametrize(
+    ("bundle_id", "title"),
+    [
+        ("com.google.Chrome", "New Incognito Tab"),
+        ("com.google.Chrome", "Docs - InPrivate"),
+        ("com.google.Chrome", "Docs - Private"),
+        ("com.brave.Browser", "Private Window"),
+        ("com.apple.Safari", "Private Browsing"),
+    ],
+)
+def test_extra_markers_never_remove_a_default_marker(bundle_id: str, title: str) -> None:
+    """Add-only (owner decision K9a): configuring markers keeps every built-in one."""
+    registry = default_registry(browser_title_markers=("sekrit mode", "incognitoish"))
+    assert _private(registry(bundle_id), title)
+
+
+@pytest.mark.parametrize("marker", ["", "   ", "\t"])
+def test_a_blank_extra_marker_is_refused(marker: str) -> None:
+    """A blank marker would match every title: refused, never silently applied."""
+    with pytest.raises(ValueError, match="blank"):
+        default_registry(browser_title_markers=(marker,))

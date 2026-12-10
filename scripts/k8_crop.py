@@ -3,7 +3,9 @@
     uv run python scripts/k8_crop.py [--keep]
 
 It opens a private TextEdit on an empty temporary document (title, no text: the generic
-adapter says ``degraded``, so a crop is due), then runs the real pipeline twice:
+adapter says ``degraded``, so a crop is due), brings it to the front (a window opened in
+the background is never shown, and ScreenCaptureKit refuses it), then runs the real
+pipeline twice:
 
 1. With the default config (``crops.enabled`` false): no crop may be taken; the capture
    port must not be called at all.
@@ -103,6 +105,41 @@ class Result:
     jpegs: list[Path] = field(default_factory=list)
     visuals: list[dict[str, Any]] = field(default_factory=list)
     quality: float = 0.0
+
+
+SETTLED_PT = 200.0  # a window ``open -g`` never showed is ~110x113 pt; a shown one is larger
+
+
+def bring_to_front(pid: int, timeout_s: float = 5.0) -> bool:
+    """Activate TextEdit and wait until its focused window has been shown.
+
+    ``open -g`` leaves a placeholder window (~110x113 pt, never composited) that
+    ScreenCaptureKit refuses with -3811. In production a crop only follows a real
+    activation, so the check activates TextEdit once, before both halves. False if its
+    focused window is not shown in time. (Not ``NSWorkspace.frontmostApplication`` or
+    ``isActive``: without a running main loop those are cached and go stale.)"""
+    import AppKit
+    import Quartz
+
+    from seesaw.capture.pyobjc_ax import ax_frames
+    from seesaw.capture.pyobjc_crops import AxWindowLocator
+
+    app = AppKit.NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if app is None:
+        return False
+    app.activateWithOptions_(0)
+    locate, reader = AxWindowLocator(), ax_frames().reader
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        wid = locate(reader(), pid)
+        if wid is not None:
+            only = Quartz.kCGWindowListOptionIncludingWindow
+            infos = Quartz.CGWindowListCopyWindowInfo(only, wid)
+            bounds = infos[0]["kCGWindowBounds"] if infos else {}
+            if min(bounds.get("Width", 0), bounds.get("Height", 0)) >= SETTLED_PT:
+                return True
+        time.sleep(0.1)
+    return False
 
 
 def crop_once(pid: int, out_dir: Path, *, enabled: bool) -> Result:
@@ -239,6 +276,10 @@ def main(argv: list[str] | None = None) -> int:
         doc = Path(d) / "SeeSaw K8 crop probe.txt"
         doc.write_text("")  # no text: the frame is degraded, so a crop is due
         with ax_live.textedit(doc) as pid:
+            print("bringing TextEdit to the front (it takes focus from this terminal)")
+            if not bring_to_front(pid):
+                print("TextEdit's window was not shown in time; run this again", file=sys.stderr)
+                return 2
             default = crop_once(pid, out_dir, enabled=False)
             live = crop_once(pid, out_dir, enabled=True)
     report(default)

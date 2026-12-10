@@ -51,6 +51,7 @@ def test_live_textedit_crop_within_limits_and_none_by_default(tmp_path: Path) ->
         doc = Path(d) / "SeeSaw K8 crop probe.txt"
         doc.write_text("")
         with ax_live.textedit(doc) as pid:
+            assert k8.bring_to_front(pid), "TextEdit's window was not shown in time"
             default = k8.crop_once(pid, tmp_path, enabled=False)
             live = k8.crop_once(pid, tmp_path, enabled=True)
     k8.report(default)

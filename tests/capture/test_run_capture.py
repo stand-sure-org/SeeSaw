@@ -793,3 +793,73 @@ def test_the_backoff_defaults_are_bounded() -> None:
     deps = CaptureDeps(config_path=Path("x"))
     assert deps.wait_for_nats is False
     assert 0 < deps.wait_first_s <= deps.wait_max_s <= 30.0
+
+
+# --- what counts as a rejected password (only real rejections; a slow handshake retries) --
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "nats: 'Authorization Violation'",
+        "nats: 'User Authentication Expired'",
+        "nats: 'User Authentication Revoked'",
+    ],
+)
+def test_a_real_rejection_is_an_auth_error(text: str) -> None:
+    assert capture_app._is_auth_error(nats.errors.Error(text)) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["nats: 'Authentication Timeout'", "nats: no servers available for connection", ""],
+)
+def test_an_authentication_timeout_is_not_an_auth_error(text: str) -> None:
+    assert capture_app._is_auth_error(nats.errors.Error(text)) is False
+
+
+def _connect_reporting(monkeypatch: pytest.MonkeyPatch, errors: list[str]) -> list[str]:
+    """``nats_connect`` faked: each attempt reports the next error text through
+    ``on_error`` and fails with NoServersError; once they run out it returns a connection."""
+    attempts: list[str] = []
+
+    async def fake(*_: object, on_error: Callable[[Exception], None], **__: object) -> str:
+        if errors:
+            text = errors.pop(0)
+            attempts.append(text)
+            on_error(nats.errors.Error(text))
+            raise nats.errors.NoServersError()
+        attempts.append("ok")
+        return "connection"
+
+    monkeypatch.setattr(capture_app, "nats_connect", fake)
+    return attempts
+
+
+def _nats_settings() -> NatsSettings:
+    return NatsSettings(url="nats://127.0.0.1:4222", password="x")  # noqa: S106 - a fake
+
+
+def test_a_rejected_password_raises_auth_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    _connect_reporting(monkeypatch, ["nats: 'Authorization Violation'"])
+    with pytest.raises(capture_app.NatsAuthRejected):
+        asyncio.run(capture_app.connect_nats(_nats_settings(), lambda: None))
+
+
+def test_waiting_retries_an_authentication_timeout_until_connected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts = _connect_reporting(monkeypatch, ["nats: 'Authentication Timeout'"])
+
+    async def go() -> object:
+        return await capture_app.connect_until_up(
+            capture_app.connect_nats,
+            _nats_settings(),
+            lambda: None,
+            asyncio.Event(),
+            first_s=0.001,
+            max_s=0.001,
+        )
+
+    assert asyncio.run(go()) == "connection"
+    assert attempts == ["nats: 'Authentication Timeout'", "ok"]

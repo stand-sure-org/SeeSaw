@@ -200,11 +200,20 @@ def default_scrubber() -> Scrubber:
     return GitleaksScrubber()
 
 
+_AUTH_REJECTIONS = (
+    "authorization violation",
+    "user authentication expired",
+    "user authentication revoked",
+)
+"""nats-server's -ERR texts for a refused login. Not "Authentication Timeout": that is a
+slow handshake, which ``--wait-for-nats`` must retry like any late server."""
+
+
 def _is_auth_error(exc: Exception) -> bool:
     """nats-py reports a refused login as a plain ``nats.errors.Error`` through the error
     callback ("nats: 'Authorization Violation'"), then raises ``NoServersError``."""
     text = str(exc).lower()
-    return "authorization violation" in text or "authentication" in text
+    return any(r in text for r in _AUTH_REJECTIONS)
 
 
 class _StartErrors:

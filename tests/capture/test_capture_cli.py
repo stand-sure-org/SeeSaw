@@ -259,3 +259,21 @@ def test_the_app_bundle_entry_runs_capture_waiting_for_nats() -> None:
     assert shim.ARGV == ("capture", "--wait-for-nats")
     main = (init.parent / "__main__.py").read_text()
     assert "main(list(ARGV))" in main
+
+
+def test_seesaw_log_file_sends_the_json_lines_to_a_rotated_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The LaunchAgents set SEESAW_LOG_FILE: launchd never rotates StandardErrorPath."""
+
+    def fake(config: CaptureSettings, deps: CaptureDeps) -> int:
+        capture_app.STOPPED(capture_app.log, code=0)
+        return 0
+
+    log_file = tmp_path / "capture.log"
+    monkeypatch.setenv("SEESAW_LOG_FILE", str(log_file))
+    monkeypatch.setattr(capture_app, "run_capture", fake)
+    assert run() == 0
+    assert "capture_stopped" not in capsys.readouterr().err
+    (line,) = [ln for ln in log_file.read_text().splitlines() if "capture_stopped" in ln]
+    assert json.loads(line)["event"] == "capture_stopped"

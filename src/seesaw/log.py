@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import json
 import logging
+import logging.handlers
 import math
 import string
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -97,6 +99,37 @@ class EventRegistry:
 
 EVENTS = EventRegistry()
 """The process-wide registry used by SeeSaw modules."""
+
+
+LOG_FILE_ENV = "SEESAW_LOG_FILE"
+LOG_MAX_BYTES_ENV = "SEESAW_LOG_MAX_BYTES"
+LOG_MAX_BYTES = 10 * 1024 * 1024
+LOG_BACKUPS = 4
+"""At most 5 x 10 MiB per process: launchd's StandardErrorPath is never rotated, and
+newsyslog renaming a file launchd holds open would not stop the writes (K9b)."""
+_MAX_BYTES_CAP = 1024 * 1024 * 1024
+
+
+def output_handler(env: Mapping[str, str]) -> logging.Handler:
+    """Where ``seesaw gate`` and ``seesaw capture`` write their JSON lines: a size-rotated
+    file when ``SEESAW_LOG_FILE`` is an absolute path (the LaunchAgents set it), else
+    stderr. ``SEESAW_LOG_MAX_BYTES`` tunes the bound; a bad value means the default."""
+    path = env.get(LOG_FILE_ENV, "")
+    handler: logging.Handler
+    if path.startswith("/"):
+        try:
+            max_bytes = int(env.get(LOG_MAX_BYTES_ENV, LOG_MAX_BYTES))
+        except ValueError:
+            max_bytes = LOG_MAX_BYTES
+        if not 0 < max_bytes <= _MAX_BYTES_CAP:
+            max_bytes = LOG_MAX_BYTES
+        handler = logging.handlers.RotatingFileHandler(
+            path, maxBytes=max_bytes, backupCount=LOG_BACKUPS, encoding="utf-8"
+        )
+    else:
+        handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(JsonFormatter())
+    return handler
 
 
 class JsonFormatter(logging.Formatter):

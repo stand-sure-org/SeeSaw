@@ -200,3 +200,54 @@ def test_nfr_s4_non_finite_float_rejected(registry, caplog, value):
     with pytest.raises(TypeError, match="ratio"):
         ev(logger, ratio=value)
     assert caplog.records == []
+
+
+# --- K9b: bounded log files for the LaunchAgents ----------------------------------------------
+
+
+def test_without_a_log_file_the_handler_is_stderr():
+    import sys
+
+    h = log.output_handler({})
+    assert isinstance(h, logging.StreamHandler)
+    assert h.stream is sys.stderr
+    assert isinstance(h.formatter, log.JsonFormatter)
+
+
+def test_a_log_file_rotates_at_its_size_bound(tmp_path):
+    path = tmp_path / "capture.log"
+    h = log.output_handler({log.LOG_FILE_ENV: str(path), log.LOG_MAX_BYTES_ENV: "2000"})
+    logger = logging.getLogger("seesaw.test_rotation")
+    logger.propagate = False
+    logger.addHandler(h)
+    logger.setLevel(logging.INFO)
+    try:
+        for i in range(200):
+            logger.info("line %d", i)
+    finally:
+        logger.removeHandler(h)
+        h.close()
+    files = sorted(p.name for p in tmp_path.iterdir())
+    assert files[0] == "capture.log"
+    assert 1 < len(files) <= 1 + log.LOG_BACKUPS
+    assert all(p.stat().st_size <= 2000 for p in tmp_path.iterdir())
+    json.loads(path.read_text().splitlines()[-1])
+
+
+def test_the_default_bound_is_small():
+    assert log.LOG_MAX_BYTES * (1 + log.LOG_BACKUPS) <= 64 * 1024 * 1024
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "x", "99999999999"])
+def test_a_bad_size_falls_back_to_the_default(tmp_path, value):
+    env = {log.LOG_FILE_ENV: str(tmp_path / "a.log"), log.LOG_MAX_BYTES_ENV: value}
+    h = log.output_handler(env)
+    try:
+        assert h.maxBytes == log.LOG_MAX_BYTES
+    finally:
+        h.close()
+
+
+def test_a_relative_log_file_is_ignored():
+    h = log.output_handler({log.LOG_FILE_ENV: "relative.log"})
+    assert not isinstance(h, logging.FileHandler)

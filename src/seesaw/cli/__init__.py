@@ -58,15 +58,14 @@ def _gate(url: str | None) -> int:
     from seesaw.gate.app import serve
     from seesaw.gate.config import ConfigError, GateConfig
     from seesaw.gate.nats_ports import GateNotProvisionedError
-    from seesaw.log import JsonFormatter
+    from seesaw.log import output_handler
 
     try:
         config = GateConfig.from_env(os.environ, url=url)
     except ConfigError as e:
         print(f"seesaw gate: {e}", file=sys.stderr)
         return 2
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(JsonFormatter())
+    handler = output_handler(os.environ)  # SEESAW_LOG_FILE: rotated file, else stderr
     logger = logging.getLogger("seesaw")
     logger.addHandler(handler)
     previous = logger.level
@@ -84,6 +83,7 @@ def _gate(url: str | None) -> int:
         return 1
     finally:
         logger.removeHandler(handler)
+        handler.close()
         logger.setLevel(previous)
 
 
@@ -105,7 +105,7 @@ def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = 
     from seesaw.capture import app
     from seesaw.capture.config import ConfigError, default_path, load
     from seesaw.fnox import PasswordUnavailable
-    from seesaw.log import JsonFormatter
+    from seesaw.log import output_handler
 
     path = Path(config_path) if config_path else default_path()
     try:
@@ -116,8 +116,7 @@ def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = 
     except PasswordUnavailable as e:
         print(f"seesaw capture: password unavailable ({e.cause})", file=sys.stderr)
         return EXIT_PASSWORD
-    handler = logging.StreamHandler(sys.stderr)
-    handler.setFormatter(JsonFormatter())
+    handler = output_handler(os.environ)  # SEESAW_LOG_FILE: rotated file, else stderr
     logger = logging.getLogger("seesaw")
     logger.addHandler(handler)
     previous = logger.level
@@ -130,6 +129,7 @@ def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = 
         return 1
     finally:
         logger.removeHandler(handler)
+        handler.close()
         logger.setLevel(previous)
 
 

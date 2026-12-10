@@ -1361,8 +1361,8 @@ Decisions that follow:
   - creates the directories at 0700;
   - writes `capture.toml` at 0600 through `seesaw init-config` (crops off, never overwritten);
   - rebuilds the gate venv from a hash-pinned `uv export`;
-  - verifies the app's signature, then replaces it atomically.
-  Bootout then bootstrap runs only with `--load`, and `--dry-run` prints the steps. Uninstall keeps the app, venv, config and logs. CI's shellcheck now covers `scripts/`.
+  - replaces the app safely: it verifies the source, copies it to `<app>.new` beside the old one and verifies the copy. If capture is loaded, it boots capture out (with or without `--load`; capture imports from its bundle). Then it renames the old app to `<app>.old`, renames the new one into place and removes the old one. A failure or signal between the renames puts the old app back, and the next install recovers from a kill.
+  The plists are written after that. Bootout then bootstrap runs only with `--load`, and `--dry-run` prints the steps in order. Uninstall keeps the app, venv, config and logs. CI's shellcheck now covers `scripts/`.
 - **`seesaw doctor [--json] [--wait S]`** (AC7.1). An OK, INFO, WARN or FAIL checklist; it exits non-zero on any FAIL. It **never publishes**, every subprocess has a timeout, and it prints no secrets. Checks:
   - config mode, owner and settings, and that the scrubber compiles;
   - both LaunchAgents loaded, running and not crash-looping; E1 status (autostart passes only as RunAtLoad with exactly `KeepAlive {Crashed: true}`);

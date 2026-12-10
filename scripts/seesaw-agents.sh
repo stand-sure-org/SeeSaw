@@ -10,20 +10,29 @@
 #   1. ~/Library/Application Support/SeeSaw and ~/Library/Logs/SeeSaw, mode 700.
 #   2. The gate's own venv, ~/Library/Application Support/SeeSaw/venv, from uv.lock
 #      (`uv export --frozen`, hashes required), plus this checkout's seesaw (no deps).
-#   3. With --app: copy the signed capture bundle (scripts/build-capture-app.sh) to
-#      ~/Applications/SeeSaw Capture.app, replacing the old one; without it, that bundle
-#      must already be there. TCC grants follow the signature, not the path or the hash.
+#   3. With --app: replace ~/Applications/SeeSaw Capture.app with the signed capture bundle
+#      (scripts/build-capture-app.sh); without it, that bundle must already be there. TCC
+#      grants follow the signature, not the path or the hash. The replacement:
+#        a. codesign --verify the source, copy it to "<dest>.new" beside the old app, and
+#           verify the copy;
+#        b. if capture is loaded, `launchctl bootout` it now (with or without --load): it
+#           imports lazily from its bundle, so it must not run while the bundle changes;
+#        c. rename the old app to "<dest>.old", rename "<dest>.new" to the destination,
+#           and remove "<dest>.old".
+#      A failure or a signal between the two renames puts "<dest>.old" back, and the next
+#      install recovers one left by a kill, so the destination always holds a whole app.
 #   4. capture.toml (mode 600, defaults, crops off) via `seesaw init-config`, only if missing.
 #   5. Both plists rendered from packaging/launchd/ into ~/Library/LaunchAgents. Capture has
 #      no RunAtLoad and no KeepAlive (E1 pending) unless --enable-capture-autostart.
-#   6. Only with --load: for each agent, `launchctl bootout` (if loaded), then `bootstrap`.
-#      Without --load nothing is (re)loaded: a loaded agent keeps its old definition.
+#   6. Only with --load: for each agent, `launchctl bootout` (if still loaded), then
+#      `bootstrap`. Without --load nothing is (re)loaded: a loaded agent keeps its old
+#      definition, and a capture stopped in step 3b stays stopped.
 #
 # uninstall: bootout both agents and remove their plists. The app, the venv, capture.toml and
 # the logs stay (listed at the end).
 #
 # --dry-run prints every command that would change something, and changes nothing.
-# Tools come from PATH (launchctl, uv, ditto, codesign), so tests can stub them.
+# Tools come from PATH (launchctl, uv, ditto, codesign, mv), so tests can stub them.
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true # bash 5.2: & in a replacement stays literal
 
@@ -39,6 +48,8 @@ VENV="$SUPPORT/venv"
 SEESAW="$VENV/bin/seesaw"
 AGENTS="$HOME/Library/LaunchAgents"
 APP_DEST="$HOME/Applications/$APP_NAME.app"
+APP_NEW="$APP_DEST.new" # siblings: same directory, so each swap step is one rename
+APP_OLD="$APP_DEST.old"
 CAPTURE_EXE="$APP_DEST/Contents/MacOS/$APP_NAME"
 DOMAIN="gui/$(id -u)"
 
@@ -48,6 +59,8 @@ AUTOSTART=0
 APP_SRC=""
 FNOX=/opt/homebrew/bin/fnox
 STAGING=""
+SWAPPING=0
+CAPTURE_STOPPED=0
 
 die() {
   echo "seesaw-agents: $*" >&2
@@ -117,7 +130,17 @@ install_venv() {
   run uv pip install --python "$VENV/bin/python" --no-deps --reinstall-package seesaw "$ROOT"
 }
 
+# The old app set aside during a swap; if the destination is missing, it goes back.
+restore_app() {
+  if [ ! -e "$APP_DEST" ] && [ -e "$APP_OLD" ]; then
+    run mv -- "$APP_OLD" "$APP_DEST"
+  fi
+}
+
+# Step 3. Every change to the destination is a rename within ~/Applications.
 install_app() {
+  restore_app # a swap a kill interrupted
+  [ ! -e "$APP_OLD" ] || run rm -rf -- "$APP_OLD"
   if [ -z "$APP_SRC" ]; then
     [ -x "$CAPTURE_EXE" ] || [ "$DRY_RUN" = 1 ] ||
       die "no capture app at $APP_DEST: build it (scripts/build-capture-app.sh), then pass --app"
@@ -127,19 +150,36 @@ install_app() {
   case "$APP_SRC" in *.app | *.app/) ;; *) die "--app must be a .app bundle" ;; esac
   codesign --verify --deep --strict "$APP_SRC" || die "--app: codesign --verify failed"
   run mkdir -p "$HOME/Applications"
-  local staged="$APP_DEST.new"
-  [ ! -e "$staged" ] || run rm -rf -- "$staged"
-  run ditto "$APP_SRC" "$staged"
-  if [ -e "$APP_DEST" ]; then
-    run rm -rf -- "$APP_DEST"
+  [ ! -e "$APP_NEW" ] || run rm -rf -- "$APP_NEW"
+  run ditto "$APP_SRC" "$APP_NEW"
+  if ! run codesign --verify --deep --strict "$APP_NEW"; then
+    run rm -rf -- "$APP_NEW"
+    die "--app: the copy at $APP_NEW failed codesign --verify; nothing replaced"
   fi
-  run mv -- "$staged" "$APP_DEST"
+  if is_loaded "$CAPTURE_LABEL"; then
+    run launchctl bootout "$DOMAIN/$CAPTURE_LABEL"
+    CAPTURE_STOPPED=1
+  fi
+  local had_old=0
+  SWAPPING=1 # from here until the new app is in place, the EXIT trap runs restore_app
+  if [ -e "$APP_DEST" ]; then
+    run mv -- "$APP_DEST" "$APP_OLD"
+    had_old=1
+  fi
+  if ! run mv -- "$APP_NEW" "$APP_DEST"; then
+    die "could not move $APP_NEW into place; putting the old app back" # on_exit does
+  fi
+  SWAPPING=0
+  if [ "$had_old" = 1 ]; then
+    run rm -rf -- "$APP_OLD"
+  fi
 }
 
 install_plist() {
   local label="$1" template="$2" staging="$3"
   render "$template" "$staging/$label.plist"
-  if [ "$LOAD" = 1 ] && is_loaded "$label"; then
+  if [ "$LOAD" = 1 ] && is_loaded "$label" &&
+    ! { [ "$label" = "$CAPTURE_LABEL" ] && [ "$CAPTURE_STOPPED" = 1 ]; }; then
     run launchctl bootout "$DOMAIN/$label"
   fi
   run install -m 644 "$staging/$label.plist" "$AGENTS/$label.plist"
@@ -148,10 +188,19 @@ install_plist() {
   fi
 }
 
+on_exit() {
+  if [ "$SWAPPING" = 1 ]; then
+    restore_app
+  fi
+  rm -rf -- "$STAGING"
+}
+
 cmd_install() {
   STAGING=$(mktemp -d "${TMPDIR:-/tmp}/seesaw-agents.XXXXXX")
-  # shellcheck disable=SC2064 # expand now: the path is fixed
-  trap "rm -rf '$STAGING'" EXIT
+  trap on_exit EXIT
+  trap 'exit 130' INT # make sure a signal goes through on_exit
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   for p in "$HOME" "$FNOX" "$APP_DEST"; do xml_safe "$p"; done
   case "$FNOX" in /*) ;; *) die "--fnox must be an absolute path" ;; esac
   [ -x "$FNOX" ] || echo "seesaw-agents: warning: $FNOX is not executable (the gate needs it)" >&2
@@ -173,6 +222,9 @@ cmd_install() {
   echo
   if [ "$LOAD" = 0 ]; then
     echo "Files written; nothing (re)loaded. Load with: $0 install --load"
+    if [ "$CAPTURE_STOPPED" = 1 ]; then
+      echo "Note: capture was stopped (booted out) to replace its app; it stays unloaded until --load."
+    fi
   fi
   if [ "$AUTOSTART" = 0 ]; then
     echo "Capture auto-start is OFF (E1 pending): start it once with"

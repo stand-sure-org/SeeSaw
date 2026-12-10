@@ -55,6 +55,14 @@ fi
 )
 
 DITTO = STUB + 'cp -R "$1" "$2"\n'
+# mv -- SRC DST: logged, then really moved; FAKE_MV_FAIL=SRC makes that one rename fail.
+MV = (
+    STUB
+    + '[ "$2" = "${FAKE_MV_FAIL:-}" ] && exit 1\n'
+    # FAKE_MV_KILL=SRC: SIGTERM the script mid-swap and "succeed" without moving anything.
+    + 'if [ "$2" = "${FAKE_MV_KILL:-}" ]; then kill -TERM "$PPID"; exit 0; fi\n'
+    + 'exec /bin/mv "$@"\n'
+)
 CODESIGN = STUB + 'exit "${FAKE_CODESIGN_EXIT:-0}"\n'
 
 
@@ -64,8 +72,20 @@ class Rig:
     log: Path
     env: dict[str, str]
 
-    def run(self, *args: str, loaded: str = "", codesign: int = 0) -> subprocess.CompletedProcess:
-        env = self.env | {"FAKE_LOADED": loaded, "FAKE_CODESIGN_EXIT": str(codesign)}
+    def run(
+        self,
+        *args: str,
+        loaded: str = "",
+        codesign: int = 0,
+        mv_fail: str = "",
+        mv_kill: str = "",
+    ) -> subprocess.CompletedProcess:
+        env = self.env | {
+            "FAKE_LOADED": loaded,
+            "FAKE_CODESIGN_EXIT": str(codesign),
+            "FAKE_MV_FAIL": mv_fail,
+            "FAKE_MV_KILL": mv_kill,
+        }
         return subprocess.run(  # noqa: S603 - our own script, fixed arguments
             ["/bin/bash", str(SCRIPT), *args],  # macOS: bash 3.2, as the owner runs it
             env=env,
@@ -80,6 +100,16 @@ class Rig:
             return []
         rows = [ln.split(" ") for ln in self.log.read_text().splitlines()]
         return [r for r in rows if not tool or r[0] == tool]
+
+    def lines(self, *tools: str) -> list[str]:
+        """Raw stub-log lines (paths here have spaces) of the given tools, in order;
+        launchctl's read-only ``print`` left out."""
+        if not self.log.exists():
+            return []
+        rows = self.log.read_text().splitlines()
+        return [
+            r for r in rows if r.split(" ", 1)[0] in tools and not r.startswith("launchctl print")
+        ]
 
     def launchctl_changes(self) -> list[list[str]]:
         return [r for r in self.calls("launchctl") if r[1] != "print"]
@@ -125,6 +155,7 @@ def rig(tmp_path: Path) -> Rig:
         ("uv", UV),
         ("ditto", DITTO),
         ("codesign", CODESIGN),
+        ("mv", MV),
     ):
         _stub(bin_dir, name, body)
     # The venv's seesaw (uv is a stub, so it builds nothing): the real CLI, this interpreter.
@@ -325,3 +356,116 @@ def test_status_only_reads(rig: Rig) -> None:
     assert "state = running" in done.stdout
     assert "not loaded" in done.stdout
     assert rig.launchctl_changes() == []
+
+
+# --- replacing the app while capture runs (review: stop first, swap by rename) ------------
+
+
+def _swap_rig(rig: Rig) -> tuple[Path, str, str, str]:
+    src = rig.fake_app(rig.home.parent / "build")
+    (src / "Contents" / "v2").write_text("new")
+    old = rig.fake_app(rig.home / "Applications")
+    (old / "Contents" / "v1").write_text("old")
+    dest = str(rig.app)
+    return src, dest, f"{dest}.new", f"{dest}.old"
+
+
+def test_a_loaded_capture_is_stopped_after_the_copy_is_verified_and_before_the_swap(
+    rig: Rig,
+) -> None:
+    src, dest, new, old = _swap_rig(rig)
+    done = _install(rig, "--app", str(src), "--load", loaded=CAPTURE)
+    assert done.returncode == 0, done.stderr
+    uid = os.getuid()
+    agents = rig.agents
+    assert rig.lines("ditto", "codesign", "launchctl", "mv") == [
+        f"codesign --verify --deep --strict {src}",
+        f"ditto {src} {new}",
+        f"codesign --verify --deep --strict {new}",
+        f"launchctl bootout gui/{uid}/{CAPTURE}",
+        f"mv -- {dest} {old}",
+        f"mv -- {new} {dest}",
+        f"launchctl bootstrap gui/{uid} {agents}/{GATE}.plist",
+        f"launchctl bootstrap gui/{uid} {agents}/{CAPTURE}.plist",
+    ]
+    assert (rig.app / "Contents" / "v2").read_text() == "new"
+    assert not (rig.app / "Contents" / "v1").exists()
+    assert not Path(new).exists()
+    assert not Path(old).exists()
+
+
+def test_the_dry_run_shows_the_same_order(rig: Rig) -> None:
+    src, dest, new, old = _swap_rig(rig)
+    done = _install(rig, "--dry-run", "--app", str(src), "--load", loaded=CAPTURE)
+    assert done.returncode == 0, done.stderr
+    tools = ("ditto", "codesign", "launchctl", "mv", "rm")
+    planned = [
+        argv
+        for ln in done.stdout.splitlines()
+        if ln.startswith("would run: ")
+        and (argv := shlex.split(ln.removeprefix("would run: ")))[0] in tools
+    ]
+    domain = f"gui/{os.getuid()}"
+    assert planned == [
+        ["ditto", str(src), new],
+        ["codesign", "--verify", "--deep", "--strict", new],
+        ["launchctl", "bootout", f"{domain}/{CAPTURE}"],
+        ["mv", "--", dest, old],
+        ["mv", "--", new, dest],
+        ["rm", "-rf", "--", old],
+        ["launchctl", "bootstrap", domain, str(rig.agents / f"{GATE}.plist")],
+        ["launchctl", "bootstrap", domain, str(rig.agents / f"{CAPTURE}.plist")],
+    ]
+    assert rig.launchctl_changes() == []
+    assert (rig.app / "Contents" / "v1").exists()
+
+
+def test_without_load_a_running_capture_is_still_stopped_before_the_swap(rig: Rig) -> None:
+    src, *_ = _swap_rig(rig)
+    done = _install(rig, "--app", str(src), loaded=CAPTURE)
+    assert done.returncode == 0, done.stderr
+    uid = os.getuid()
+    assert rig.launchctl_changes() == [["launchctl", "bootout", f"gui/{uid}/{CAPTURE}"]]
+    assert "capture was stopped" in done.stdout
+
+
+def test_an_unloaded_capture_is_not_booted_out(rig: Rig) -> None:
+    src, *_ = _swap_rig(rig)
+    assert _install(rig, "--app", str(src)).returncode == 0
+    assert rig.launchctl_changes() == []
+
+
+def test_a_copy_that_fails_verification_leaves_capture_and_the_old_app_alone(rig: Rig) -> None:
+    src, _, new, _ = _swap_rig(rig)
+    done = _install(rig, "--app", str(src), "--load", loaded=CAPTURE, codesign=1)
+    assert done.returncode == 1
+    assert rig.launchctl_changes() == []
+    assert (rig.app / "Contents" / "v1").exists()
+    assert not Path(new).exists()
+
+
+def test_a_failed_swap_puts_the_old_app_back(rig: Rig) -> None:
+    src, _, new, old = _swap_rig(rig)
+    done = _install(rig, "--app", str(src), "--load", loaded=CAPTURE, mv_fail=new)
+    assert done.returncode != 0
+    assert (rig.app / "Contents" / "v1").read_text() == "old"
+    assert not Path(old).exists()
+    assert not any(c[1] == "bootstrap" for c in rig.launchctl_changes())
+
+
+def test_an_interrupted_swap_is_recovered_by_the_next_install(rig: Rig) -> None:
+    _, dest, _, old = _swap_rig(rig)
+    Path(dest).rename(old)  # killed between the two renames
+    done = _install(rig)
+    assert done.returncode == 0, done.stderr
+    assert (rig.app / "Contents" / "v1").read_text() == "old"
+    assert not Path(old).exists()
+
+
+def test_a_signal_between_the_renames_puts_the_old_app_back(rig: Rig) -> None:
+    src, _, new, old = _swap_rig(rig)
+    done = _install(rig, "--app", str(src), "--load", loaded=CAPTURE, mv_kill=new)
+    assert done.returncode == 143
+    assert (rig.app / "Contents" / "v1").read_text() == "old"
+    assert not Path(old).exists()
+    assert not any(c[1] == "bootstrap" for c in rig.launchctl_changes())

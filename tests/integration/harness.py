@@ -57,6 +57,7 @@ class Server:
     passwords: dict[str, str]
     proc: subprocess.Popen[bytes]
     log: Path
+    http: int = 0
 
     @property
     def url(self) -> str:
@@ -100,6 +101,14 @@ def _start(tmp: Path, users: tuple[User, ...], passwords: dict[str, str]) -> Ser
         f"jetstream {{ store_dir: {str(store)!r}, max_file_store: 4GB, max_memory_store: 64MB }}\n"
         f"accounts {{\n{render_accounts(passwords, users=users)}\n}}\n"
     )
+    proc = _launch(conf, log, http)
+    if proc is None:
+        return None
+    return Server(port=port, passwords=passwords, proc=proc, log=log, http=http)
+
+
+def _launch(conf: Path, log: Path, http: int) -> subprocess.Popen[bytes] | None:
+    """Start nats-server on ``conf`` and wait for JetStream; None on a port bind race."""
     proc = subprocess.Popen(  # noqa: S603 - fixed binary, config we wrote
         [NATS_SERVER, "-c", str(conf), "-l", str(log)],
         stdout=subprocess.DEVNULL,
@@ -111,7 +120,7 @@ def _start(tmp: Path, users: tuple[User, ...], passwords: dict[str, str]) -> Ser
         try:
             with urllib.request.urlopen(health, timeout=1) as r:
                 if r.status == 200:
-                    break
+                    return proc
         except OSError:
             pass
         if proc.poll() is not None or time.monotonic() > deadline:
@@ -121,7 +130,15 @@ def _start(tmp: Path, users: tuple[User, ...], passwords: dict[str, str]) -> Ser
                 return None
             pytest.fail(f"nats-server did not start:\n{log.read_text() if log.exists() else ''}")
         time.sleep(0.05)
-    return Server(port=port, passwords=passwords, proc=proc, log=log)
+
+
+def restart_server(server: Server) -> None:
+    """Start a stopped server again with the same config: the same ports, JetStream store
+    and passwords, so a client's reconnect reaches it (K9a: an outage mid-stream)."""
+    proc = _launch(server.log.parent / "nats.conf", server.log, server.http)
+    if proc is None:
+        pytest.fail("nats-server did not restart: its port was taken meanwhile")
+    server.proc = proc
 
 
 def stop_server(server: Server) -> None:

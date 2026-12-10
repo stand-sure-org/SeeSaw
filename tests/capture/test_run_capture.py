@@ -1,0 +1,604 @@
+"""K9a slice C: ``run_capture`` over fakes (no NATS server, no macOS).
+
+The edges come in through ``CaptureDeps``: a fake connection (JetStream publishes and core
+heartbeats recorded in one ordered log), ``FakeLive`` (a real service, worker and bridge; a
+faked run loop) and a fake signal installer. Covered here:
+
+- start order: scrubber rules and the denylist before any connection; a rules error or a
+  failed connect raises before anything else is built;
+- raw events go out through JetStream with ``Nats-Msg-Id`` under the capture API prefix;
+- an event kept across an outage goes out on reconnect, and on a heartbeat tick;
+- the stop path: producers stop, a final bounded drain, a ``stopping`` beat, the connection
+  flushed and closed, signals restored, exit 0; an overrun exits 1;
+- the denylist hot reload (poll) only adds, and keeps the last good one on a bad file;
+- the real signal installer.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+import signal
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import nats.errors
+import pytest
+from live_fakes import APP, FakeLive, fake_live_builder
+
+from seesaw.capture import app as capture_app
+from seesaw.capture.app import CaptureDeps, DenylistWatcher, install_stop_signals, run_capture
+from seesaw.capture.config import CaptureSettings, NatsSettings
+from seesaw.nats.accounts import API_PREFIX
+from seesaw.nats.topology import HEALTH_CAPTURE, TOPOLOGY
+from seesaw.privacy.denylist import Denylist
+from seesaw.privacy.rules import RulesError
+
+PASSWORD = "pw-" + secrets.token_hex(4)
+
+
+class PassScrubber:
+    version = "fake-1"
+
+    def scrub(self, value: str) -> tuple[str, dict[str, int]]:
+        return value, {}
+
+
+class FakeJs:
+    def __init__(self, log: list[tuple[str, Any]]) -> None:
+        self.log = log
+        self.fail: BaseException | None = None
+        self.raw: list[tuple[str, bytes, str, dict[str, str]]] = []
+
+    async def publish(
+        self, subject: str, data: bytes, *, stream: str, headers: dict[str, str]
+    ) -> None:
+        if self.fail is not None:
+            raise self.fail
+        self.raw.append((subject, data, stream, headers))
+        self.log.append(("raw", headers["Nats-Msg-Id"]))
+
+
+class FakeNc:
+    def __init__(self, log: list[tuple[str, Any]]) -> None:
+        self.log = log
+        self.js = FakeJs(log)
+        self.js_kwargs: dict[str, Any] = {}
+        self.beats: list[dict[str, Any]] = []
+        self.closed = False
+        self.hang_close = False
+
+    def jetstream(self, **kwargs: Any) -> FakeJs:
+        self.js_kwargs = kwargs
+        self.log.append(("jetstream", kwargs.get("prefix")))
+        return self.js
+
+    async def publish(self, subject: str, data: bytes) -> None:
+        assert subject == HEALTH_CAPTURE
+        doc = json.loads(data)
+        self.beats.append(doc)
+        self.log.append(("beat", doc["status"]))
+
+    async def flush(self, timeout: float = 10) -> None:
+        self.log.append(("flush", None))
+
+    async def close(self) -> None:
+        if self.hang_close:
+            await asyncio.sleep(3600)
+        self.closed = True
+        self.log.append(("close", None))
+
+
+class Rig:
+    def __init__(
+        self,
+        tmp_path: Path,
+        *,
+        on_run: Callable[[FakeLive], None] | None = None,
+        heartbeat_s: float = 3600.0,
+        connect_error: BaseException | None = None,
+        scrubber_error: BaseException | None = None,
+        shutdown_timeout_s: float = 10.0,
+    ) -> None:
+        self.log: list[tuple[str, Any]] = []
+        self.nc = FakeNc(self.log)
+        self.made: list[FakeLive] = []
+        self.on_reconnected: Callable[[], None] | None = None
+        self.connect_settings: NatsSettings | None = None
+        self.stop: Callable[[], None] | None = None
+        self.restored = 0
+        self.settings = CaptureSettings(
+            nats=NatsSettings(heartbeat_s=heartbeat_s, password=PASSWORD),
+        )
+        self.config_path = tmp_path / "capture.toml"
+        builder = fake_live_builder(self.made, on_run=on_run)
+
+        def scrubber() -> PassScrubber:
+            self.log.append(("scrubber", None))
+            if scrubber_error is not None:
+                raise scrubber_error
+            return PassScrubber()
+
+        async def connect(settings: NatsSettings, on_reconnected: Callable[[], None]) -> FakeNc:
+            self.log.append(("connect", None))
+            self.connect_settings = settings
+            self.on_reconnected = on_reconnected
+            if connect_error is not None:
+                raise connect_error
+            return self.nc
+
+        def build(req: Any) -> FakeLive:
+            self.log.append(("build_live", None))
+            return builder(req)
+
+        def install(stop: Callable[[], None]) -> Callable[[], None]:
+            self.log.append(("signals", None))
+            self.stop = stop
+
+            def restore() -> None:
+                self.restored += 1
+
+            return restore
+
+        self.deps = CaptureDeps(
+            config_path=self.config_path,
+            scrubber=scrubber,
+            connect=connect,
+            build_live=build,
+            install_signals=install,
+            reload_poll_s=0.02,
+            shutdown_timeout_s=shutdown_timeout_s,
+        )
+
+    def run(self) -> int:
+        return run_capture(self.settings, self.deps)
+
+    @property
+    def live(self) -> FakeLive:
+        return self.made[0]
+
+    def names(self) -> list[str]:
+        return [name for name, _ in self.log]
+
+
+def wait_for(pred: Callable[[], bool], timeout_s: float = 5.0) -> bool:
+    end = time.monotonic() + timeout_s
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.005)
+    return False
+
+
+def asyncio_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "asyncio" and t.is_alive()]
+
+
+# --- start order -------------------------------------------------------------------------------
+
+
+def test_a_rules_error_raises_before_any_connection(tmp_path: Path) -> None:
+    before = len(asyncio_threads())
+    r = Rig(tmp_path, scrubber_error=RulesError("rule x: regex did not compile"))
+    with pytest.raises(RulesError):
+        r.run()
+    assert r.names() == ["scrubber"]
+    assert len(asyncio_threads()) == before
+
+
+def test_a_failed_first_connect_raises_and_builds_nothing(tmp_path: Path) -> None:
+    before = len(asyncio_threads())
+    r = Rig(tmp_path, connect_error=nats.errors.NoServersError())
+    with pytest.raises(nats.errors.NoServersError):
+        r.run()
+    assert r.names() == ["scrubber", "connect"]
+    assert r.made == []
+    assert wait_for(lambda: len(asyncio_threads()) == before)
+
+
+def test_start_order_and_the_capture_credentials(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    names = r.names()
+    order = ["scrubber", "connect", "jetstream", "build_live", "signals"]
+    assert [n for n in names if n in order] == order
+    assert names.index("beat") > names.index("build_live")  # the first beat after (e)
+    assert r.live.events[:2] == ["start", "run"]
+    assert r.nc.js_kwargs["prefix"] == API_PREFIX
+    assert r.connect_settings is not None
+    assert r.connect_settings.password == PASSWORD
+    assert r.live.request.denylist == r.settings.denylist()
+    assert isinstance(r.live.request.scrubber, PassScrubber)
+
+
+def test_the_live_capture_gets_the_settings_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's adapter overrides and private-window markers (fail open if dropped)."""
+    made: list[object] = []
+    real = CaptureSettings.registry
+
+    def spy(self: CaptureSettings) -> object:
+        made.append(real(self))
+        return made[-1]
+
+    monkeypatch.setattr(CaptureSettings, "registry", spy)
+
+    def script(live: FakeLive) -> None:
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    assert len(made) == 1
+    assert r.live.request.registry is made[0]
+
+
+def test_the_default_live_builder_forwards_every_privacy_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``build_live_capture`` (the Mac path every other test replaces) hands ``build_live``
+    the request's registry, denylist, scrubber, config, loop thread, publisher and store, and
+    the real secure-input and secure-field guards."""
+    import seesaw.capture.guards as guards
+    import seesaw.capture.pyobjc_runloop as runloop
+    from seesaw.capture.app import LiveRequest, build_live_capture
+    from seesaw.capture.crops import CropConfig
+    from seesaw.capture.runtime import LoopThread
+
+    class StubSecureInput:
+        def __call__(self) -> bool:
+            return True
+
+    seen: dict[str, Any] = {}
+
+    def recorder(publisher: Any, **kwargs: Any) -> str:
+        seen["publisher"] = publisher
+        seen.update(kwargs)
+        return "live"
+
+    monkeypatch.setattr(guards, "CarbonSecureInput", StubSecureInput)
+    monkeypatch.setattr(runloop, "build_live", recorder)
+    settings = CaptureSettings(crops=CropConfig(enabled=True))
+    loop_thread = LoopThread()
+    req = LiveRequest(
+        settings=settings,
+        publisher=object(),  # type: ignore[arg-type]
+        store=object(),  # type: ignore[arg-type]
+        loop_thread=loop_thread,
+        scrubber=PassScrubber(),
+        denylist=Denylist.default().with_extra(["com.example.Diary"]),
+        registry=settings.registry(),
+    )
+    assert build_live_capture(req) == "live"
+    assert seen["adapters"] is req.registry
+    assert seen["denylist"] is req.denylist
+    assert seen["scrubber"] is req.scrubber
+    assert seen["config"] == settings.capture_config()
+    assert seen["config"].crops.enabled is True
+    assert seen["loop_thread"] is loop_thread
+    assert seen["publisher"](loop_thread) is req.publisher
+    assert seen["store"](loop_thread) is req.store
+    assert isinstance(seen["secure_input"], StubSecureInput)
+    assert seen["secure_field"] is guards.focus_is_secure
+    loop_thread.loop.close()
+
+
+# --- publishing, retry after an outage --------------------------------------------------------
+
+
+def test_a_raw_event_goes_out_through_jetstream_with_its_msg_id(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        live.emit()
+        assert wait_for(lambda: len(r.nc.js.raw) == 1)
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    ((subject, data, stream, headers),) = r.nc.js.raw
+    doc = json.loads(data)
+    assert subject.startswith("seesaw.raw.v1.")
+    assert stream == TOPOLOGY.raw.name
+    assert headers == {"Nats-Msg-Id": doc["id"]}
+    assert doc["app"]["bundle_id"] == APP.bundle_id
+
+
+def _held_event(r: Rig, live: FakeLive) -> None:
+    """Emit one event while JetStream times out: it is kept, not dropped."""
+    r.nc.js.fail = nats.errors.TimeoutError()
+    live.emit()
+    assert wait_for(lambda: live.service.counters()["publish_deferred"] >= 1)
+    assert live.service.pending() == 1
+    r.nc.js.fail = None
+
+
+def test_a_reconnect_sends_what_was_kept_during_the_outage(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        _held_event(r, live)
+        time.sleep(0.2)
+        assert r.nc.js.raw == []  # nothing retries by itself (no tick: heartbeat_s is 1 h)
+        assert r.on_reconnected is not None
+        r.on_reconnected()
+        assert wait_for(lambda: len(r.nc.js.raw) == 1)
+        assert live.service.pending() == 0
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+
+
+def test_a_heartbeat_tick_sends_what_was_kept_on_an_idle_desktop(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        _held_event(r, live)
+        assert wait_for(lambda: len(r.nc.js.raw) == 1, timeout_s=3)  # no reconnect call
+        assert live.service.pending() == 0
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script, heartbeat_s=0.1)
+    assert r.run() == 0
+
+
+# --- stop ----------------------------------------------------------------------------------------
+
+
+def test_the_signal_handler_stops_cleanly_with_a_stopping_beat(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        assert r.stop is not None
+        r.stop()  # what SIGTERM/SIGINT call
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    names = r.names()
+    assert r.nc.beats[0]["status"] == "running"
+    assert r.nc.beats[-1]["status"] == "stopping"
+    assert names.index("flush") > len(names) - 1 - names[::-1].index("beat")
+    assert names[-1] == "close"
+    assert r.nc.closed
+    assert r.restored == 1
+    assert r.live.events[-1] == "close"
+    assert "stop_producers" in r.live.events
+
+
+def test_the_stop_path_drains_kept_events_before_the_stopping_beat(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        r.nc.js.fail = nats.errors.TimeoutError()
+        live.emit()
+        assert wait_for(lambda: live.service.counters()["publish_deferred"] >= 1)
+        r.nc.js.fail = None  # back, but nothing has notified the flush yet
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    names = r.names()
+    assert names.index("raw") < names.index("close")
+    stopping = [i for i, (n, s) in enumerate(r.log) if n == "beat" and s == "stopping"]
+    assert stopping
+    assert names.index("raw") < stopping[0]
+    assert r.nc.beats[-1]["outbox"]["text"] == 0
+
+
+def test_a_shutdown_that_overruns_exits_1(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    def script(live: FakeLive) -> None:
+        r.nc.hang_close = True
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script, shutdown_timeout_s=0.5)
+    started = time.monotonic()
+    assert r.run() == 1
+    assert time.monotonic() - started < 5
+    assert "capture_shutdown_timeout" in [getattr(x, "event", "") for x in caplog.records]
+    assert r.restored == 1
+
+
+def test_a_failing_final_drain_still_sends_stopping_and_closes(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        async def broken() -> None:
+            raise RuntimeError("flush bug")
+
+        live.drain = broken  # type: ignore[method-assign]
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    assert r.nc.beats[-1]["status"] == "stopping"
+    assert r.nc.closed
+
+
+def test_a_failing_signal_installer_still_stops_cleanly_and_exits_1(tmp_path: Path) -> None:
+    r = Rig(tmp_path)
+
+    def broken(stop: Callable[[], None]) -> Callable[[], None]:
+        raise ValueError("signal only works in main thread")
+
+    deps = CaptureDeps(
+        config_path=r.config_path,
+        scrubber=r.deps.scrubber,
+        connect=r.deps.connect,
+        build_live=r.deps.build_live,
+        install_signals=broken,
+    )
+    assert run_capture(r.settings, deps) == 1
+    assert r.nc.beats[-1]["status"] == "stopping"
+    assert r.nc.closed
+    assert "run" not in r.live.events
+
+
+def test_a_failure_after_connecting_closes_the_connection(tmp_path: Path) -> None:
+    r = Rig(tmp_path)
+
+    def broken(req: Any) -> FakeLive:
+        raise RuntimeError("AppKit said no")
+
+    deps = CaptureDeps(
+        config_path=r.config_path,
+        scrubber=r.deps.scrubber,
+        connect=r.deps.connect,
+        build_live=broken,
+        install_signals=r.deps.install_signals,
+    )
+    with pytest.raises(RuntimeError):
+        run_capture(r.settings, deps)
+    assert r.nc.closed
+    assert r.stop is None  # never got as far as the signal handlers
+
+
+# --- signals -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_the_real_installer_calls_stop_and_restores(sig: signal.Signals) -> None:
+    before = signal.getsignal(sig)
+    calls: list[int] = []
+    restore = install_stop_signals(lambda: calls.append(1))
+    try:
+        signal.raise_signal(sig)
+        assert calls == [1]
+    finally:
+        restore()
+    assert signal.getsignal(sig) == before
+
+
+# --- the denylist hot reload ----------------------------------------------------------------------
+
+
+class Submitting:
+    """The slice of a live capture the watcher uses, run inline."""
+
+    def __init__(self, denylist: Denylist) -> None:
+        self.denylist = denylist
+        self.submitted = 0
+
+    def submit(self, fn: Callable[[], None]) -> None:
+        self.submitted += 1
+        fn()
+
+    def set_denylist(self, denylist: Denylist) -> None:
+        self.denylist = denylist
+
+
+def write(path: Path, extra: list[str], *, stamp: int) -> None:
+    import os
+
+    path.write_text(f"[denylist]\nextra = {json.dumps(extra)}\n")
+    path.chmod(0o600)
+    os.utime(path, ns=(stamp, stamp))
+
+
+def watcher(path: Path, live: Submitting) -> DenylistWatcher:
+    return DenylistWatcher(path, live.denylist, submit=live.submit, apply=live.set_denylist)
+
+
+def test_a_changed_file_adds_its_entries(tmp_path: Path) -> None:
+    path = tmp_path / "capture.toml"
+    write(path, [], stamp=1_000_000_000)
+    live = Submitting(Denylist.default())
+    w = watcher(path, live)
+    assert w.check() is True  # the first check always reloads (an edit during start-up)
+    assert w.check() is False  # unchanged since then
+    write(path, ["com.example.Diary"], stamp=2_000_000_000)
+    assert w.check() is True
+    assert "com.example.Diary" in live.denylist
+    assert live.submitted == 2
+
+
+def test_an_edit_made_during_start_up_is_applied_by_the_first_check(tmp_path: Path) -> None:
+    """PR #40 review: the CLI loads the file long before the watcher exists (connect, the
+    live build). An entry added in between is already in the file at the watcher's start,
+    so the first check must reload, not treat the file as unchanged."""
+    path = tmp_path / "capture.toml"
+    write(path, ["com.example.secret"], stamp=1_000_000_000)
+    live = Submitting(Denylist.default())  # the denylist loaded before the edit
+    w = watcher(path, live)
+    assert w.check() is True
+    assert "com.example.secret" in live.denylist
+
+
+def test_the_watcher_checks_at_start_not_one_poll_later(tmp_path: Path) -> None:
+    path = tmp_path / "capture.toml"
+    write(path, ["com.example.secret"], stamp=1_000_000_000)
+    live = Submitting(Denylist.default())
+    w = watcher(path, live)
+
+    async def go() -> None:
+        stop = asyncio.Event()
+        task = asyncio.create_task(w.run(3600.0, stop))
+        await asyncio.sleep(0.05)
+        stop.set()
+        await task
+
+    asyncio.run(go())
+    assert "com.example.secret" in live.denylist
+
+
+def test_a_reload_only_ever_adds(tmp_path: Path) -> None:
+    path = tmp_path / "capture.toml"
+    write(path, [], stamp=1_000_000_000)
+    live = Submitting(Denylist.default())
+    w = watcher(path, live)
+    write(path, ["com.example.Diary"], stamp=2_000_000_000)
+    assert w.check() is True
+    write(path, ["com.example.Other"], stamp=3_000_000_000)  # Diary removed from the file
+    assert w.check() is True
+    assert "com.example.Diary" in live.denylist
+    assert "com.example.Other" in live.denylist
+
+
+def test_a_bad_file_keeps_the_last_good_denylist(tmp_path: Path) -> None:
+    path = tmp_path / "capture.toml"
+    write(path, ["com.example.Diary"], stamp=1_000_000_000)
+    live = Submitting(Denylist.default().with_extra(["com.example.Diary"]))
+    w = watcher(path, live)
+    path.write_text("[denylist\n")
+    import os
+
+    os.utime(path, ns=(2_000_000_000, 2_000_000_000))
+    assert w.check() is False
+    assert live.submitted == 0
+    assert "com.example.Diary" in live.denylist
+
+
+def test_a_missing_file_changes_nothing_and_its_return_reloads(tmp_path: Path) -> None:
+    path = tmp_path / "capture.toml"
+    live = Submitting(Denylist.default())
+    w = watcher(path, live)
+    assert w.check() is False
+    write(path, ["com.example.Diary"], stamp=2_000_000_000)
+    assert w.check() is True
+    path.unlink()
+    assert w.check() is False
+    assert "com.example.Diary" in live.denylist
+
+
+def test_run_capture_applies_a_reload_on_the_worker(tmp_path: Path) -> None:
+    def script(live: FakeLive) -> None:
+        write(r.config_path, ["com.example.Diary"], stamp=5_000_000_000)
+        assert wait_for(lambda: "com.example.Diary" in live.service.denylist)
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    write(r.config_path, [], stamp=1_000_000_000)
+    assert r.run() == 0
+
+
+def test_importing_the_app_loads_no_pyobjc_and_no_crop_module() -> None:
+    """``app`` is imported by the CLI on every ``seesaw capture``; PyObjC loads only in the
+    default live builder, and ``pyobjc_crops`` only with crops enabled."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, seesaw.capture.app;"
+        "bad = [m for m in ('objc', 'AppKit', 'ApplicationServices', 'CoreFoundation',"
+        " 'Quartz', 'ScreenCaptureKit', 'seesaw.capture.pyobjc_crops',"
+        " 'seesaw.capture.pyobjc_runloop') if m in sys.modules];"
+        "sys.exit(1 if bad else 0)"
+    )
+    done = subprocess.run([sys.executable, "-c", code], check=False)  # noqa: S603
+    assert done.returncode == 0
+    assert asyncio.iscoroutinefunction(capture_app.connect_nats)

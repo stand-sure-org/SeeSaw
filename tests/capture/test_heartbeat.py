@@ -284,3 +284,48 @@ async def test_run_survives_failed_beats() -> None:
     await asyncio.wait_for(task, 1)
     assert sink.sent
     assert sink.sent[-1]["status"] == "stopping"
+
+
+async def test_on_tick_follows_every_running_beat_even_a_failed_one() -> None:
+    """K9a slice C: capture notifies its flush on each tick, so events kept across an outage
+    drain on an idle desktop. Not after the ``stopping`` beat (the stop path flushes)."""
+    sink = Sink()
+    sink.fail = True
+    hb, _, _ = heartbeat(sink)
+    stop = asyncio.Event()
+    ticks: list[int] = []
+    attempts = 0
+    real_beat = hb.beat
+
+    async def counting_beat(status: str = "running") -> bool:
+        nonlocal attempts
+        if status == "running":
+            attempts += 1
+        return await real_beat(status)
+
+    hb.beat = counting_beat  # type: ignore[method-assign]
+    task = asyncio.create_task(hb.run(0.01, stop, on_tick=lambda: ticks.append(attempts)))
+    await asyncio.sleep(0.05)
+    stop.set()
+    await asyncio.wait_for(task, 1)
+    assert len(ticks) >= 3
+    assert ticks == list(range(1, len(ticks) + 1))  # one tick per running beat, after it
+
+
+async def test_a_raising_on_tick_does_not_stop_the_heartbeat(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sink = Sink()
+    hb, _, _ = heartbeat(sink)
+    stop = asyncio.Event()
+
+    def boom() -> None:
+        raise RuntimeError("never logged")
+
+    task = asyncio.create_task(hb.run(0.01, stop, on_tick=boom))
+    await asyncio.sleep(0.04)
+    stop.set()
+    await asyncio.wait_for(task, 1)
+    assert [d["status"] for d in sink.sent].count("running") >= 2
+    assert sink.sent[-1]["status"] == "stopping"
+    assert "never logged" not in caplog.text

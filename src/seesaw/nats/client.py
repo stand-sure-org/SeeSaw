@@ -8,6 +8,7 @@ Extracted from the gate (K9a). Each process passes its own log events, so the ga
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import nats
@@ -44,11 +45,15 @@ async def connect(
     logger: logging.Logger,
     initial_attempts: int = 2,
     pending_size: int = DEFAULT_PENDING_BYTES,
+    on_reconnected: Callable[[], None] | None = None,
 ) -> Client:
     """Connect as ``user``. Up to ``initial_attempts`` reconnects at start (launchd restarts
     the process); once connected, reconnect forever: a NATS restart can take over a minute
     (DESIGN 9.5 measured 68 s). ``pending_size`` bounds what nats-py buffers while
     disconnected; nats-py reads 0 or less as *no limit*, so it must be 1..``MAX_PENDING_BYTES``.
+    ``on_reconnected`` runs on the client's loop after each reconnect (capture re-runs its
+    flush, so events kept across the outage go out); if it raises, the ``error`` event logs
+    the type name and the client carries on.
     """
     if (
         isinstance(pending_size, bool)
@@ -63,8 +68,13 @@ async def connect(
     async def on_disconnected() -> None:
         events.disconnected(logger)
 
-    async def on_reconnected() -> None:
+    async def on_reconnected_cb() -> None:
         events.reconnected(logger)
+        if on_reconnected is not None:
+            try:
+                on_reconnected()
+            except Exception as exc:
+                events.error(logger, error=type(exc).__name__)
 
     nc = await nats.connect(
         url,
@@ -78,7 +88,7 @@ async def connect(
         pending_size=pending_size,
         error_cb=on_error,
         disconnected_cb=on_disconnected,
-        reconnected_cb=on_reconnected,
+        reconnected_cb=on_reconnected_cb,
     )
     nc.options["max_reconnect_attempts"] = -1  # read on every attempt by nats-py
     return nc

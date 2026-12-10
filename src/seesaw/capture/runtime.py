@@ -222,8 +222,8 @@ class AsyncBridge:
     round also puts the queued crops and publishes their ``visual`` events, after the text
     outbox and only while it is empty (K9a slice B).
 
-    Not here yet (slice C): nothing re-runs a round after a reconnect, so events kept across
-    an outage go out with the next notify; ``run_capture`` should also notify on reconnect."""
+    Events kept across an outage go out with the next notify: ``run_capture`` also notifies
+    on each NATS reconnect and each heartbeat tick (K9a slice C), and ``drain`` at stop."""
 
     def __init__(
         self,
@@ -244,6 +244,14 @@ class AsyncBridge:
 
     def notify(self) -> None:
         self._loop.call_soon_threadsafe(self._kick)
+
+    async def drain(self) -> None:
+        """Run a round now and wait until no round is running (the stop path; call on the
+        loop). Never two rounds at once: during a round this asks for one more. A caller's
+        timeout cancels only the wait, not the round."""
+        self._kick()
+        while self._task is not None and not self._task.done():
+            await asyncio.shield(self._task)
 
     def _kick(self) -> None:
         if self._task is None or self._task.done():

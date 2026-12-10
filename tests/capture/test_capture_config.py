@@ -8,6 +8,7 @@ a reload that fails keeps the last good denylist. Tests never read the owner's r
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import traceback
 from dataclasses import replace
@@ -257,10 +258,19 @@ def test_a_built_in_browser_may_move_between_browser_adapters(tmp_path: Path) ->
     assert read_settings(path).registry()("com.google.Chrome").adapter_id == "safari"
 
 
-def test_invalid_toml_reports_only_the_position(tmp_path: Path) -> None:
-    exc = error_of(write(tmp_path, f"[nats]\nurl = {SENTINEL}\n"))
-    assert "not valid TOML" in str(exc)
-    assert "line 2" in str(exc)
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"[nats]\nurl = {SENTINEL}\n",  # bare value
+        f'[nats]\nurl = "a"\nurl = "{SENTINEL}"\n',  # duplicate key
+        f'[nats]\nurl = "{SENTINEL}\n',  # unterminated string
+    ],
+)
+def test_invalid_toml_reports_only_the_position(tmp_path: Path, text: str) -> None:
+    """Exactly the position: tomllib's own message never reaches the owner (it may quote
+    the document in some future version)."""
+    exc = error_of(write(tmp_path, text))
+    assert re.fullmatch(r"capture\.toml is not valid TOML \(line \d+, column \d+\)", str(exc))
     assert SENTINEL not in everything_said(exc)
 
 

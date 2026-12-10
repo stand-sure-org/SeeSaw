@@ -619,6 +619,16 @@ def test_importing_the_app_loads_no_pyobjc_and_no_crop_module() -> None:
 WAIT = {"wait_for_nats": True, "wait_first_s": 0.001, "wait_max_s": 0.004}
 
 
+def run_bounded(r: Rig, timeout_s: float = 10.0) -> int:
+    """``r.run()`` on a thread: a wait that never ends fails here instead of hanging."""
+    result: list[int] = []
+    t = threading.Thread(target=lambda: result.append(r.run()), daemon=True)
+    t.start()
+    t.join(timeout_s)
+    assert not t.is_alive(), "run_capture did not return: the wait never stopped"
+    return result[0]
+
+
 def _stop_on_run(live: FakeLive) -> None:
     live.stop_event.set()
 
@@ -635,7 +645,7 @@ def test_waiting_retries_until_the_server_is_up_with_capped_backoff(
     ) * 20
     caplog.set_level("INFO", logger="seesaw")
     r = Rig(tmp_path, on_run=_stop_on_run, connect_errors=errors, **WAIT)
-    assert r.run() == 0
+    assert run_bounded(r) == 0
     assert r.connects == 61
     waits = [rec for rec in caplog.records if getattr(rec, "event", "") == "capture_nats_waiting"]
     assert len(waits) == 60
@@ -668,7 +678,7 @@ def test_a_stop_while_waiting_exits_0_and_builds_nothing(tmp_path: Path) -> None
         **WAIT,
     )
     rig.append(r)
-    assert r.run() == 0
+    assert run_bounded(r) == 0
     assert r.made == []
     assert r.restored == 1
     assert r.names()[:2] == ["scrubber", "signals"]
@@ -690,7 +700,7 @@ def test_a_stop_during_a_slow_attempt_does_not_wait_for_it(tmp_path: Path) -> No
     threading.Thread(
         target=lambda: started.wait(5) and rig[0].stop and rig[0].stop(), daemon=True
     ).start()
-    assert r.run() == 0
+    assert run_bounded(r) == 0
     assert time.monotonic() - t0 < 5
     assert r.made == []
 

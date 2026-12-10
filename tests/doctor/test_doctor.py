@@ -310,6 +310,22 @@ def test_e1_pending_is_a_warning_not_a_failure(rig: Rig) -> None:
     assert report.exit_code == 0
 
 
+@pytest.mark.parametrize(
+    "keep_alive",
+    [True, {"SuccessfulExit": False}, {"Crashed": True, "SuccessfulExit": False}, None],
+)
+def test_autostart_must_restart_only_after_a_crash(rig: Rig, keep_alive: Any) -> None:
+    """Owner decision 3: any other KeepAlive restarts a bad config in a loop."""
+    path = rig.agents / "com.standsure.seesaw.capture.plist"
+    doc = plistlib.loads(path.read_bytes()) | {"RunAtLoad": True}
+    if keep_alive is not None:
+        doc["KeepAlive"] = keep_alive
+    path.write_bytes(plistlib.dumps(doc))
+    report = rig.run()
+    assert by_name(report)["launchd.e1"].status is Status.FAIL
+    assert report.exit_code == 1
+
+
 # --- exit code -----------------------------------------------------------------------------------
 
 

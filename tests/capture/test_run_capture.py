@@ -33,6 +33,7 @@ from live_fakes import APP, FakeLive, fake_live_builder
 from seesaw.capture import app as capture_app
 from seesaw.capture.app import CaptureDeps, DenylistWatcher, install_stop_signals, run_capture
 from seesaw.capture.config import CaptureSettings, NatsSettings
+from seesaw.capture.ports import PublishDeferred
 from seesaw.nats.accounts import API_PREFIX
 from seesaw.nats.topology import HEALTH_CAPTURE, TOPOLOGY
 from seesaw.privacy.denylist import Denylist
@@ -358,6 +359,20 @@ def test_while_disconnected_nothing_reaches_jetstream_and_the_event_is_kept(
 
     r = Rig(tmp_path, on_run=script)
     assert r.run() == 0
+
+
+def test_the_crop_store_defers_without_touching_nats_while_disconnected(tmp_path: Path) -> None:
+    """PR #45 review: the crop store's ``connected`` wiring, as ``run_capture`` builds it."""
+
+    def script(live: FakeLive) -> None:
+        live.stop_event.set()
+
+    r = Rig(tmp_path, on_run=script)
+    assert r.run() == 0
+    r.nc.is_connected = False
+    with pytest.raises(PublishDeferred) as info:  # FakeJs has no object_store: no bind
+        asyncio.run(r.live.request.store.put("x.jpg", b"\xff\xd8"))
+    assert str(info.value) == "Disconnected"
 
 
 def test_a_heartbeat_tick_sends_what_was_kept_on_an_idle_desktop(tmp_path: Path) -> None:

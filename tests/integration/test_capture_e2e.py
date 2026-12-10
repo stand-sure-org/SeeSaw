@@ -21,6 +21,7 @@ step, skipped by default. Run it from a terminal that holds the Accessibility gr
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import os
@@ -42,6 +43,9 @@ from live_fakes import FakeLive, fake_live_builder
 
 from seesaw.capture.app import CaptureDeps, run_capture
 from seesaw.capture.config import PASSWORD_ENV, CaptureSettings, NatsSettings
+from seesaw.gate.app import serve
+from seesaw.gate.config import GateConfig
+from seesaw.gate.model import ModelConfig
 from seesaw.nats.accounts import CAPTURE, GATE
 from seesaw.nats.provision import provision
 from seesaw.nats.topology import HEALTH_CAPTURE, TOPOLOGY
@@ -77,7 +81,9 @@ async def eventually(pred: Callable[[], Any], timeout_s: float = 10.0) -> None:
 class Capture:
     """``run_capture`` on a thread (no signal handlers: the stop path is ``stop_event``)."""
 
-    def __init__(self, server: Server, tmp_path: Path, *, heartbeat_s: float) -> None:
+    def __init__(
+        self, server: Server, tmp_path: Path, *, heartbeat_s: float, distinct: bool = False
+    ) -> None:
         self.made: list[FakeLive] = []
         self.result: list[int] = []
         settings = CaptureSettings(
@@ -87,7 +93,7 @@ class Capture:
         )
         deps = CaptureDeps(
             config_path=tmp_path / "capture.toml",
-            build_live=fake_live_builder(self.made),
+            build_live=fake_live_builder(self.made, distinct=distinct),
             install_signals=lambda stop: lambda: None,
         )
         self.thread = threading.Thread(
@@ -171,6 +177,82 @@ async def test_an_event_kept_through_a_server_restart_is_stored_once_after_recon
     finally:
         if cap.thread.is_alive():
             await cap.stop()
+
+
+GATE_MODEL = ModelConfig(window_ms=500, park_ms=1500)
+"""An existing gate knob (``serve(model_config=)``): a short aggregation window, so each
+bucket closes quickly. Every frame has its own title and text (``distinct``), so no two
+share a bucket or a dedupe digest: each raw event must become exactly one memo."""
+
+
+async def _stream_docs(gate: Any, stream: str) -> list[dict[str, Any]]:
+    js = gate.nc.jetstream()
+    info = await js.stream_info(stream)
+    first, last = int(info.state.first_seq), int(info.state.last_seq)
+    if not info.state.messages:
+        return []
+    return [json.loads((await js.get_msg(stream, seq=s)).data) for s in range(first, last + 1)]
+
+
+async def test_capture_to_gate_one_memo_per_raw_id_across_a_server_restart(
+    server: Server, tmp_path: Path
+) -> None:
+    """PLAN K9a exit criterion: capture -> gate end to end; a server restart mid-stream loses
+    no buffered event. Event 2 is held in capture's outbox through the outage and goes out on
+    the reconnect (heartbeat interval 1 h: no tick drains it); the real gate (``serve``)
+    runs throughout and reconnects too. Every raw id becomes exactly one memo (memo id = raw
+    id), none missing, none twice."""
+    admin = await _provisioned(server)
+    await admin.nc.close()
+    gate_config = GateConfig(
+        password=server.passwords[GATE.name],
+        url=server.url,
+        tick_interval_s=0.05,
+        heartbeat_interval_s=30.0,
+        request_timeout_s=0.5,
+    )
+    gate_task = asyncio.create_task(
+        serve(gate_config, model_config=GATE_MODEL, install_signals=False)
+    )
+    cap = Capture(server, tmp_path, heartbeat_s=3600, distinct=True)
+    try:
+        live = await cap.start()
+        live.emit()
+        await eventually(lambda: live.service.counters()["published"] == 1)
+        stop_server(server)
+        live.emit()
+        await eventually(lambda: live.service.counters()["publish_deferred"] >= 1, 20)
+        assert live.service.pending() == 1
+        restart_server(server)
+        await eventually(lambda: live.service.pending() == 0, 30)
+        live.emit()
+        await eventually(lambda: live.service.counters()["published"] == 3)
+
+        reader = await connect(server, GATE)
+        try:
+            raw = await _stream_docs(reader, TOPOLOGY.raw.name)
+            raw_ids = sorted(d["id"] for d in raw)
+            assert len(raw_ids) == 3 == len(set(raw_ids))
+
+            async def three_memos() -> bool:
+                return len(await _stream_docs(reader, TOPOLOGY.memos.name)) >= 3
+
+            await eventually(three_memos, 30)
+            await asyncio.sleep(2 * GATE_MODEL.window_ms / 1000)  # a duplicate would land now
+            memos = await _stream_docs(reader, TOPOLOGY.memos.name)
+        finally:
+            await reader.nc.close()
+        memo_ids = [m["id"] for m in memos]
+        assert sorted(memo_ids) == raw_ids  # one memo per raw id: none missing, none twice
+        assert all(m["aggregate_count"] == 1 for m in memos)
+        assert not gate_task.done()
+        assert await cap.stop() == 0
+    finally:
+        if cap.thread.is_alive():
+            await cap.stop()
+        gate_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await gate_task
 
 
 def _config(tmp_path: Path) -> Path:

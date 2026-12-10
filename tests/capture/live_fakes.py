@@ -75,16 +75,34 @@ class FakeLive:
         self.worker.wake()
 
 
+class DistinctAdapter(FakeAdapter):
+    """Each frame gets its own title and text (``build <n>``), so the gate neither dedupes
+    nor aggregates two frames: each raw event becomes its own memo."""
+
+    def extract(self, reader: Any, pid: int) -> Any:
+        self.result = extraction(
+            title=f"build {len(self.extracted) + 1}",
+            text=f"compiling module {len(self.extracted) + 1} finished, 0 warnings",
+            health="ok",
+        )
+        return super().extract(reader, pid)
+
+
 def fake_live_builder(
     made: list[FakeLive],
     *,
     on_run: Callable[[FakeLive], None] | None = None,
     trailing_ms: float = 10,
+    distinct: bool = False,
 ) -> Callable[[LiveRequest], FakeLive]:
     def build(req: LiveRequest) -> FakeLive:
-        adapter = FakeAdapter(
-            adapter_id="terminal",
-            result=extraction(title="notes.md", text="a build finished", health="ok"),
+        adapter: FakeAdapter = (
+            DistinctAdapter(adapter_id="terminal")
+            if distinct
+            else FakeAdapter(
+                adapter_id="terminal",
+                result=extraction(title="notes.md", text="a build finished", health="ok"),
+            )
         )
         service = CaptureService(
             reader=FakeReader(),

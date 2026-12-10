@@ -31,7 +31,7 @@ from seesaw.gate.ports import Delivery
 from seesaw.log import EVENTS
 from seesaw.nats.health import CoreHealth
 from seesaw.nats.objstore import CROP_REF, MAX_OBJECT_BYTES, ObjectReadError, read_object
-from seesaw.nats.topology import TOPOLOGY, Topology
+from seesaw.nats.topology import HEALTH_GATE, TOPOLOGY, Topology
 
 log = logging.getLogger(__name__)
 
@@ -206,5 +206,5 @@ async def nats_ports(
         store=KvPayloadStore(kv),
         publisher=JsMemoPublisher(js, topology.memos.name),
         crops=ObjectStoreCrops(js, max_bytes=crop_max_bytes),
-        health=CoreHealth(nc),
+        health=CoreHealth(nc, HEALTH_GATE),
     )

@@ -335,6 +335,29 @@ def test_extra_markers_never_remove_a_default_marker(bundle_id: str, title: str)
     assert _private(registry(bundle_id), title)
 
 
+@pytest.mark.parametrize(
+    ("marker", "title"),
+    [
+        ("[private]", "Bank - [Private] - Chrome"),
+        ("(InPrivate)", "Bank (InPrivate) - Edge"),
+        ("<secret>", "<Secret> Bank"),
+    ],
+)
+@pytest.mark.parametrize("bundle_id", ["com.google.Chrome", "com.apple.Safari"])
+def test_an_extra_marker_with_punctuation_at_its_ends_still_matches(
+    bundle_id: str, marker: str, title: str
+) -> None:
+    """PR #38 review: ``\\b`` around a marker that starts or ends with punctuation never
+    holds next to a space, so the window was captured although the config loaded."""
+    registry = default_registry(browser_title_markers=(marker,))
+    assert _private(registry(bundle_id), title)
+
+
+def test_a_punctuated_marker_does_not_match_inside_a_longer_word() -> None:
+    registry = default_registry(browser_title_markers=("[private]",))
+    assert not _private(registry("com.google.Chrome"), "Docs - x[private]y")
+
+
 @pytest.mark.parametrize("marker", ["", "   ", "\t"])
 def test_a_blank_extra_marker_is_refused(marker: str) -> None:
     """A blank marker would match every title: refused, never silently applied."""

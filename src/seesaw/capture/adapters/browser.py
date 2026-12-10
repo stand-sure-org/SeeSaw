@@ -123,7 +123,9 @@ class _Markers:
 def _words(markers: Sequence[str]) -> re.Pattern[str] | None:
     if not markers:
         return None
-    return re.compile(r"(?i)\b(?:" + "|".join(re.escape(m) for m in markers) + r")\b")
+    # Not ``\b``: it never holds beside a marker that starts or ends with punctuation
+    # (``[private]``), which would fail open. For word markers the two are the same.
+    return re.compile(r"(?i)(?<!\w)(?:" + "|".join(re.escape(m) for m in markers) + r")(?!\w)")
 
 
 def _suffix(markers: Sequence[str]) -> re.Pattern[str] | None:

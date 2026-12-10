@@ -8,13 +8,11 @@ from __future__ import annotations
 
 from nats.aio.client import Client
 
-from seesaw.nats.topology import HEALTH_GATE
-
 
 class CoreHealth:
     """A ``HealthSink`` (gate and capture ports): one core publish per heartbeat."""
 
-    def __init__(self, nc: Client, subject: str = HEALTH_GATE) -> None:
+    def __init__(self, nc: Client, subject: str) -> None:  # required: no default service
         self._nc = nc
         self._subject = subject
 

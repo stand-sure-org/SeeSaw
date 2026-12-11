@@ -419,3 +419,15 @@ def test_secrets_next_to_markers_never_survive(
     once, _ = SCRUBBER.scrub(f"a {sep.join(parts)} b")
     assert secret_part(kind, planted) not in once
     assert SCRUBBER.scrub(once) == (once, {})
+
+
+def test_the_aws_docs_example_key_is_allowlisted_but_a_random_one_is_redacted() -> None:
+    """E1 checklist step 4.4 (PR #49 review): the vendored aws-access-token rule allowlists
+    keys ending in EXAMPLE, so the AWS docs key cannot show a redaction. Built in pieces so
+    no key-shaped literal sits in the repo."""
+    docs_key = "AKIA" + "IOSFODNN7" + "EXAMPLE"
+    assert SCRUBBER.scrub(f"key {docs_key} end")[1] == {}
+    random_key = "AKIA" + "PUGYBSEM" + "Y2XVKWSS"
+    out, counts = SCRUBBER.scrub(f"key {random_key} end")
+    assert counts == {"aws-access-token": 1}
+    assert random_key not in out

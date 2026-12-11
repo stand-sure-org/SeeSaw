@@ -171,6 +171,7 @@ class CropRig:
     denylist: list[Denylist]
     located: list[int | None]
     locate_calls: list[int]
+    locate_readers: list[AxReader]
 
 
 def crop_rig(
@@ -200,9 +201,11 @@ def crop_rig(
     deny = [Denylist.default()]
     located: list[int | None] = [77]
     locate_calls: list[int] = []
+    locate_readers: list[AxReader] = []
 
     def locate(reader: AxReader, pid: int) -> int | None:
         locate_calls.append(pid)
+        locate_readers.append(reader)
         return located[0]
 
     crops = CropService(
@@ -233,6 +236,7 @@ def crop_rig(
         deny,
         located,
         locate_calls,
+        locate_readers,
     )
 
 

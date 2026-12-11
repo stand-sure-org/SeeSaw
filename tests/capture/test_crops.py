@@ -208,8 +208,6 @@ def test_ac4_1_d_secure_field_during_the_capture_discards_the_image() -> None:
     assert r.encoder.calls == []
     assert r.crops.pending_visuals() == 0
     assert r.crops.counters()["crop_secure_field"] == 1
-    # the check after the capture used the closing reserve of a fresh frame
-    assert r.frames.readers[-1][0] is True
 
 
 def test_ac4_1_e_without_screen_recording_no_crop_and_one_health_signal() -> None:
@@ -829,3 +827,25 @@ def test_the_window_is_checked_again_on_a_fresh_frame_after_the_capture() -> Non
     assert run(r) == 1
     assert len(r.locate_calls) == 2  # before and after the capture
     assert len(r.adapter.extracted) == 2
+    # the last AX read is still the secure-field guard, on the closing reserve
+    assert r.frames.readers[-1][0] is True
+
+
+def test_after_the_capture_each_ax_use_gets_a_fresh_reader() -> None:
+    """A reader's node budget and deadline are its own: an extraction that spends them must
+    not make the window lookup after it answer "no window" (as before the capture)."""
+    r = crop_rig()
+    assert run(r) == 1
+    extract_readers = [reader for stage, reader in r.adapter.readers if stage == "extract"]
+    after_extract, after_locate = extract_readers[-1], r.locate_readers[-1]
+    assert after_locate is not after_extract
+
+
+def test_a_secure_field_after_the_capture_is_seen_before_any_extraction() -> None:
+    """DESIGN 5's order holds after the capture too: the secure field first, then extract."""
+    r = crop_rig()
+    r.capture.during = lambda: setattr(r.secure_field, "on", True)
+    run(r)
+    assert r.encoder.calls == []
+    assert len(r.adapter.extracted) == 1  # only the one before the capture
+    assert r.crops.counters()["crop_secure_field"] == 1

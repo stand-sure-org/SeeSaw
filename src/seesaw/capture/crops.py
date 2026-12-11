@@ -36,6 +36,7 @@ from typing import Any
 from seesaw.capture.build import RAW_SUBJECT, Built
 from seesaw.capture.ports import (
     AdapterResolver,
+    AxFrame,
     AxFrames,
     AxReader,
     Clock,
@@ -391,7 +392,7 @@ class CropService:
         if self._check("secure_input", self._secure_input):
             raise _NoCrop("secure_input")
         after = self._frames()
-        self._still_the_window(req, after.reader())  # issue #43
+        self._still_the_window(req, after)  # issue #43
         closing = after.reader(closing=True)
         if self._check("secure_field", lambda: self._secure_field(closing, req.pid)):
             raise _NoCrop("secure_field")
@@ -459,11 +460,15 @@ class CropService:
             raise _NoCrop("window_changed")
         return window_id
 
-    def _still_the_window(self, req: CropRequest, reader: AxReader) -> None:
+    def _still_the_window(self, req: CropRequest, after: AxFrame) -> None:
         """After the capture (up to 1.5 s): the same window, and not private now (issue #43).
-        Any doubt discards the image before it is encoded."""
+        Any doubt discards the image before it is encoded. DESIGN 5's order: the secure field
+        before the extraction; and each AX use gets a fresh reader (a reader's node budget is
+        its own, so a spent extraction cannot make the lookup after it say "no window")."""
+        if self._check("secure_field", lambda: self._secure_field(after.reader(), req.pid)):
+            raise _NoCrop("secure_field")
         try:
-            ex = self._adapters(req.bundle_id).extract(reader, req.pid)
+            ex = self._adapters(req.bundle_id).extract(after.reader(), req.pid)
         except Exception as exc:
             self._failed(req, "extract", exc)
             raise _NoCrop("extract_error") from None
@@ -471,7 +476,7 @@ class CropService:
             raise _NoCrop("extract_error")
         if ex.private or ex.unsupported_browser:
             raise _NoCrop("private_window")
-        self._window_of(req, reader)
+        self._window_of(req, after.reader())
 
     def _check(self, name: str, guard: Any) -> bool:
         """True if the guard is up. A guard that raises is up, and counts ``guard_error``."""

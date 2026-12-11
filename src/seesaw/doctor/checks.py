@@ -107,6 +107,7 @@ class _Doctor:
 
     def run(self) -> None:
         self.config()
+        self.env_layer()
         self.scrubber()
         gate_plist = self.agent(GATE_LABEL, capture=False)
         capture_plist = self.agent(CAPTURE_LABEL, capture=True)
@@ -141,10 +142,6 @@ class _Doctor:
             return
         crops = "enabled" if self.settings.crops.enabled else "disabled"
         self.add("config.file", Status.OK, f"{path}: mode 600, yours, valid; crops {crops}")
-        try:  # PR #53 re-review: the environment layer (issue #48), named if bad
-            resolve_capture_heartbeat(self.deps.env, self.settings.nats.heartbeat_s)
-        except ConfigError as exc:
-            self.add("config.env", Status.FAIL, f"{exc} (capture would exit 2)")
         web = sorted(b for b, a in self.settings.adapter_overrides if a == "generic-web")
         if web:  # issue #44: an owner-accepted risk, so a WARN, not a FAIL
             self.add(
@@ -154,6 +151,15 @@ class _Doctor:
                 "private-window check: if any of these is a browser, its private windows are "
                 "captured as text (scrubbed); it gets no crops",
             )
+
+    def env_layer(self) -> None:
+        """Issue #48: capture's environment layer, checked on its own, with or without a
+        valid file (PR #53 re-review). A bad value is named, never echoed."""
+        file_s = (self.settings or CaptureSettings()).nats.heartbeat_s
+        try:
+            resolve_capture_heartbeat(self.deps.env, file_s)
+        except ConfigError as exc:
+            self.add("config.env", Status.FAIL, f"{exc} (capture would exit 2)")
 
     def scrubber(self) -> None:
         try:

@@ -21,11 +21,13 @@ description = "SeeSaw capture: Accessibility context to NATS (seesaw capture --w
 # `seesaw capture --wait-for-nats`; the seesaw package itself comes from the repo root.
 sources = ["src/capture"]
 requires = [
-    # The repo root, as a local path (resolved against this file's directory). For
-    # reading only: scripts/build-capture-app.sh overrides `requires` with `-C` so the
-    # bundle installs exactly uv.lock (hash-checked, `--require-hashes`) plus a hashed
-    # wheel of this checkout. Do not run `briefcase create`/`update -r` by hand.
-    "../..",
+    # A placeholder that fails on purpose. scripts/build-capture-app.sh replaces `requires`
+    # with `-C` so the bundle installs exactly uv.lock (hash-checked, `--require-hashes`)
+    # plus a hashed wheel of this checkout. A hand-run `briefcase create`/`update -r` would
+    # otherwise resolve dependencies fresh; with this, pip stops offline with "No such file
+    # or directory: '/DO-NOT-RUN-BRIEFCASE-BY-HAND/use-scripts-build-capture-app.sh'".
+    # A file: URL, never a package name: a name anyone can register on PyPI.
+    "seesaw @ file:///DO-NOT-RUN-BRIEFCASE-BY-HAND/use-scripts-build-capture-app.sh",
 ]
 
 [tool.briefcase.app.capture.macOS]

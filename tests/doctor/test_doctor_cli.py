@@ -111,3 +111,31 @@ def test_a_non_loopback_url_is_refused_before_any_contact(
 def test_a_loopback_url_is_accepted(seen: Any, no_contact: list[str], url: str) -> None:
     assert cli.main(["doctor", "--url", url]) == 0
     assert no_contact == [f"connect:{url}"]
+
+
+# --- issue #48: --url, then SEESAW_NATS_URL, then capture.toml --------------------------------
+
+
+def test_the_environment_url_is_used_without_an_argument(
+    seen: Any, no_contact: list[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))  # no capture.toml: the file layer is empty
+    monkeypatch.setenv("SEESAW_NATS_URL", "nats://127.0.0.1:4555")
+    assert cli.main(["doctor"]) == 0
+    assert no_contact == ["connect:nats://127.0.0.1:4555"]
+    assert cli.main(["doctor", "--url", "nats://127.0.0.1:4666"]) == 0
+    assert no_contact[-1] == "connect:nats://127.0.0.1:4666"
+
+
+def test_a_bad_environment_url_is_refused_and_named(
+    seen: Any,
+    no_contact: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("SEESAW_NATS_URL", "nats://10.9.8.7:4222")
+    assert cli.main(["doctor"]) == cli.EXIT_CONFIG
+    assert no_contact == []
+    err = capsys.readouterr().err
+    assert err.startswith("seesaw doctor: SEESAW_NATS_URL ")
+    assert "10.9.8.7" not in err

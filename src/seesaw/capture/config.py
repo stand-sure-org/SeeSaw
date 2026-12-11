@@ -24,7 +24,6 @@ What the settings map onto, unchanged: ``service.CaptureConfig`` (limits, crops)
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import os
@@ -35,7 +34,6 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from seesaw.capture.adapters.browser import CHROMIUM_BUNDLE_IDS, SAFARI_BUNDLE_IDS
 from seesaw.capture.adapters.registry import (
@@ -50,7 +48,7 @@ from seesaw.fnox import DEFAULT_FNOX
 from seesaw.log import EVENTS, MAX_FIELD_STR, parse_level
 from seesaw.nats.accounts import CAPTURE
 from seesaw.privacy.denylist import Denylist
-from seesaw.settings import ConfigError, check_range
+from seesaw.settings import ConfigError, check_nats_url, check_range, resolve_nats_url
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +96,8 @@ MAX_DENYLIST_EXTRA = 1024
 MAX_MARKERS = 32
 MAX_MARKER_CHARS = 64
 MAX_URL_CHARS = 2048
+HEARTBEAT_ENV = "SEESAW_CAPTURE_HEARTBEAT_S"
+"""Issue #48: the environment layer for ``[nats] heartbeat_s``."""
 MAX_PATH_CHARS = 1024
 _KEY_SHOWN = 64
 """Longest key echoed in a message (a key is named, but never at any length)."""
@@ -184,19 +184,21 @@ def load(
     fetch: PasswordFetch | None = None,
 ) -> CaptureSettings:
     """``read_settings`` plus the password from ``env`` or, if ``env`` has none, from
-    ``fetch`` (after the file is read, so a bad file never runs fnox); ``url`` (the CLI's
-    ``--url``) wins over the file. Raises ``ConfigError`` before anything starts, or whatever
-    ``fetch`` raises (``PasswordUnavailable``)."""
+    ``fetch`` (after the file is read, so a bad file never runs fnox). Issue #48: ``url``
+    (the CLI's ``--url``), then ``SEESAW_NATS_URL``, then ``[nats] url``; and
+    ``SEESAW_CAPTURE_HEARTBEAT_S`` over ``[nats] heartbeat_s``. Raises ``ConfigError``
+    before anything starts, or whatever ``fetch`` raises (``PasswordUnavailable``)."""
     settings = read_settings(path)
     password = env.get(PASSWORD_ENV, "")
     if not password and fetch is not None:
         password = fetch(settings.fnox)
     if not password:
         raise ConfigError(f"set {PASSWORD_ENV} (e.g. via fnox exec)")
-    nats = replace(
+    nats = replace(  # issue #48: arguments, then the environment, then the file
         settings.nats,
         password=password,
-        url=settings.nats.url if url is None else _url(url, "--url"),
+        url=resolve_nats_url(url, env, settings.nats.url),
+        heartbeat_s=_env_heartbeat(env, settings.nats.heartbeat_s),
     )
     settings = replace(settings, nats=nats)
     LOADED(
@@ -516,29 +518,20 @@ def check_url(value: object, name: str = "--url") -> str:
     return _url(value, name)
 
 
-def _url(value: object, name: str) -> str:
-    rule = f"{name} must be a nats:// or tls:// URL with a host"
-    if not isinstance(value, str) or len(value) > MAX_URL_CHARS or not value.isprintable():
-        raise ConfigError(rule)
+def _env_heartbeat(env: Mapping[str, str], file_value: float) -> float:
+    """``SEESAW_CAPTURE_HEARTBEAT_S`` (empty counts as unset) over the file's value."""
+    raw = env.get(HEARTBEAT_ENV, "")
+    if not raw:
+        return file_value
     try:
-        parts = urlsplit(value)
-        host = parts.hostname
-        _ = parts.port
+        value = float(raw)
     except ValueError:
-        raise ConfigError(rule) from None
-    if "@" in parts.netloc:
-        raise ConfigError(f"{name} must not carry credentials (the password comes from env)")
-    if parts.scheme not in ("nats", "tls") or not host:
-        raise ConfigError(rule)
-    if parts.path not in ("", "/") or parts.query or parts.fragment:
-        raise ConfigError(rule)
-    try:  # NFR-S1: this Mac only; loopback by address, not ``localhost`` (DESIGN 9.3)
-        loopback = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        loopback = False
-    if not loopback:
-        raise ConfigError(f"{name} must name a loopback address (127.0.0.1 or ::1)")
-    return value
+        raise ConfigError(f"{HEARTBEAT_ENV} must be a number of seconds") from None
+    return check_range(HEARTBEAT_ENV, value, lo=HEARTBEAT_S[0], hi=HEARTBEAT_S[1])
+
+
+def _url(value: object, name: str) -> str:
+    return check_nats_url(value, name)
 
 
 def _abs_path(value: object, name: str) -> str:

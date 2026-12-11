@@ -151,23 +151,25 @@ def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
     from pathlib import Path
 
     from seesaw import fnox
-    from seesaw.capture.config import ConfigError, check_url, default_path, read_settings
+    from seesaw.capture.config import ConfigError, default_path, read_settings
     from seesaw.doctor import DoctorDeps, run_doctor
     from seesaw.doctor.bus import connector
     from seesaw.doctor.probes import MacCodeSigning, MacKeychain, MacLaunchd, MacSecureInput
     from seesaw.privacy.scrubber import GitleaksScrubber
+    from seesaw.settings import NATS_URL_ENV, resolve_nats_url
 
-    if url is not None:
-        try:  # NFR-S1: never send the passwords off this Mac (DESIGN 9.3)
-            url = check_url(url, "--url")
-        except ConfigError as e:
-            print(f"seesaw doctor: {e}", file=sys.stderr)
-            return EXIT_CONFIG
-    else:
+    # Issue #48: --url, then SEESAW_NATS_URL, then capture.toml; only the winner is read.
+    file_url: str | None = None
+    if url is None and not os.environ.get(NATS_URL_ENV, ""):
         try:
-            url = read_settings(default_path()).nats.url
+            file_url = read_settings(default_path()).nats.url
         except Exception:  # the config check reports it; connect to the default meanwhile
-            url = DEFAULT_URL
+            file_url = None
+    try:  # NFR-S1: never send the passwords off this Mac (DESIGN 9.3)
+        url = resolve_nats_url(url, os.environ, file_url)
+    except ConfigError as e:
+        print(f"seesaw doctor: {e}", file=sys.stderr)
+        return EXIT_CONFIG
 
     def secret(name: str, fnox_path: str | None) -> str:
         return fnox.fnox_get(
@@ -213,7 +215,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="seesaw")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("provision", help="create or update the SEESAW streams, KV, Object Store")
-    p.add_argument("--url", default=os.environ.get("SEESAW_NATS_URL", DEFAULT_URL))
+    p.add_argument("--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL)")
     sub.add_parser("account-config", help="print the SEESAW account block for nats-server.conf")
     g = sub.add_parser("gate", help="run the gate (raw events -> payloads + memos) until SIGTERM")
     g.add_argument("--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL)")
@@ -228,7 +230,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="capture.toml (default: ~/Library/Application Support/SeeSaw/capture.toml)",
     )
-    c.add_argument("--url", default=None, help="NATS URL (default: [nats] url in the config)")
+    c.add_argument(
+        "--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL, then [nats] url)"
+    )
     c.add_argument(
         "--log-level",
         default=None,
@@ -252,7 +256,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="seconds to listen for heartbeats (default: one interval plus 5)",
     )
-    d.add_argument("--url", default=None, help="NATS URL (default: [nats] url in capture.toml)")
+    d.add_argument(
+        "--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL, then [nats] url)"
+    )
     i = sub.add_parser(
         "init-config",
         help="create capture.toml (mode 600, defaults, crops off) unless it exists",
@@ -274,7 +280,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         return peek(args.delay)
     if args.command == "provision":
-        return asyncio.run(_provision(args.url))
+        from seesaw.settings import ConfigError, resolve_nats_url
+
+        try:  # issue #48: --url, then SEESAW_NATS_URL, then the default
+            url = resolve_nats_url(args.url, os.environ, None)
+        except ConfigError as e:
+            print(f"seesaw provision: {e}", file=sys.stderr)
+            return EXIT_CONFIG
+        return asyncio.run(_provision(url))
     if args.command == "gate":
         return _gate(args.url, args.log_level)
     if args.command == "doctor":

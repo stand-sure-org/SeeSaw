@@ -613,3 +613,39 @@ def test_every_setting_is_either_reloaded_live_or_named_by_restart_keys() -> Non
             continue
         now = replace(base, **{f.name: changed(value)})
         assert restart_keys(base, now), f"{f.name} changes are not reported"
+
+
+# --- issue #48: arguments, then the environment, then capture.toml ---------------------------
+
+
+def test_capture_reads_the_url_from_the_environment_between_the_argument_and_the_file(
+    tmp_path: Path,
+) -> None:
+    path = write(tmp_path, '[nats]\nurl = "nats://127.0.0.1:4333"\n')
+    env = {**ENV, "SEESAW_NATS_URL": "nats://127.0.0.1:4444"}
+    assert load(path, env).nats.url == "nats://127.0.0.1:4444"
+    assert load(path, env, url="nats://127.0.0.1:5999").nats.url == "nats://127.0.0.1:5999"
+    assert load(path, ENV).nats.url == "nats://127.0.0.1:4333"
+
+
+def test_a_bad_url_in_the_environment_names_it(tmp_path: Path) -> None:
+    env = {**ENV, "SEESAW_NATS_URL": "nats://10.9.8.7:4222"}
+    with pytest.raises(ConfigError, match=r"^SEESAW_NATS_URL") as info:
+        load(write(tmp_path, ""), env)
+    assert "10.9.8.7" not in str(info.value)
+
+
+def test_capture_reads_the_heartbeat_from_the_environment_over_the_file(tmp_path: Path) -> None:
+    path = write(tmp_path, "[nats]\nheartbeat_s = 15.0\n")
+    assert load(path, ENV).nats.heartbeat_s == 15.0
+    env = {**ENV, "SEESAW_CAPTURE_HEARTBEAT_S": "5"}
+    assert load(path, env).nats.heartbeat_s == 5.0
+    assert load(path, {**ENV, "SEESAW_CAPTURE_HEARTBEAT_S": ""}).nats.heartbeat_s == 15.0
+
+
+@pytest.mark.parametrize("raw", ["fast", "0", "nan", "99999"])
+def test_a_bad_heartbeat_in_the_environment_names_it(tmp_path: Path, raw: str) -> None:
+    env = {**ENV, "SEESAW_CAPTURE_HEARTBEAT_S": raw}
+    with pytest.raises(ConfigError, match=r"^SEESAW_CAPTURE_HEARTBEAT_S") as info:
+        load(write(tmp_path, ""), env)
+    assert raw not in str(info.value) or raw in ("0",)

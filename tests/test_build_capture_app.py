@@ -53,16 +53,28 @@ if [ "$1" = build ]; then printf 'wheel bytes' > "$out/seesaw-0.1.0-py3-none-any
 """
 )
 
-# Briefcase: create/update "install" the packages named in FAKE_INSTALLED.
+# Briefcase: create/update "install" the packages named in FAKE_INSTALLED; create installs
+# the stub binary as Contents/MacOS/Stub and only `build` renames it to the app's name, as
+# Briefcase 0.4.7 does (`package` skips the build once the .app exists).
 UVX = (
     "#!/bin/sh"
     + LOG
     + """
+app="$PWD/build/capture/macos/app/SeeSaw Capture.app"
 case "$6" in  # uvx --python 3.13 --from briefcase==X briefcase <command>
   create | update)
-    pkgs="$PWD/build/capture/macos/app/SeeSaw Capture.app/Contents/Resources/app_packages"
-    mkdir -p "$pkgs"
+    pkgs="$app/Contents/Resources/app_packages"
+    mkdir -p "$pkgs" "$app/Contents/MacOS"
     for p in $FAKE_INSTALLED; do mkdir -p "$pkgs/$p.dist-info"; done
+    if [ "$6" = create ]; then : > "$app/Contents/MacOS/Stub"; fi
+    ;;
+  build)
+    if [ -f "$app/Contents/MacOS/Stub" ]; then
+      mv "$app/Contents/MacOS/Stub" "$app/Contents/MacOS/SeeSaw Capture"
+    fi
+    ;;
+  package)
+    [ -f "$app/Contents/MacOS/SeeSaw Capture" ] || { echo "Stub not renamed" >&2; exit 1; }
     ;;
 esac
 """
@@ -163,7 +175,14 @@ def _assert_pinned(rig: Rig, done: subprocess.CompletedProcess, first: str) -> N
     install = rig.briefcase(first)
     assert install[install.index(first) :][:4] == [first, "macOS", "app", "--no-input"]
     assert install[-4:] == pins
+    assert rig.briefcase("build")[-4:] == pins
     assert rig.briefcase("package")[-4:] == pins
+    # build renames the stub binary; package alone skips it once the .app exists
+    assert _briefcase_commands(rig) == [first, "build", "package"]
+
+
+def _briefcase_commands(rig: Rig) -> list[str]:
+    return [c[c.index("briefcase") + 1] for c in rig.calls("uvx")]
 
 
 def test_a_first_build_creates_the_app_from_the_lock_only(rig: Rig) -> None:
@@ -173,7 +192,8 @@ def test_a_first_build_creates_the_app_from_the_lock_only(rig: Rig) -> None:
 
 
 def test_a_rebuild_updates_the_requirements_from_the_lock_only(rig: Rig) -> None:
-    (rig.root / APP).mkdir(parents=True)
+    (rig.root / APP / "Contents/MacOS").mkdir(parents=True)
+    (rig.root / APP / "Contents/MacOS/Stub").touch()  # left by a create that never built
     done = rig.run()
     _assert_pinned(rig, done, "update")
     update = rig.briefcase("update")
@@ -192,7 +212,7 @@ def test_a_bundle_that_differs_from_the_lock_stops_before_signing(rig: Rig, inst
     done = rig.run(installed=installed)
     assert done.returncode == 1
     assert "differ from uv.lock" in done.stderr
-    assert [c for c in rig.calls("uvx") if "package" in c] == []
+    assert _briefcase_commands(rig) == ["create"]  # no build (ad-hoc signs), no package
     assert rig.calls("codesign") == []
 
 
@@ -206,4 +226,5 @@ def test_the_dry_run_shows_the_pins_and_changes_nothing(rig: Rig) -> None:
     assert "uv export --project" in out
     assert "--frozen --no-dev --no-emit-project" in out
     assert "--hash=sha256:" in out
-    assert out.count("--require-hashes") == 2  # create and package
+    assert out.count("--require-hashes") == 3  # create, build and package
+    assert " build macOS app --no-input " in out

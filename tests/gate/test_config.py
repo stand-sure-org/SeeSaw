@@ -112,3 +112,18 @@ def test_hold_longer_than_ack_wait_is_refused():
     slow = replace(TOPOLOGY, gate=replace(TOPOLOGY.gate, ack_wait_s=6.0))
     with pytest.raises(ConfigError, match="ack_wait"):
         check_timing(cfg.tick_interval_s, cfg.request_timeout_s, slow, ModelConfig())
+
+
+# --- issue #48: one URL rule and order for every command -------------------------------------
+
+
+def test_the_gate_checks_the_url_from_the_environment_and_names_it() -> None:
+    env = {"SEESAW_NATS_GATE_PASSWORD": "pw", "SEESAW_NATS_URL": "nats://10.9.8.7:4222"}
+    with pytest.raises(ConfigError, match=r"^SEESAW_NATS_URL"):
+        GateConfig.from_env(env)
+    assert GateConfig.from_env(env, url="nats://127.0.0.1:6000").url == "nats://127.0.0.1:6000"
+
+
+def test_a_bad_gate_url_argument_names_the_argument() -> None:
+    with pytest.raises(ConfigError, match=r"^--url"):
+        GateConfig.from_env({"SEESAW_NATS_GATE_PASSWORD": "pw"}, url="http://example.com")

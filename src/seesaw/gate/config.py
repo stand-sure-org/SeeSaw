@@ -15,7 +15,11 @@ from typing import TypeVar
 from seesaw.gate.model import ModelConfig
 from seesaw.nats.accounts import GATE
 from seesaw.nats.topology import TOPOLOGY, Topology
-from seesaw.settings import ConfigError, check_range  # ConfigError: re-exported for the CLI
+from seesaw.settings import (  # ConfigError: re-exported for the CLI
+    ConfigError,
+    check_range,
+    resolve_nats_url,
+)
 
 DEFAULT_URL = "nats://127.0.0.1:4222"
 """Loopback by address, not ``localhost`` (DESIGN 9.3)."""
@@ -64,7 +68,7 @@ class GateConfig:
             raise ConfigError(f"set {GATE.auth_env} (e.g. via fnox exec)")
         return cls(
             password=password,
-            url=url or env.get(URL_ENV) or DEFAULT_URL,
+            url=resolve_nats_url(url, env, None),  # issue #48: --url, then the env
             tick_interval_s=_read(env, TICK_ENV, float, 0.25, lo=0.01, hi=1.0),
             heartbeat_interval_s=_read(env, HEARTBEAT_ENV, float, 30.0, lo=0.1, hi=3600.0),
             fetch_batch=_read(

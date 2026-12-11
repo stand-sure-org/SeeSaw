@@ -731,3 +731,37 @@ def test_an_override_to_generic_web_warns_and_names_the_bundle(rig: Rig) -> None
 
 def test_no_generic_web_override_means_no_generic_web_line(rig: Rig) -> None:
     assert "config.generic_web" not in by_name(rig.run())
+
+
+def test_the_default_wait_follows_the_capture_heartbeat_from_the_environment(rig: Rig) -> None:
+    """PR #53 review: ``SEESAW_CAPTURE_HEARTBEAT_S`` wins over the file (issue #48), so the
+    wait must follow it, or a longer interval reads as a missing heartbeat."""
+    rig.config.write_text("[nats]\nheartbeat_s = 45.0\n")
+    rig.env["SEESAW_CAPTURE_HEARTBEAT_S"] = "120"
+    rig.run(wait_s=None)
+    ((_, wait_s),) = [a for n, a in rig.connector.log if n == "heartbeats"]
+    assert 120.0 < wait_s <= 130.0
+
+
+@pytest.mark.parametrize("raw", ["fast", "99999"])
+def test_a_bad_capture_heartbeat_in_the_environment_fails_and_is_named(rig: Rig, raw: str) -> None:
+    """PR #53 re-review: capture would refuse to start (exit 2), so say which setting."""
+    rig.env["SEESAW_CAPTURE_HEARTBEAT_S"] = raw
+    check = by_name(rig.run())["config.env"]
+    assert check.status is Status.FAIL
+    assert check.detail.startswith("SEESAW_CAPTURE_HEARTBEAT_S")
+    assert "capture would exit 2" in check.detail
+    assert raw not in check.detail  # the value is never echoed
+
+
+def test_a_good_environment_adds_no_env_line(rig: Rig) -> None:
+    assert "config.env" not in by_name(rig.run())
+
+
+def test_a_bad_environment_heartbeat_is_named_even_without_a_config_file(rig: Rig) -> None:
+    """PR #53 re-review: capture runs on defaults without the file, and still exits 2."""
+    rig.config.unlink()
+    rig.env["SEESAW_CAPTURE_HEARTBEAT_S"] = "fast"
+    check = by_name(rig.run())["config.env"]
+    assert check.status is Status.FAIL
+    assert "fast" not in check.detail

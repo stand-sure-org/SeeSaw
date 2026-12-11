@@ -22,6 +22,7 @@ Sources, one per fact:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import plistlib
 import re
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from seesaw import __version__
-from seesaw.capture.config import CaptureSettings, read_settings
+from seesaw.capture.config import CaptureSettings, read_settings, resolve_capture_heartbeat
 from seesaw.doctor.ports import (
     AgentState,
     Bus,
@@ -106,6 +107,7 @@ class _Doctor:
 
     def run(self) -> None:
         self.config()
+        self.env_layer()
         self.scrubber()
         gate_plist = self.agent(GATE_LABEL, capture=False)
         capture_plist = self.agent(CAPTURE_LABEL, capture=True)
@@ -149,6 +151,15 @@ class _Doctor:
                 "private-window check: if any of these is a browser, its private windows are "
                 "captured as text (scrubbed); it gets no crops",
             )
+
+    def env_layer(self) -> None:
+        """Issue #48: capture's environment layer, checked on its own, with or without a
+        valid file (PR #53 re-review). A bad value is named, never echoed."""
+        file_s = (self.settings or CaptureSettings()).nats.heartbeat_s
+        try:
+            resolve_capture_heartbeat(self.deps.env, file_s)
+        except ConfigError as exc:
+            self.add("config.env", Status.FAIL, f"{exc} (capture would exit 2)")
 
     def scrubber(self) -> None:
         try:
@@ -388,6 +399,10 @@ class _Doctor:
         if self.deps.wait_s is not None:
             return self.deps.wait_s
         capture_s = self.settings.nats.heartbeat_s if self.settings else GATE_HEARTBEAT_S
+        # PR #53 review: the environment wins over the file (issue #48). A bad value: capture
+        # itself would refuse to start, so the file's value is the best guess.
+        with contextlib.suppress(ConfigError):
+            capture_s = resolve_capture_heartbeat(self.deps.env, capture_s)
         return max(capture_s, GATE_HEARTBEAT_S) + HEARTBEAT_SLACK_S
 
     async def nats(self, passwords: dict[str, str | None]) -> None:

@@ -48,6 +48,10 @@ fi
 UV = (
     STUB
     + """
+if [ "$1" = python ] && [ "$2" = dir ]; then
+  [ "${FAKE_UV_PYTHON_DIR_FAIL:-}" = 1 ] && exit 1
+  echo "$FAKE_UV_PYTHON_DIR"; exit 0
+fi
 if [ "$1" = export ]; then
   while [ $# -gt 0 ]; do [ "$1" = -o ] && printf 'x==1 --hash=sha256:00\\n' > "$2"; shift; done
 fi
@@ -173,6 +177,7 @@ def rig(tmp_path: Path) -> Rig:
         "TMPDIR": str(tmp),
         "STUB_LOG": str(tmp_path / "stub.log"),
         "PYTHONPATH": str(ROOT / "src"),
+        "FAKE_UV_PYTHON_DIR": str(tmp_path / "uv-python"),
     }
     r = Rig(home=home, log=tmp_path / "stub.log", env=env)
     r.env["FNOX_ARG"] = str(fnox)
@@ -250,6 +255,101 @@ def test_the_gate_venv_is_built_from_the_lock_with_hashes(rig: Rig) -> None:
     assert any(c.startswith("export --frozen --no-dev --no-emit-project") for c in uv)
     assert any("pip install" in c and "--require-hashes" in c for c in uv)
     assert any("--no-deps --reinstall-package seesaw" in c for c in uv)
+
+
+# --- the gate venv's interpreter --------------------------------------------------------------
+
+
+def _venv_base(rig: Rig, home: str) -> None:
+    cfg = rig.support / "venv" / "pyvenv.cfg"
+    cfg.write_text(f"home = {home}\nimplementation = CPython\nversion_info = 3.13.13\n")
+
+
+def _venv_calls(rig: Rig) -> list[str]:
+    return [" ".join(c[1:]) for c in rig.calls("uv") if c[1] == "venv"]
+
+
+def _managed_home(rig: Rig) -> str:
+    return f"{rig.env['FAKE_UV_PYTHON_DIR']}/cpython-3.13-macos-aarch64-none/bin"
+
+
+def test_the_gate_venv_uses_a_uv_managed_python(rig: Rig) -> None:
+    # A Homebrew/conda interpreter can be upgraded or removed under the venv; uv's managed
+    # 3.13 is linked by minor version, so patch upgrades keep the venv working.
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    venv = str(rig.support / "venv")
+    assert _venv_calls(rig) == [f"venv --allow-existing --managed-python --python 3.13 {venv}"]
+
+
+def test_a_venv_already_on_a_managed_python_is_kept(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    _venv_base(rig, _managed_home(rig))
+    assert _install(rig, loaded=GATE).returncode == 0
+    assert all("--clear" not in c for c in _venv_calls(rig))
+    assert rig.launchctl_changes() == []
+
+
+def test_a_venv_on_another_python_is_recreated(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    _venv_base(rig, "/opt/homebrew/Caskroom/miniforge/base/bin")
+    done = _install(rig)
+    assert done.returncode == 0, done.stderr
+    venv = str(rig.support / "venv")
+    assert _venv_calls(rig) == [f"venv --clear --managed-python --python 3.13 {venv}"]
+
+
+def test_recreating_under_a_loaded_gate_stops_it_first_with_load(rig: Rig) -> None:
+    # Recreating deletes site-packages under the running gate: boot it out first, once;
+    # step 6 bootstraps it again.
+    rig.fake_app(rig.home / "Applications")
+    _venv_base(rig, "/opt/homebrew/Caskroom/miniforge/base/bin")
+    done = _install(rig, "--load", loaded=GATE)
+    assert done.returncode == 0, done.stderr
+    lines = rig.lines("uv", "launchctl")
+    uid = os.getuid()
+    stop = next(i for i, ln in enumerate(lines) if ln == f"launchctl bootout gui/{uid}/{GATE}")
+    clear = next(i for i, ln in enumerate(lines) if ln.startswith("uv venv --clear"))
+    assert stop < clear
+    changes = rig.launchctl_changes()
+    assert changes.count(["launchctl", "bootout", f"gui/{uid}/{GATE}"]) == 1
+    assert ["launchctl", "bootstrap", f"gui/{uid}", str(rig.agents / f"{GATE}.plist")] in changes
+
+
+@pytest.mark.parametrize("how", ["fails", "prints nothing"])
+def test_when_uv_cannot_name_its_python_dir_install_stops_before_changing_anything(
+    rig: Rig, how: str
+) -> None:
+    # Otherwise managed="" and "$managed"/* matches every absolute home: a miniforge venv
+    # would be kept silently and the --load refusal skipped.
+    rig.fake_app(rig.home / "Applications")
+    _venv_base(rig, "/opt/homebrew/Caskroom/miniforge/base/bin")
+    if how == "fails":
+        rig.env["FAKE_UV_PYTHON_DIR_FAIL"] = "1"
+    else:
+        rig.env["FAKE_UV_PYTHON_DIR"] = ""
+    before = _tree(rig.home)
+    done = _install(rig, "--load", loaded=GATE)
+    assert done.returncode != 0
+    assert "uv python dir" in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+    assert _venv_calls(rig) == []
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_recreating_under_a_loaded_gate_without_load_refuses_first(rig: Rig, dry_run: bool) -> None:
+    rig.fake_app(rig.home / "Applications")
+    _venv_base(rig, "/opt/homebrew/Caskroom/miniforge/base/bin")
+    before = _tree(rig.home)
+    done = _install(rig, *(["--dry-run"] if dry_run else []), loaded=GATE)
+    assert done.returncode == 2
+    assert "gate" in done.stderr
+    assert "--load" in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+    assert _venv_calls(rig) == []
+    assert [c for c in rig.calls("uv") if c[1] == "pip"] == []
 
 
 def test_install_with_load_boots_out_what_is_loaded_then_bootstraps_both(rig: Rig) -> None:
@@ -420,13 +520,31 @@ def test_the_dry_run_shows_the_same_order(rig: Rig) -> None:
     assert (rig.app / "Contents" / "v1").exists()
 
 
-def test_without_load_a_running_capture_is_still_stopped_before_the_swap(rig: Rig) -> None:
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_without_load_a_loaded_capture_refuses_before_changing_anything(
+    rig: Rig, dry_run: bool
+) -> None:
+    # Replacing the app must stop capture (it imports lazily from its bundle); without
+    # --load nothing would start it again, so install refuses rather than leave it stopped.
+    # "Loaded", not "running": bootout unloads an idle capture too (E1 pending).
     src, *_ = _swap_rig(rig)
-    done = _install(rig, "--app", str(src), loaded=CAPTURE)
+    before = _tree(rig.home)
+    rig.log.unlink(missing_ok=True)
+    done = _install(rig, *(["--dry-run"] if dry_run else []), "--app", str(src), loaded=CAPTURE)
+    assert done.returncode == 2
+    assert "capture is loaded" in done.stderr
+    assert "--load" in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+    for tool in ("uv", "ditto", "mv", "codesign"):
+        assert rig.calls(tool) == [], tool
+
+
+def test_without_app_a_loaded_capture_is_left_alone(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig, loaded=CAPTURE)
     assert done.returncode == 0, done.stderr
-    uid = os.getuid()
-    assert rig.launchctl_changes() == [["launchctl", "bootout", f"gui/{uid}/{CAPTURE}"]]
-    assert "capture was stopped" in done.stdout
+    assert rig.launchctl_changes() == []
 
 
 def test_an_unloaded_capture_is_not_booted_out(rig: Rig) -> None:

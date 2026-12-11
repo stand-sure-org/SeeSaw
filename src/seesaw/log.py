@@ -110,6 +110,38 @@ newsyslog renaming a file launchd holds open would not stop the writes (K9b)."""
 _MAX_BYTES_CAP = 1024 * 1024 * 1024
 
 
+LOG_LEVEL_ENV = "SEESAW_LOG_LEVEL"
+LEVELS: Mapping[str, int] = {
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+}
+"""The levels the owner can pick. No ``critical``: it would hide the errors too."""
+
+
+def parse_level(value: object, source: str) -> int:
+    """A level name from ``LEVELS``, any case, surrounding blanks ignored. A bad value raises
+    ``ValueError`` naming ``source`` and the choices, never the value."""
+    name = value.strip().casefold() if isinstance(value, str) else None
+    if name not in LEVELS:
+        raise ValueError(f"{source} must be one of {', '.join(LEVELS)}")
+    return LEVELS[name]
+
+
+def resolve_level(arg: str | None, env: Mapping[str, str], file_value: str | None) -> int:
+    """The level for ``seesaw gate`` / ``seesaw capture``: ``--log-level``, then
+    ``SEESAW_LOG_LEVEL`` (empty counts as unset), then the config file's ``[log] level``,
+    then INFO. Only the winning layer is checked; a bad one raises ``ValueError``."""
+    if arg is not None:
+        return parse_level(arg, "--log-level")
+    if env.get(LOG_LEVEL_ENV, ""):
+        return parse_level(env[LOG_LEVEL_ENV], LOG_LEVEL_ENV)
+    if file_value is not None:
+        return parse_level(file_value, "log.level")
+    return logging.INFO
+
+
 def output_handler(env: Mapping[str, str]) -> logging.Handler:
     """Where ``seesaw gate`` and ``seesaw capture`` write their JSON lines: a size-rotated
     file when ``SEESAW_LOG_FILE`` is an absolute path (the LaunchAgents set it), else

@@ -22,6 +22,7 @@ Sources, one per fact:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import plistlib
 import re
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from seesaw import __version__
-from seesaw.capture.config import CaptureSettings, read_settings
+from seesaw.capture.config import CaptureSettings, read_settings, resolve_capture_heartbeat
 from seesaw.doctor.ports import (
     AgentState,
     Bus,
@@ -388,6 +389,10 @@ class _Doctor:
         if self.deps.wait_s is not None:
             return self.deps.wait_s
         capture_s = self.settings.nats.heartbeat_s if self.settings else GATE_HEARTBEAT_S
+        # PR #53 review: the environment wins over the file (issue #48). A bad value: capture
+        # itself would refuse to start, so the file's value is the best guess.
+        with contextlib.suppress(ConfigError):
+            capture_s = resolve_capture_heartbeat(self.deps.env, capture_s)
         return max(capture_s, GATE_HEARTBEAT_S) + HEARTBEAT_SLACK_S
 
     async def nats(self, passwords: dict[str, str | None]) -> None:

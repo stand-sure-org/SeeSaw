@@ -731,3 +731,13 @@ def test_an_override_to_generic_web_warns_and_names_the_bundle(rig: Rig) -> None
 
 def test_no_generic_web_override_means_no_generic_web_line(rig: Rig) -> None:
     assert "config.generic_web" not in by_name(rig.run())
+
+
+def test_the_default_wait_follows_the_capture_heartbeat_from_the_environment(rig: Rig) -> None:
+    """PR #53 review: ``SEESAW_CAPTURE_HEARTBEAT_S`` wins over the file (issue #48), so the
+    wait must follow it, or a longer interval reads as a missing heartbeat."""
+    rig.config.write_text("[nats]\nheartbeat_s = 45.0\n")
+    rig.env["SEESAW_CAPTURE_HEARTBEAT_S"] = "120"
+    rig.run(wait_s=None)
+    ((_, wait_s),) = [a for n, a in rig.connector.log if n == "heartbeats"]
+    assert 120.0 < wait_s <= 130.0

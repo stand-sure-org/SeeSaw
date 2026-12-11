@@ -48,7 +48,13 @@ from seesaw.fnox import DEFAULT_FNOX
 from seesaw.log import EVENTS, MAX_FIELD_STR, parse_level
 from seesaw.nats.accounts import CAPTURE
 from seesaw.privacy.denylist import Denylist
-from seesaw.settings import ConfigError, check_nats_url, check_range, resolve_nats_url
+from seesaw.settings import (
+    NATS_URL_ENV,
+    ConfigError,
+    check_nats_url,
+    check_range,
+    resolve_nats_url,
+)
 
 log = logging.getLogger(__name__)
 
@@ -153,6 +159,10 @@ class CaptureSettings:
     """``[log] level``, lower case (one of ``seesaw.log.LEVELS``); None means unset. The
     lowest layer: ``--log-level`` and ``SEESAW_LOG_LEVEL`` win (``seesaw.log.resolve_level``).
     Read at start only: change it, then ``launchctl kickstart -k`` capture."""
+    overridden: frozenset[str] = frozenset()
+    """Issue #48 / PR #53 review: the file keys an argument or the environment overrode at
+    ``load``. Editing them in the file changes nothing, even after a restart, so a reload
+    never reports them as needing one. Empty for ``read_settings``."""
 
     def capture_config(self) -> CaptureConfig:
         return CaptureConfig(limits=self.limits, crops=self.crops)
@@ -198,9 +208,12 @@ def load(
         settings.nats,
         password=password,
         url=resolve_nats_url(url, env, settings.nats.url),
-        heartbeat_s=_env_heartbeat(env, settings.nats.heartbeat_s),
+        heartbeat_s=resolve_capture_heartbeat(env, settings.nats.heartbeat_s),
     )
-    settings = replace(settings, nats=nats)
+    overridden = {"nats.url"} if url is not None or env.get(NATS_URL_ENV, "") else set()
+    if env.get(HEARTBEAT_ENV, ""):
+        overridden.add("nats.heartbeat_s")
+    settings = replace(settings, nats=nats, overridden=frozenset(overridden))
     LOADED(
         log,
         denylist_extra=len(settings.denylist_extra),
@@ -235,7 +248,9 @@ def restart_keys(started: CaptureSettings, now: CaptureSettings) -> tuple[str, .
         ("secrets.fnox", started.fnox, now.fnox),
         ("log.level", started.log_level, now.log_level),
     )
-    return tuple(key for key, before, after in pairs if before != after)
+    return tuple(
+        key for key, before, after in pairs if before != after and key not in started.overridden
+    )
 
 
 def reload_settings(path: Path, last_good: Denylist) -> tuple[Denylist, CaptureSettings] | None:
@@ -518,7 +533,7 @@ def check_url(value: object, name: str = "--url") -> str:
     return _url(value, name)
 
 
-def _env_heartbeat(env: Mapping[str, str], file_value: float) -> float:
+def resolve_capture_heartbeat(env: Mapping[str, str], file_value: float) -> float:
     """``SEESAW_CAPTURE_HEARTBEAT_S`` (empty counts as unset) over the file's value."""
     raw = env.get(HEARTBEAT_ENV, "")
     if not raw:

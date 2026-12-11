@@ -575,7 +575,7 @@ def test_every_setting_is_either_reloaded_live_or_named_by_restart_keys() -> Non
     live or is not in the file."""
     import dataclasses
 
-    live_or_not_in_file = {"denylist_extra", "nats.password"}
+    live_or_not_in_file = {"denylist_extra", "nats.password", "overridden"}
     samples: dict[type, object] = {
         bool: True,
         int: 7,
@@ -649,3 +649,22 @@ def test_a_bad_heartbeat_in_the_environment_names_it(tmp_path: Path, raw: str) -
     with pytest.raises(ConfigError, match=r"^SEESAW_CAPTURE_HEARTBEAT_S") as info:
         load(write(tmp_path, ""), env)
     assert raw not in str(info.value) or raw in ("0",)
+
+
+def test_a_file_key_overridden_at_start_never_reads_as_needing_a_restart(tmp_path: Path) -> None:
+    """PR #53 review: with ``--url`` or the environment winning, editing the file's value
+    changes nothing even after a restart, so a reload must not say it needs one."""
+    path = write(tmp_path, '[nats]\nurl = "nats://127.0.0.1:4333"\nheartbeat_s = 15.0\n')
+    env = {
+        **ENV,
+        "SEESAW_NATS_URL": "nats://127.0.0.1:4444",
+        "SEESAW_CAPTURE_HEARTBEAT_S": "5",
+    }
+    started = load(path, env)
+    assert started.overridden == frozenset({"nats.url", "nats.heartbeat_s"})
+    now = read_settings(
+        write(tmp_path, '[nats]\nurl = "nats://127.0.0.1:4999"\nheartbeat_s = 20.0\n')
+    )
+    assert restart_keys(started, now) == ()
+    assert load(path, ENV, url="nats://127.0.0.1:5999").overridden == frozenset({"nats.url"})
+    assert load(path, ENV).overridden == frozenset()

@@ -19,11 +19,16 @@
 #      resolve. (These override the `requires` in packaging/capture/pyproject.toml.)
 #   3. The installed set (app_packages/*.dist-info) must equal the file, name and version,
 #      or the build stops before anything is signed.
-#   4. `briefcase package -i <hash> --no-notarize -p zip`: signs the app in build/ in place
+#   4. `briefcase build`: renames the stub binary (Contents/MacOS/Stub) to the app's name,
+#      which Info.plist's CFBundleExecutable names, and signs ad-hoc. `package` runs this
+#      step only when the .app is missing, so after `create` it would sign a bundle whose
+#      main executable is absent and codesign fails ("code object is not signed at all,
+#      In subcomponent: .../Contents/MacOS/Stub"). The ad-hoc signature is replaced next.
+#   5. `briefcase package -i <hash> --no-notarize -p zip`: signs the app in build/ in place
 #      with hardened runtime, every nested Mach-O under the one Team ID. (`briefcase
-#      build`/`run` always sign ad-hoc, so a TCC grant would not survive them: never use
-#      them for an app that holds a grant.)
-#   5. codesign --verify --deep --strict, and the identity, flags and designated requirement.
+#      build`/`run` always sign ad-hoc, so a TCC grant would not survive them: never
+#      install or run an app they leave behind; here `package` always re-signs after.)
+#   6. codesign --verify --deep --strict, and the identity, flags and designated requirement.
 # Then: scripts/seesaw-agents.sh install --app "<printed path>" [--load]
 # Notarisation (release only) is in FINDINGS.md; the local LaunchAgent does not need it.
 # Tools come from PATH (uv, uvx, codesign, shasum), so tests can stub them.
@@ -144,6 +149,7 @@ fi
 if [ "$DRY_RUN" = 0 ]; then
   check_installed
 fi
+run "${BRIEFCASE[@]}" build macOS app --no-input "${PINS[@]}"
 run "${BRIEFCASE[@]}" package macOS app --no-input -i "$identity" --no-notarize -p zip "${PINS[@]}"
 
 run codesign --verify --deep --strict --verbose=2 "$APP"

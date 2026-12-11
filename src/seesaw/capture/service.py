@@ -43,6 +43,7 @@ from seesaw.capture.ports import (
     SecureInput,
     Trusted,
     TrustProbe,
+    WindowLocator,
     deferred_cause,
 )
 from seesaw.capture.queues import BoundedQueue
@@ -179,6 +180,8 @@ class _Captured:
     built: Built
     extraction: Extraction
     adapter_id: str
+    window_id: int | None = None
+    """The focused window's id for a crop request (issue #43), resolved in the frame."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +229,7 @@ class CaptureService:
         trusted: Trusted | None = None,
         trust_probe: TrustProbe | None = None,
         crops: CropSink | None = None,
+        window_of: WindowLocator | None = None,
     ) -> None:
         """``frames`` (K5) starts one AX frame per capture. Each AX use in it (prepare, the
         secure-field guard before and after the extraction, the extraction) gets a fresh
@@ -238,7 +242,12 @@ class CaptureService:
         quarantined; ``poll_trust`` (each ``step``) re-attaches when it comes back.
 
         ``crops`` (K8) is asked for a crop after a ``degraded``/``empty`` frame's text event
-        is queued, and never for a dropped frame; without it there is no crop path."""
+        is queued, and never for a dropped frame; without it there is no crop path.
+
+        ``window_of`` (issue #43) resolves the focused window's ``CGWindowID`` in the same
+        frame, after the guard after the extraction (so it never spends that guard's
+        reserve), only for a frame that will ask for a crop. Without it a request has no
+        ``window_id``, so no crop."""
         self._reader = reader
         self._frames = frames
         self._adapters = adapters
@@ -253,6 +262,7 @@ class CaptureService:
         self._trusted_fn = trusted
         self._probe = trust_probe
         self._crops = crops
+        self._window_of = window_of
         self._next_probe_ms = 0.0
         self._probe_turn = 0
         self._revoked_by = ""
@@ -489,6 +499,7 @@ class CaptureService:
                     raw_id=captured.built.id,
                     raw=captured.built.data,
                     requested_ms=self._clock.monotonic_ms(),
+                    window_id=captured.window_id,
                 )
             )
         except Exception as exc:
@@ -643,6 +654,10 @@ class CaptureService:
             raise _Drop("private_window")
         if extraction.unsupported_browser:
             raise _Drop("unsupported_browser")
+        # After the guard (PR #51 review): the lookup reads no content, and part of it
+        # (CGWindowListCopyWindowInfo) is not on the frame's budget, so a slow one must not
+        # starve the closing guard and cost the text event. Spent deadline -> None, no crop.
+        window_id = self._crop_window(app, extraction, frame)
         ts_ms = self._clock.now_ms()
         try:
             built = build_raw_event(
@@ -662,7 +677,29 @@ class CaptureService:
         except InvalidEvent:
             raise _Drop("invalid_event") from None
         self._guard(app, "secure_input")  # may have turned on during the extraction (DESIGN 5)
-        return _Captured(built, extraction, adapter.adapter_id)
+        return _Captured(built, extraction, adapter.adapter_id, window_id)
+
+    def _crop_window(
+        self, app: AppInfo, extraction: Extraction, frame: AxFrame | None
+    ) -> int | None:
+        """The window id a crop request will carry (issue #43); None if no crop will be
+        asked for, or it cannot be resolved. A locator that raises never drops the frame."""
+        if self._crops is None or self._window_of is None:
+            return None
+        if extraction.health not in CROP_HEALTH:  # private/unsupported were dropped already
+            return None
+        try:
+            return self._window_of(self._ax(frame), app.pid)
+        except Exception as exc:
+            self._counters["crop_request_error"] += 1
+            EXTRACT_FAILED(
+                log,
+                bundle_id=app.bundle_id[:128],
+                pid=app.pid,
+                stage="crop_locate",
+                error=type(exc).__name__,
+            )
+            return None
 
     def _guard(
         self, app: AppInfo, reason: str, frame: AxFrame | None = None, *, closing: bool = False

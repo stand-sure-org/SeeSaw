@@ -895,6 +895,48 @@ async def test_a_starved_guard_after_with_slow_calls_is_ax_timeout() -> None:
     assert counters["ax_budget"] == 0
 
 
+class _SlowWindowLookup:
+    """A ``window_of`` that takes ``cost_s`` (``CGWindowListCopyWindowInfo`` has no AX
+    messaging timeout and is not on the frame's budget) and records what the secure-field
+    guard had seen when it was called."""
+
+    def __init__(self, api: FakeAxApi, guard: SecureFocus, cost_s: float) -> None:
+        self.api, self.guard, self.cost_s = api, guard, cost_s
+        self.guards_seen_at_call: list[int] = []
+
+    def __call__(self, reader: AxReader, pid: int) -> int | None:
+        self.guards_seen_at_call.append(len(self.guard.seen))
+        self.api.clock.t += self.cost_s
+        return 77
+
+
+async def test_a_slow_window_lookup_never_costs_the_text_event() -> None:
+    """PR #51 review: the crop's window lookup runs after the closing guard, so even a
+    lookup that outlasts the frame cannot starve that guard and drop the text event."""
+    api, _, _ = textedit_like(SLOW_PID)
+    api.cost_s = 0.005
+    requests: list[Any] = []
+    adapter = Greedy(result=extraction(text=None, text_source="none", health="degraded"))
+    limits = ReaderLimits()
+    guard = SecureFocus()
+    lookup = _SlowWindowLookup(api, guard, cost_s=limits.deadline_s + limits.guard_reserve_s)
+    r = rig(
+        frames=AxFrames(api, limits=limits, clock=api.clock),
+        secure_field=guard,
+        adapter=adapter,
+        crops=requests.append,
+        window_of=lookup,
+    )
+    r.service.on_launch(TEXTEDIT)
+    r.service.signal(TEXTEDIT.pid, "AXFocusedWindowChanged")
+    settle(r)
+    assert all(el is not TIMED_OUT for el in guard.seen), guard.seen
+    assert len(await published(r)) == 1  # the text event went out
+    assert lookup.guards_seen_at_call == [2]  # after both guards, the closing one included
+    [req] = requests
+    assert req.window_id == 77
+
+
 class _RecordingFrames:
     def __init__(self) -> None:
         self.frames: list[list[tuple[bool, FakeReader]]] = []

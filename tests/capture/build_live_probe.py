@@ -113,6 +113,7 @@ def main() -> None:
         loop_passed=loop_thread is None or live.loop_thread is loop_thread,
         bridge_crops=live.bridge._crops is crops,
         bridge_store=live.bridge._store is (store if crops is not None else None),
+        has_window_of=svc._window_of is not None,
     )
     if crops is not None:
         newer = denylist.with_extra(["com.example.Later"])
@@ -122,6 +123,7 @@ def main() -> None:
             crops_registry=crops._adapters is registry,
             crops_denylist_live=crops._denylist() is newer,
             crops_enabled=crops.enabled,
+            window_of_is_crop_locator=svc._window_of is crops._locate,
             crop_worker_notifies_bridge=live.crop_worker._on_ready == live.bridge.notify,
         )
     if loop_thread is not None:

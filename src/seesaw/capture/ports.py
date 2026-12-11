@@ -265,9 +265,9 @@ class CropRequest:
     delays it, and a frame dropped for any reason never asks (K8).
 
     In memory only, never logged: ``title`` is the extraction's title before scrubbing, kept
-    so the crop worker can tell whether the focused window is still the one the text event
-    came from. ``raw`` is the text event as queued (already scrubbed): the visual event is
-    built from it with no new AX read for its content."""
+    as a second check that the focused window is still the one the text event came from
+    (``window_id`` is the identity). ``raw`` is the text event as queued (already
+    scrubbed): the visual event is built from it with no new AX read for its content."""
 
     pid: int
     bundle_id: str
@@ -279,6 +279,11 @@ class CropRequest:
     raw: bytes
     requested_ms: float
     """Monotonic ms the request was made (a stale request is not captured)."""
+    window_id: int | None
+    """The focused window's ``CGWindowID`` in the request's frame (issue #43), or None if
+    it could not be resolved for certain. The crop worker requires the same id before and
+    after the capture: a title is no identity (degraded windows often have none, and two
+    windows of one app can share one). None means no crop."""
 
 
 CropSink = Callable[[CropRequest], None]

@@ -208,8 +208,6 @@ def test_ac4_1_d_secure_field_during_the_capture_discards_the_image() -> None:
     assert r.encoder.calls == []
     assert r.crops.pending_visuals() == 0
     assert r.crops.counters()["crop_secure_field"] == 1
-    # the check after the capture used the closing reserve of a fresh frame
-    assert r.frames.readers[-1][0] is True
 
 
 def test_ac4_1_e_without_screen_recording_no_crop_and_one_health_signal() -> None:
@@ -835,3 +833,97 @@ async def test_a_denylisted_head_crop_does_not_block_the_crop_behind_it() -> Non
     assert len(store.objects) == 1
     assert r.crops.pending_visuals() == 0
     assert r.crops.counters()["crop_denylist"] == 1
+
+
+# --- issue #43: the window is identified by its CGWindowID, not by its title ----------------
+
+
+def _degraded(title: str | None, **kw) -> FakeAdapter:  # type: ignore[no-untyped-def]
+    return FakeAdapter(
+        adapter_id="terminal",
+        result=extraction(title=title, text=None, text_source="none", health="degraded", **kw),
+    )
+
+
+@pytest.mark.parametrize("title", [None, "", "vim notes.md"])
+def test_another_window_with_the_same_or_no_title_gets_no_crop(title: str | None) -> None:
+    """Degraded (Metal, canvas) windows often have no title, and two windows of one app can
+    share one: a title match is not the same window (red team defect 1)."""
+    r = crop_rig(adapter=_degraded(title))
+    r.located[0] = 78  # the focus moved to another window of the app
+    run(r, request(title=title, window_id=77))
+    suppressed(r, "window_changed")
+
+
+def test_a_request_with_no_window_id_gets_no_crop() -> None:
+    r = crop_rig()
+    run(r, request(window_id=None))
+    suppressed(r, "no_window")
+    assert r.locate_calls == []  # decided before any AX read
+
+
+def test_a_window_swapped_during_the_capture_discards_the_image() -> None:
+    r = crop_rig()
+    r.capture.during = lambda: r.located.__setitem__(0, 78)
+    run(r)
+    assert len(r.capture.calls) == 1
+    assert r.encoder.calls == []  # discarded before encoding
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_window_changed"] == 1
+
+
+def test_a_window_lost_during_the_capture_discards_the_image() -> None:
+    r = crop_rig()
+    r.capture.during = lambda: r.located.__setitem__(0, None)
+    run(r)
+    assert r.encoder.calls == []
+    assert r.crops.counters()["crop_no_window"] == 1
+
+
+def test_a_window_that_turns_private_during_the_capture_discards_the_image() -> None:
+    r = crop_rig()
+    r.capture.during = lambda: setattr(
+        r.adapter, "result", _degraded("vim notes.md", private=True).result
+    )
+    run(r)
+    assert len(r.capture.calls) == 1
+    assert r.encoder.calls == []
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_private_window"] == 1
+
+
+def test_an_extraction_that_fails_after_the_capture_discards_the_image() -> None:
+    r = crop_rig()
+    r.capture.during = lambda: setattr(r.adapter, "raises", RuntimeError("AX gone"))
+    run(r)
+    assert r.encoder.calls == []
+    assert r.crops.counters()["crop_extract_error"] == 1
+
+
+def test_the_window_is_checked_again_on_a_fresh_frame_after_the_capture() -> None:
+    r = crop_rig()
+    assert run(r) == 1
+    assert len(r.locate_calls) == 2  # before and after the capture
+    assert len(r.adapter.extracted) == 2
+    # the last AX read is still the secure-field guard, on the closing reserve
+    assert r.frames.readers[-1][0] is True
+
+
+def test_after_the_capture_each_ax_use_gets_a_fresh_reader() -> None:
+    """A reader's node budget and deadline are its own: an extraction that spends them must
+    not make the window lookup after it answer "no window" (as before the capture)."""
+    r = crop_rig()
+    assert run(r) == 1
+    extract_readers = [reader for stage, reader in r.adapter.readers if stage == "extract"]
+    after_extract, after_locate = extract_readers[-1], r.locate_readers[-1]
+    assert after_locate is not after_extract
+
+
+def test_a_secure_field_after_the_capture_is_seen_before_any_extraction() -> None:
+    """DESIGN 5's order holds after the capture too: the secure field first, then extract."""
+    r = crop_rig()
+    r.capture.during = lambda: setattr(r.secure_field, "on", True)
+    run(r)
+    assert r.encoder.calls == []
+    assert len(r.adapter.extracted) == 1  # only the one before the capture
+    assert r.crops.counters()["crop_secure_field"] == 1

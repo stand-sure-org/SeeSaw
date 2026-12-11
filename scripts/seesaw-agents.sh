@@ -15,8 +15,10 @@
 #      grants follow the signature, not the path or the hash. The replacement:
 #        a. codesign --verify the source, copy it to "<dest>.new" beside the old app, and
 #           verify the copy;
-#        b. if capture is loaded, `launchctl bootout` it now (with or without --load): it
-#           imports lazily from its bundle, so it must not run while the bundle changes;
+#        b. if capture is loaded, `launchctl bootout` it now: it imports lazily from its
+#           bundle, so it must not run while the bundle changes. Only --load starts it
+#           again, so --app without --load refuses up front (exit 2, nothing changed)
+#           while capture is loaded;
 #        c. rename the old app to "<dest>.old", rename "<dest>.new" to the destination,
 #           and remove "<dest>.old".
 #      A failure or a signal between the two renames puts "<dest>.old" back, and the next
@@ -26,7 +28,7 @@
 #      no RunAtLoad and no KeepAlive (E1 pending) unless --enable-capture-autostart.
 #   6. Only with --load: for each agent, `launchctl bootout` (if still loaded), then
 #      `bootstrap`. Without --load nothing is (re)loaded: a loaded agent keeps its old
-#      definition, and a capture stopped in step 3b stays stopped.
+#      definition (and step 3b never runs: see its refusal).
 #
 # uninstall: bootout both agents and remove their plists. The app, the venv, capture.toml and
 # the logs stay (listed at the end).
@@ -195,7 +197,19 @@ on_exit() {
   rm -rf -- "$STAGING"
 }
 
+# Replacing the app stops a loaded capture (step 3b), and only --load starts it again: refuse
+# rather than leave it stopped. Checked first, so a refusal changes nothing.
+refuse_unloading_capture() {
+  if [ -n "$APP_SRC" ] && [ "$LOAD" = 0 ] && is_loaded "$CAPTURE_LABEL"; then
+    echo "seesaw-agents: capture is loaded, and replacing its app stops it; without --load it" >&2
+    echo "  would stay stopped. Rerun with --load (stop, replace, start again), or stop it" >&2
+    echo "  first: launchctl bootout $DOMAIN/$CAPTURE_LABEL" >&2
+    exit 2
+  fi
+}
+
 cmd_install() {
+  refuse_unloading_capture
   STAGING=$(mktemp -d "${TMPDIR:-/tmp}/seesaw-agents.XXXXXX")
   trap on_exit EXIT
   trap 'exit 130' INT # make sure a signal goes through on_exit
@@ -222,9 +236,6 @@ cmd_install() {
   echo
   if [ "$LOAD" = 0 ]; then
     echo "Files written; nothing (re)loaded. Load with: $0 install --load"
-    if [ "$CAPTURE_STOPPED" = 1 ]; then
-      echo "Note: capture was stopped (booted out) to replace its app; it stays unloaded until --load."
-    fi
   fi
   if [ "$AUTOSTART" = 0 ]; then
     echo "Capture auto-start is OFF (E1 pending): start it once with"

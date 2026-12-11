@@ -420,13 +420,31 @@ def test_the_dry_run_shows_the_same_order(rig: Rig) -> None:
     assert (rig.app / "Contents" / "v1").exists()
 
 
-def test_without_load_a_running_capture_is_still_stopped_before_the_swap(rig: Rig) -> None:
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_without_load_a_loaded_capture_refuses_before_changing_anything(
+    rig: Rig, dry_run: bool
+) -> None:
+    # Replacing the app must stop capture (it imports lazily from its bundle); without
+    # --load nothing would start it again, so install refuses rather than leave it stopped.
+    # "Loaded", not "running": bootout unloads an idle capture too (E1 pending).
     src, *_ = _swap_rig(rig)
-    done = _install(rig, "--app", str(src), loaded=CAPTURE)
+    before = _tree(rig.home)
+    rig.log.unlink(missing_ok=True)
+    done = _install(rig, *(["--dry-run"] if dry_run else []), "--app", str(src), loaded=CAPTURE)
+    assert done.returncode == 2
+    assert "capture is loaded" in done.stderr
+    assert "--load" in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+    for tool in ("uv", "ditto", "mv", "codesign"):
+        assert rig.calls(tool) == [], tool
+
+
+def test_without_app_a_loaded_capture_is_left_alone(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig, loaded=CAPTURE)
     assert done.returncode == 0, done.stderr
-    uid = os.getuid()
-    assert rig.launchctl_changes() == [["launchctl", "bootout", f"gui/{uid}/{CAPTURE}"]]
-    assert "capture was stopped" in done.stdout
+    assert rig.launchctl_changes() == []
 
 
 def test_an_unloaded_capture_is_not_booted_out(rig: Rig) -> None:

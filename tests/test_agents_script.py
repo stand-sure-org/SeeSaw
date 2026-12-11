@@ -48,7 +48,10 @@ fi
 UV = (
     STUB
     + """
-if [ "$1" = python ] && [ "$2" = dir ]; then echo "$FAKE_UV_PYTHON_DIR"; exit 0; fi
+if [ "$1" = python ] && [ "$2" = dir ]; then
+  [ "${FAKE_UV_PYTHON_DIR_FAIL:-}" = 1 ] && exit 1
+  echo "$FAKE_UV_PYTHON_DIR"; exit 0
+fi
 if [ "$1" = export ]; then
   while [ $# -gt 0 ]; do [ "$1" = -o ] && printf 'x==1 --hash=sha256:00\\n' > "$2"; shift; done
 fi
@@ -311,6 +314,27 @@ def test_recreating_under_a_loaded_gate_stops_it_first_with_load(rig: Rig) -> No
     changes = rig.launchctl_changes()
     assert changes.count(["launchctl", "bootout", f"gui/{uid}/{GATE}"]) == 1
     assert ["launchctl", "bootstrap", f"gui/{uid}", str(rig.agents / f"{GATE}.plist")] in changes
+
+
+@pytest.mark.parametrize("how", ["fails", "prints nothing"])
+def test_when_uv_cannot_name_its_python_dir_install_stops_before_changing_anything(
+    rig: Rig, how: str
+) -> None:
+    # Otherwise managed="" and "$managed"/* matches every absolute home: a miniforge venv
+    # would be kept silently and the --load refusal skipped.
+    rig.fake_app(rig.home / "Applications")
+    _venv_base(rig, "/opt/homebrew/Caskroom/miniforge/base/bin")
+    if how == "fails":
+        rig.env["FAKE_UV_PYTHON_DIR_FAIL"] = "1"
+    else:
+        rig.env["FAKE_UV_PYTHON_DIR"] = ""
+    before = _tree(rig.home)
+    done = _install(rig, "--load", loaded=GATE)
+    assert done.returncode != 0
+    assert "uv python dir" in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+    assert _venv_calls(rig) == []
 
 
 @pytest.mark.parametrize("dry_run", [False, True])

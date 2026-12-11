@@ -136,7 +136,11 @@ venv_needs_recreate() {
   local cfg="$VENV/pyvenv.cfg" home managed
   [ -f "$cfg" ] || return 1
   home=$(sed -n 's/^home[[:space:]]*=[[:space:]]*//p' "$cfg" | head -n 1)
-  managed=$(uv python dir)
+  # Separate from `local` (which would hide the exit status). An empty $managed would make
+  # the pattern "/*", matching every home: a venv on any Python would be kept silently.
+  if ! managed=$(uv python dir) || [ -z "$managed" ]; then
+    die "uv python dir failed; cannot check the gate venv's interpreter"
+  fi
   case "$home" in "$managed"/*) return 1 ;; esac
   return 0
 }

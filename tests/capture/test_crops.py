@@ -757,3 +757,21 @@ async def test_an_eviction_during_the_put_never_pops_the_next_crop() -> None:
     assert await r.crops.flush(_QueueDuringPut(), pub, text_pending=NO_TEXT) == 3
     assert r.crops.counters()["crop_outbox_overflow"] == 1
     assert r.crops.pending_visuals() == 0
+
+
+async def test_a_held_crop_of_an_app_denylisted_in_an_outage_is_never_put_or_published() -> None:
+    """Issue #42: a crop waiting out an outage is checked against the live denylist when it
+    would go out; the JPEG never reaches the Object Store."""
+    r = crop_rig()
+    _queued(r)
+    store = FakeStore()
+    deferring = _Deferring(store)
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(deferring, pub, text_pending=NO_TEXT) == 0  # held
+    r.denylist[0] = denied(GHOSTTY)  # hot reload during the outage
+    deferring.up = True
+    assert await r.crops.flush(deferring, pub, text_pending=NO_TEXT) == 0
+    assert store.objects == {}
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_denylist"] == 1
+    assert r.crops.counters()["crop_published"] == 0

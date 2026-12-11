@@ -147,6 +147,8 @@ class _Visual:
     name: str
     jpeg: bytes
     built: Built
+    bundle_id: str
+    """Whose crop: ``flush`` re-checks the live denylist (issue #42)."""
 
 
 class _NoCrop(Exception):
@@ -277,6 +279,13 @@ class CropService:
         while (v := self._visuals.peek()) is not None:
             if text_pending():
                 return sent
+            if v.bundle_id in self._current_denylist():
+                # Issue #42: denylisted while held, so neither put nor published. A put
+                # that was acked before the reload stays in the Object Store until its TTL,
+                # referenced by no event (the store port has no delete).
+                self._done(v)
+                self._count("crop_denylist")
+                continue
             stage = "put"
             try:
                 if self._stored is not v:
@@ -402,7 +411,7 @@ class CropService:
         ts_ms = self._clock.now_ms()
         event_id = self._new_id(ts_ms)
         built = build_visual_event(req.raw, event_id=event_id, ts_ms=ts_ms)
-        self._visuals.push(_Visual(f"{event_id}.jpg", jpeg.data, built))
+        self._visuals.push(_Visual(f"{event_id}.jpg", jpeg.data, built, req.bundle_id))
         self._count("crop_queued")
         CROP_QUEUED(
             log,

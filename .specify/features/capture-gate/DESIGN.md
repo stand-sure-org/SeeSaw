@@ -1395,7 +1395,7 @@ Structured logging with metadata only (no captured text; NFR-S4). Heartbeat coun
   |---|---|---|---|---|
   | NATS URL | `--url` | `SEESAW_NATS_URL` | `[nats] url` (capture, doctor) | provision, gate, capture, doctor (`seesaw.settings.resolve_nats_url`) |
   | Log level | `--log-level` | `SEESAW_LOG_LEVEL` | `[log] level` (capture) | gate, capture (`seesaw.log.resolve_level`) |
-  | Capture heartbeat | none | `SEESAW_CAPTURE_HEARTBEAT_S` | `[nats] heartbeat_s` | capture |
+  | Capture heartbeat | none | `SEESAW_CAPTURE_HEARTBEAT_S` | `[nats] heartbeat_s` | capture; doctor (its heartbeat wait, and a bad value is a `config.env` FAIL) |
   | Gate tuning | none | `SEESAW_GATE_*` | none (the gate has no file) | gate |
 
   The denylist has no environment layer: it only adds, from the file and its hot reload. Which further file settings get an environment layer is provisional (decided with data after E1).

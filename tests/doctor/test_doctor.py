@@ -741,3 +741,17 @@ def test_the_default_wait_follows_the_capture_heartbeat_from_the_environment(rig
     rig.run(wait_s=None)
     ((_, wait_s),) = [a for n, a in rig.connector.log if n == "heartbeats"]
     assert 120.0 < wait_s <= 130.0
+
+
+@pytest.mark.parametrize("raw", ["fast", "0"])
+def test_a_bad_capture_heartbeat_in_the_environment_fails_and_is_named(rig: Rig, raw: str) -> None:
+    """PR #53 re-review: capture would refuse to start (exit 2), so say which setting."""
+    rig.env["SEESAW_CAPTURE_HEARTBEAT_S"] = raw
+    check = by_name(rig.run())["config.env"]
+    assert check.status is Status.FAIL
+    assert check.detail.startswith("SEESAW_CAPTURE_HEARTBEAT_S")
+    assert "capture would exit 2" in check.detail
+
+
+def test_a_good_environment_adds_no_env_line(rig: Rig) -> None:
+    assert "config.env" not in by_name(rig.run())

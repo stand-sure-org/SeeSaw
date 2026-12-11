@@ -141,6 +141,10 @@ class _Doctor:
             return
         crops = "enabled" if self.settings.crops.enabled else "disabled"
         self.add("config.file", Status.OK, f"{path}: mode 600, yours, valid; crops {crops}")
+        try:  # PR #53 re-review: the environment layer (issue #48), named if bad
+            resolve_capture_heartbeat(self.deps.env, self.settings.nats.heartbeat_s)
+        except ConfigError as exc:
+            self.add("config.env", Status.FAIL, f"{exc} (capture would exit 2)")
         web = sorted(b for b, a in self.settings.adapter_overrides if a == "generic-web")
         if web:  # issue #44: an owner-accepted risk, so a WARN, not a FAIL
             self.add(

@@ -427,6 +427,8 @@ class DenylistWatcher:
         self._last = denylist
         self._submit(partial(self._apply, denylist))
         keys = restart_keys(self._started, settings)
+        if self._switched_off and settings.crops.enabled and "crops.enabled" not in keys:
+            keys = (*keys, "crops.enabled")  # on again after the switch: off until restart
         if self._started.crops.enabled and not settings.crops.enabled:
             keys = tuple(k for k in keys if k != "crops.enabled")  # applied here, not later
             if self._crops_off is not None and not self._switched_off:

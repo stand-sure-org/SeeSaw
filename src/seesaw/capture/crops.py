@@ -338,6 +338,11 @@ class CropService:
         """``crops.enabled`` (default false) and not switched off, for the heartbeat."""
         return self._config.enabled and not self._switched_off.is_set()
 
+    def locate_while_enabled(self, reader: AxReader, pid: int) -> int | None:
+        """The service's ``window_of`` (issue #43), as ``build_live`` wires it: no window
+        lookup on the AX worker once crops are switched off (PR #52 review)."""
+        return self._locate(reader, pid) if self.enabled else None
+
     def switch_off(self) -> None:
         """Issue #44: a reload set ``crops.enabled = false``. From now on no request is
         taken or tried, and held crops are dropped at the next flush, never put. Any thread;

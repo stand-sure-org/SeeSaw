@@ -357,7 +357,6 @@ def build_live(
 
     if config.crops.enabled:
         edges = crop_edges()
-        window_of = edges.locate  # issue #43: the request's window id, in its frame
         crops = CropService(
             config=config.crops,
             adapters=adapters,
@@ -372,6 +371,8 @@ def build_live(
             clock=clock,
             new_id=new_ulid,
         )
+        # issue #43: the request's window id, in its frame; none once switched off (#52)
+        window_of = crops.locate_while_enabled
     service = CaptureService(
         reader=frames.reader(),
         adapters=adapters,

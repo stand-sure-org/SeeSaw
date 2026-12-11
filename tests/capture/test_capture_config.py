@@ -567,3 +567,49 @@ def test_restart_keys_ignore_the_denylist_and_the_password() -> None:
     started = replace(CaptureSettings(), nats=NatsSettings(password="from-env"))  # noqa: S106
     now = CaptureSettings(denylist_extra=("com.example.Diary",))
     assert restart_keys(started, now) == ()
+
+
+def test_every_setting_is_either_reloaded_live_or_named_by_restart_keys() -> None:
+    """PR #52 review: a field added later must not drop out of the restart log unseen.
+    Changing each field alone must make ``restart_keys`` name it, unless it is applied
+    live or is not in the file."""
+    import dataclasses
+
+    live_or_not_in_file = {"denylist_extra", "nats.password"}
+    samples: dict[type, object] = {
+        bool: True,
+        int: 7,
+        float: 7.5,
+        str: "x",
+    }
+
+    def changed(value: object) -> object:
+        if dataclasses.is_dataclass(value):
+            return None  # nested: handled field by field below
+        if isinstance(value, tuple):
+            return (*value, ("a.b", "generic") if value and isinstance(value[0], tuple) else "a")
+        if value is None:
+            return "x"
+        if isinstance(value, bool):
+            return not value
+        return samples[type(value)] if value != samples[type(value)] else type(value)(1)
+
+    base = CaptureSettings()
+    for f in dataclasses.fields(CaptureSettings):
+        value = getattr(base, f.name)
+        if dataclasses.is_dataclass(value):
+            for sub in dataclasses.fields(value):
+                name = f"{f.name}.{sub.name}"
+                if name in live_or_not_in_file:
+                    continue
+                now = replace(
+                    base,
+                    **{f.name: replace(value, **{sub.name: changed(getattr(value, sub.name))})},
+                )
+                keys = restart_keys(base, now)
+                assert keys, f"{name} changes are not reported"
+            continue
+        if f.name in live_or_not_in_file:
+            continue
+        now = replace(base, **{f.name: changed(value)})
+        assert restart_keys(base, now), f"{f.name} changes are not reported"

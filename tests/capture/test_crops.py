@@ -960,3 +960,13 @@ async def test_switched_off_crops_drop_held_crops_without_a_put() -> None:
     assert pub.sent == []
     assert r.crops.pending_visuals() == 0
     assert r.crops.counters()["crop_disabled"] == 2
+
+
+def test_the_service_window_lookup_stops_once_crops_are_switched_off() -> None:
+    """PR #52 review: ``build_live`` wires this as the service's ``window_of``, so a
+    switched-off crop path costs the AX worker no window lookup."""
+    r = crop_rig()
+    assert r.crops.locate_while_enabled(object(), 4242) == 77  # type: ignore[arg-type]
+    r.crops.switch_off()
+    assert r.crops.locate_while_enabled(object(), 4242) is None  # type: ignore[arg-type]
+    assert r.locate_calls == [4242]

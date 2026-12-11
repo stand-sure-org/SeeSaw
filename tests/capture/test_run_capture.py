@@ -23,6 +23,7 @@ import signal
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -988,3 +989,56 @@ def test_the_watcher_reads_the_file_off_the_loop_thread(tmp_path: Path) -> None:
     loop_ident = asyncio.run(go())
     assert seen
     assert loop_ident not in seen
+
+
+def test_run_capture_wires_the_crops_kill_switch_and_the_start_settings(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """PR #52 review: ``started`` and ``crops_off`` as ``run_capture`` wires them. Without
+    ``started=config`` the first reload of this file would log a false restart warning
+    for ``crops.enabled``; without ``crops_off`` the switch never fires."""
+    from crop_fakes import crop_rig
+
+    crops = crop_rig().crops
+    made: list[FakeLive] = []
+
+    def script(live: FakeLive) -> None:
+        assert wait_for(lambda: crops.enabled)  # the first check has run: nothing switched
+        write_toml(r.config_path, "[crops]\nenabled = false\n", stamp=5_000_000_000)
+        assert wait_for(lambda: not crops.enabled)
+        live.stop_event.set()
+
+    inner = fake_live_builder(made, on_run=script)
+
+    def build(req: Any) -> FakeLive:
+        live = inner(req)
+        live.crops = crops
+        return live
+
+    r = Rig(tmp_path, build_live=build)
+    r.settings = replace(r.settings, crops=CropConfig(enabled=True))
+    write_toml(r.config_path, "[crops]\nenabled = true\n", stamp=1_000_000_000)
+    with caplog.at_level("INFO", logger="seesaw"):
+        assert r.run() == 0
+    assert crops.enabled is False
+    assert len([m for m in messages(caplog) if "crops switched off" in m]) == 1
+    restart = [m for m in messages(caplog) if "on restart only" in m]
+    assert not [m for m in restart if "crops.enabled" in m]  # started=config, not defaults
+
+
+def test_crops_turned_on_again_after_the_switch_need_a_restart(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """PR #52 review: after the switch, ``enabled = true`` again matches the start settings,
+    but crops stay off until a restart, and the log must say so."""
+    path = tmp_path / "capture.toml"
+    offs: list[str] = []
+    w = scoped_watcher(path, Submitting(Denylist.default()), CROPS_ON, offs)
+    write_toml(path, "[crops]\nenabled = false\n", stamp=2_000_000_000)
+    w.check()
+    with caplog.at_level("INFO", logger="seesaw"):
+        write_toml(path, "[crops]\nenabled = true\n", stamp=3_000_000_000)
+        assert w.check() is True
+    [m] = [m for m in messages(caplog) if "on restart only" in m]
+    assert "crops.enabled" in m
+    assert offs == ["off"]

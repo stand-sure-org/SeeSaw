@@ -44,6 +44,7 @@ def test_crops_disabled_imports_no_crop_framework_and_builds_no_crop_path() -> N
     assert "Quartz" not in out["order"]
     assert out["has_crops"] is False
     assert out["has_crop_worker"] is False
+    assert out["has_window_of"] is False  # issue #43: no window lookups with crops off
     assert out["bridge_crops"] is True  # None is None
     assert out["bridge_store"] is True
 
@@ -67,6 +68,7 @@ def test_crops_enabled_are_wired_after_the_application_is_initialised() -> None:
     assert out["sink_is_crops"] is True
     assert out["crops_registry"] is True
     assert out["crops_denylist_live"] is True
+    assert out["window_of_is_crop_locator"] is True  # issue #43: the same locator
     assert out["bridge_crops"] is True
     assert out["bridge_store"] is True
 

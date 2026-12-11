@@ -37,6 +37,7 @@ from seesaw.capture.build import RAW_SUBJECT, Built
 from seesaw.capture.ports import (
     AdapterResolver,
     AxFrames,
+    AxReader,
     Clock,
     CropRequest,
     CropStore,
@@ -353,6 +354,8 @@ class CropService:
             raise _NoCrop("browser_unverified")
         if self._clock.monotonic_ms() - req.requested_ms > self._limits.max_age_ms:
             raise _NoCrop("stale")
+        if req.window_id is None:  # issue #43: no identity, no crop
+            raise _NoCrop("no_window")
         if self._check("denylist", lambda: req.bundle_id in self._current_denylist()):  # (b)
             raise _NoCrop("denylist")
         self._check_permission()  # (e)
@@ -378,13 +381,7 @@ class CropService:
             raise _NoCrop("not_degraded")
         if ex.title != req.title:  # the focus moved to another window
             raise _NoCrop("window_changed")
-        try:
-            window_id = self._locate(frame.reader(), req.pid)
-        except Exception as exc:
-            self._failed(req, "locate", exc)
-            window_id = None
-        if window_id is None:
-            raise _NoCrop("no_window")
+        window_id = self._window_of(req, frame.reader())
 
         self._last[req.bundle_id] = self._clock.monotonic_ms()  # (f): the attempt spends it
         image = self._capture(req, window_id)
@@ -394,6 +391,7 @@ class CropService:
         if self._check("secure_input", self._secure_input):
             raise _NoCrop("secure_input")
         after = self._frames()
+        self._still_the_window(req, after.reader())  # issue #43
         closing = after.reader(closing=True)
         if self._check("secure_field", lambda: self._secure_field(closing, req.pid)):
             raise _NoCrop("secure_field")
@@ -447,6 +445,33 @@ class CropService:
 
     def _current_denylist(self) -> Denylist:
         return self._denylist()
+
+    def _window_of(self, req: CropRequest, reader: AxReader) -> int:
+        """The focused window's id, which must be the one the request saw (issue #43)."""
+        try:
+            window_id = self._locate(reader, req.pid)
+        except Exception as exc:
+            self._failed(req, "locate", exc)
+            window_id = None
+        if window_id is None:
+            raise _NoCrop("no_window")
+        if window_id != req.window_id:
+            raise _NoCrop("window_changed")
+        return window_id
+
+    def _still_the_window(self, req: CropRequest, reader: AxReader) -> None:
+        """After the capture (up to 1.5 s): the same window, and not private now (issue #43).
+        Any doubt discards the image before it is encoded."""
+        try:
+            ex = self._adapters(req.bundle_id).extract(reader, req.pid)
+        except Exception as exc:
+            self._failed(req, "extract", exc)
+            raise _NoCrop("extract_error") from None
+        if ex is None:
+            raise _NoCrop("extract_error")
+        if ex.private or ex.unsupported_browser:
+            raise _NoCrop("private_window")
+        self._window_of(req, reader)
 
     def _check(self, name: str, guard: Any) -> bool:
         """True if the guard is up. A guard that raises is up, and counts ``guard_error``."""

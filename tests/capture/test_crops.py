@@ -757,3 +757,75 @@ async def test_an_eviction_during_the_put_never_pops_the_next_crop() -> None:
     assert await r.crops.flush(_QueueDuringPut(), pub, text_pending=NO_TEXT) == 3
     assert r.crops.counters()["crop_outbox_overflow"] == 1
     assert r.crops.pending_visuals() == 0
+
+
+# --- issue #43: the window is identified by its CGWindowID, not by its title ----------------
+
+
+def _degraded(title: str | None, **kw) -> FakeAdapter:  # type: ignore[no-untyped-def]
+    return FakeAdapter(
+        adapter_id="terminal",
+        result=extraction(title=title, text=None, text_source="none", health="degraded", **kw),
+    )
+
+
+@pytest.mark.parametrize("title", [None, "", "vim notes.md"])
+def test_another_window_with_the_same_or_no_title_gets_no_crop(title: str | None) -> None:
+    """Degraded (Metal, canvas) windows often have no title, and two windows of one app can
+    share one: a title match is not the same window (red team defect 1)."""
+    r = crop_rig(adapter=_degraded(title))
+    r.located[0] = 78  # the focus moved to another window of the app
+    run(r, request(title=title, window_id=77))
+    suppressed(r, "window_changed")
+
+
+def test_a_request_with_no_window_id_gets_no_crop() -> None:
+    r = crop_rig()
+    run(r, request(window_id=None))
+    suppressed(r, "no_window")
+    assert r.locate_calls == []  # decided before any AX read
+
+
+def test_a_window_swapped_during_the_capture_discards_the_image() -> None:
+    r = crop_rig()
+    r.capture.during = lambda: r.located.__setitem__(0, 78)
+    run(r)
+    assert len(r.capture.calls) == 1
+    assert r.encoder.calls == []  # discarded before encoding
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_window_changed"] == 1
+
+
+def test_a_window_lost_during_the_capture_discards_the_image() -> None:
+    r = crop_rig()
+    r.capture.during = lambda: r.located.__setitem__(0, None)
+    run(r)
+    assert r.encoder.calls == []
+    assert r.crops.counters()["crop_no_window"] == 1
+
+
+def test_a_window_that_turns_private_during_the_capture_discards_the_image() -> None:
+    r = crop_rig()
+    r.capture.during = lambda: setattr(
+        r.adapter, "result", _degraded("vim notes.md", private=True).result
+    )
+    run(r)
+    assert len(r.capture.calls) == 1
+    assert r.encoder.calls == []
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_private_window"] == 1
+
+
+def test_an_extraction_that_fails_after_the_capture_discards_the_image() -> None:
+    r = crop_rig()
+    r.capture.during = lambda: setattr(r.adapter, "raises", RuntimeError("AX gone"))
+    run(r)
+    assert r.encoder.calls == []
+    assert r.crops.counters()["crop_extract_error"] == 1
+
+
+def test_the_window_is_checked_again_on_a_fresh_frame_after_the_capture() -> None:
+    r = crop_rig()
+    assert run(r) == 1
+    assert len(r.locate_calls) == 2  # before and after the capture
+    assert len(r.adapter.extracted) == 2

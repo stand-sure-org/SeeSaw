@@ -61,6 +61,7 @@ def request(**overrides: Any) -> CropRequest:
         "raw_id": TEXT_ID,
         "raw": text_event(),
         "requested_ms": 0.0,
+        "window_id": 77,  # the id crop_rig's locator answers by default
     }
     base.update(overrides)
     return CropRequest(**base)

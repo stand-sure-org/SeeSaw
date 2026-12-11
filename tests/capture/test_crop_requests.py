@@ -182,3 +182,78 @@ def test_secure_input_turning_on_after_the_build_asks_for_no_crop() -> None:
 def test_capture_config_carries_the_crop_settings_disabled() -> None:
     assert CaptureConfig().crops.enabled is False
     assert CaptureConfig().crops.min_interval_s == 5.0
+
+
+# --- issue #43: the request carries the window's id, resolved in the frame ------------------
+
+
+class Locator:
+    def __init__(self, answer: int | None = 77, raises: bool = False) -> None:
+        self.answer = answer
+        self.raises = raises
+        self.calls: list[tuple[int, int]] = []  # (pid, extractions before the call)
+        self.adapter: Any = None
+
+    def __call__(self, reader: Any, pid: int) -> int | None:
+        self.calls.append((pid, len(self.adapter.extracted)))
+        if self.raises:
+            raise OSError("SPI gone")
+        return self.answer
+
+
+def located_rig(locator: Locator, adapter: FakeAdapter | None = None) -> tuple[Any, Sink]:
+    sink = Sink()
+    adapter = adapter or degraded()
+    locator.adapter = adapter
+    r = rig(crops=sink, adapter=adapter, window_of=locator)
+    sink.service = r.service
+    return r, sink
+
+
+def test_the_request_carries_the_window_id_resolved_after_the_extraction() -> None:
+    locator = Locator(answer=77)
+    r, sink = located_rig(locator)
+    assert frame(r) == 1
+    [req] = sink.requests
+    assert req.window_id == 77
+    assert locator.calls == [(TERMINAL.pid, 1)]  # once, in the frame, after the extraction
+
+
+def test_without_a_window_locator_the_request_has_no_window_id() -> None:
+    r, sink = crop_rig(adapter=degraded())
+    assert frame(r) == 1
+    [req] = sink.requests
+    assert req.window_id is None  # so the crop worker takes no crop
+
+
+def test_an_unresolved_window_still_asks_but_with_no_id() -> None:
+    r, sink = located_rig(Locator(answer=None))
+    assert frame(r) == 1
+    [req] = sink.requests
+    assert req.window_id is None
+
+
+def test_a_locator_that_raises_never_touches_the_text_event() -> None:
+    r, sink = located_rig(Locator(raises=True))
+    assert frame(r) == 1
+    assert len(r.service.take_outbox()) == 1
+    [req] = sink.requests
+    assert req.window_id is None
+    assert r.service.counters()["crop_request_error"] == 1
+
+
+def test_a_frame_with_text_never_looks_up_its_window() -> None:
+    locator = Locator()
+    r, sink = located_rig(locator, adapter=FakeAdapter(result=extraction(health="ok")))
+    assert frame(r) == 1
+    assert sink.requests == []
+    assert locator.calls == []
+
+
+def test_without_a_crop_sink_the_window_is_never_looked_up() -> None:
+    locator = Locator()
+    adapter = degraded()
+    locator.adapter = adapter
+    r = rig(adapter=adapter, window_of=locator)
+    assert frame(r) == 1
+    assert locator.calls == []

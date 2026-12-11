@@ -126,6 +126,7 @@ def start(enabled: bool) -> Live:
         denylist=denylist,
         config=CaptureConfig(trailing_ms=TRAILING_MS),
         crops=crops.request,
+        window_of=crops._locate,  # as build_live wires it (issue #43)
     )
     publisher = StampedPublisher()
     loop = LoopThread()

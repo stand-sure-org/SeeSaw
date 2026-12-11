@@ -348,6 +348,7 @@ def build_live(
     loop_thread = loop_thread or LoopThread()
     adapters = adapters or default_registry()
     crops: CropService | None = None
+    window_of: WindowLocator | None = None
     service: CaptureService | None = None
 
     def live_denylist() -> Denylist:
@@ -356,6 +357,7 @@ def build_live(
 
     if config.crops.enabled:
         edges = crop_edges()
+        window_of = edges.locate  # issue #43: the request's window id, in its frame
         crops = CropService(
             config=config.crops,
             adapters=adapters,
@@ -385,6 +387,7 @@ def build_live(
         trusted=is_trusted,
         trust_probe=partial(probe_trust, api),
         crops=None if crops is None else crops.request,
+        window_of=window_of,
     )
     bridge = AsyncBridge(
         service,

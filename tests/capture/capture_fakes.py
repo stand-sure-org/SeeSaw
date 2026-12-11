@@ -209,6 +209,7 @@ def rig(
     trusted: Callable[[], bool] | None = None,
     trust_probe: Callable[[int], str] | None = None,
     crops: Callable[[Any], None] | None = None,
+    window_of: Callable[[AxReader, int], int | None] | None = None,
 ) -> Rig:
     """``reader`` and ``resolver`` swap in K2's fake AX trees and the real registry."""
     clock = FakeClock()
@@ -232,5 +233,6 @@ def rig(
         trusted=trusted,
         trust_probe=trust_probe,
         crops=crops,
+        window_of=window_of,
     )
     return Rig(service, clock, reader, adapter, observers, secure_input, secure_field)

@@ -9,7 +9,10 @@
 # install (idempotent; running it again is also the upgrade):
 #   1. ~/Library/Application Support/SeeSaw and ~/Library/Logs/SeeSaw, mode 700.
 #   2. The gate's own venv, ~/Library/Application Support/SeeSaw/venv, from uv.lock
-#      (`uv export --frozen`, hashes required), plus this checkout's seesaw (no deps).
+#      (`uv export --frozen`, hashes required), plus this checkout's seesaw (no deps), on a
+#      uv-managed Python 3.13 (`--managed-python`). A venv on any other interpreter (its
+#      pyvenv.cfg `home` outside `uv python dir`) is recreated with `--clear`; a loaded gate
+#      is booted out first, so without --load install refuses up front (exit 2).
 #   3. With --app: replace ~/Applications/SeeSaw Capture.app with the signed capture bundle
 #      (scripts/build-capture-app.sh); without it, that bundle must already be there. TCC
 #      grants follow the signature, not the path or the hash. The replacement:
@@ -62,7 +65,8 @@ APP_SRC=""
 FNOX=/opt/homebrew/bin/fnox
 STAGING=""
 SWAPPING=0
-CAPTURE_STOPPED=0
+STOPPED=" " # labels booted out earlier in this install, space-separated
+VENV_RECREATE=0
 
 die() {
   echo "seesaw-agents: $*" >&2
@@ -124,10 +128,42 @@ private_dir() {
   run chmod 700 "$1"
 }
 
+# True if the gate venv exists on an interpreter uv does not manage (its pyvenv.cfg `home` is
+# not under `uv python dir`), such as a Homebrew or conda Python that can be upgraded or
+# removed under it. uv's managed 3.13 is linked by minor version, so patch upgrades keep a
+# venv on it working.
+venv_needs_recreate() {
+  local cfg="$VENV/pyvenv.cfg" home managed
+  [ -f "$cfg" ] || return 1
+  home=$(sed -n 's/^home[[:space:]]*=[[:space:]]*//p' "$cfg" | head -n 1)
+  managed=$(uv python dir)
+  case "$home" in "$managed"/*) return 1 ;; esac
+  return 0
+}
+
+stopped() {
+  case "$STOPPED" in *" $1 "*) return 0 ;; esac
+  return 1
+}
+
+stop_agent() {
+  run launchctl bootout "$DOMAIN/$1"
+  STOPPED="$STOPPED$1 "
+}
+
 install_venv() {
   local req="$STAGING/requirements.txt"
   (cd "$ROOT" && uv export --frozen --no-dev --no-emit-project --format requirements.txt -o "$req" >/dev/null)
-  run uv venv --allow-existing --python 3.13 "$VENV"
+  if [ "$VENV_RECREATE" = 1 ]; then
+    # --clear deletes site-packages under a running gate: stop it first (only reached
+    # with --load, or with the gate unloaded; see refuse_unsafe_stops).
+    if is_loaded "$GATE_LABEL"; then
+      stop_agent "$GATE_LABEL"
+    fi
+    run uv venv --clear --managed-python --python 3.13 "$VENV"
+  else
+    run uv venv --allow-existing --managed-python --python 3.13 "$VENV"
+  fi
   run uv pip install --python "$VENV/bin/python" --require-hashes -r "$req"
   run uv pip install --python "$VENV/bin/python" --no-deps --reinstall-package seesaw "$ROOT"
 }
@@ -159,8 +195,7 @@ install_app() {
     die "--app: the copy at $APP_NEW failed codesign --verify; nothing replaced"
   fi
   if is_loaded "$CAPTURE_LABEL"; then
-    run launchctl bootout "$DOMAIN/$CAPTURE_LABEL"
-    CAPTURE_STOPPED=1
+    stop_agent "$CAPTURE_LABEL"
   fi
   local had_old=0
   SWAPPING=1 # from here until the new app is in place, the EXIT trap runs restore_app
@@ -180,8 +215,7 @@ install_app() {
 install_plist() {
   local label="$1" template="$2" staging="$3"
   render "$template" "$staging/$label.plist"
-  if [ "$LOAD" = 1 ] && is_loaded "$label" &&
-    ! { [ "$label" = "$CAPTURE_LABEL" ] && [ "$CAPTURE_STOPPED" = 1 ]; }; then
+  if [ "$LOAD" = 1 ] && is_loaded "$label" && ! stopped "$label"; then
     run launchctl bootout "$DOMAIN/$label"
   fi
   run install -m 644 "$staging/$label.plist" "$AGENTS/$label.plist"
@@ -197,19 +231,30 @@ on_exit() {
   rm -rf -- "$STAGING"
 }
 
-# Replacing the app stops a loaded capture (step 3b), and only --load starts it again: refuse
-# rather than leave it stopped. Checked first, so a refusal changes nothing.
-refuse_unloading_capture() {
-  if [ -n "$APP_SRC" ] && [ "$LOAD" = 0 ] && is_loaded "$CAPTURE_LABEL"; then
+# Replacing the app stops a loaded capture (step 3b), and recreating the venv stops a loaded
+# gate (step 2); only --load starts them again: refuse rather than leave one stopped.
+# Checked first, so a refusal changes nothing.
+refuse_unsafe_stops() {
+  if venv_needs_recreate; then
+    VENV_RECREATE=1
+  fi
+  [ "$LOAD" = 0 ] || return 0
+  if [ -n "$APP_SRC" ] && is_loaded "$CAPTURE_LABEL"; then
     echo "seesaw-agents: capture is loaded, and replacing its app stops it; without --load it" >&2
     echo "  would stay stopped. Rerun with --load (stop, replace, start again), or stop it" >&2
     echo "  first: launchctl bootout $DOMAIN/$CAPTURE_LABEL" >&2
     exit 2
   fi
+  if [ "$VENV_RECREATE" = 1 ] && is_loaded "$GATE_LABEL"; then
+    echo "seesaw-agents: the gate venv must be recreated on a uv-managed Python, which stops the" >&2
+    echo "  loaded gate; without --load it would stay stopped. Rerun with --load, or stop it" >&2
+    echo "  first: launchctl bootout $DOMAIN/$GATE_LABEL" >&2
+    exit 2
+  fi
 }
 
 cmd_install() {
-  refuse_unloading_capture
+  refuse_unsafe_stops
   STAGING=$(mktemp -d "${TMPDIR:-/tmp}/seesaw-agents.XXXXXX")
   trap on_exit EXIT
   trap 'exit 130' INT # make sure a signal goes through on_exit

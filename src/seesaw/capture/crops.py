@@ -279,10 +279,11 @@ class CropService:
         while (v := self._visuals.peek()) is not None:
             if text_pending():
                 return sent
-            if v.bundle_id in self._current_denylist():
+            if self._check("denylist", lambda: v.bundle_id in self._current_denylist()):
                 # Issue #42: denylisted while held, so neither put nor published. A put
                 # that was acked before the reload stays in the Object Store until its TTL,
-                # referenced by no event (the store port has no delete).
+                # referenced by no event (the store port has no delete). A read that
+                # raises is up: counted as crop_guard_error, and the crop is dropped.
                 self._done(v)
                 self._count("crop_denylist")
                 continue

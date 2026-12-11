@@ -961,7 +961,10 @@ async def test_held_events_of_an_app_denylisted_during_an_outage_are_never_publi
 async def test_a_denylisted_head_does_not_block_the_events_behind_it() -> None:
     r = rig()
     _queue(r, *APPS[:2])
+    before = r.service.counters()["denylist"]
     r.service.set_denylist(Denylist.default().with_extra([APPS[0].bundle_id]))
     good = FakePublisher()
     assert await r.service.flush(good) == 1
     assert _pids(good.sent) == [2]
+    assert r.service.pending() == 0  # the denied head left the outbox, not just skipped
+    assert r.service.counters()["denylist"] == before + 1

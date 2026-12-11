@@ -52,24 +52,25 @@ async def _provision(url: str) -> int:
     return 0
 
 
-def _gate(url: str | None) -> int:
+def _gate(url: str | None, log_level: str | None = None) -> int:
     import logging
 
     from seesaw.gate.app import serve
     from seesaw.gate.config import ConfigError, GateConfig
     from seesaw.gate.nats_ports import GateNotProvisionedError
-    from seesaw.log import output_handler
+    from seesaw.log import output_handler, resolve_level
 
     try:
         config = GateConfig.from_env(os.environ, url=url)
-    except ConfigError as e:
+        level = resolve_level(log_level, os.environ, None)  # the gate has no config file
+    except ValueError as e:  # ConfigError is one
         print(f"seesaw gate: {e}", file=sys.stderr)
         return 2
     handler = output_handler(os.environ)  # SEESAW_LOG_FILE: rotated file, else stderr
     logger = logging.getLogger("seesaw")
     logger.addHandler(handler)
     previous = logger.level
-    logger.setLevel(logging.INFO)
+    logger.setLevel(level)
     try:
         return asyncio.run(serve(config))
     except ConfigError as e:
@@ -98,14 +99,20 @@ def _fetch_capture_password(fnox_path: str | None) -> str:
     )
 
 
-def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = False) -> int:
+def _capture(
+    config_path: str | None,
+    url: str | None,
+    *,
+    wait_for_nats: bool = False,
+    log_level: str | None = None,
+) -> int:
     import logging
     from pathlib import Path
 
     from seesaw.capture import app
     from seesaw.capture.config import ConfigError, default_path, load
     from seesaw.fnox import PasswordUnavailable
-    from seesaw.log import output_handler
+    from seesaw.log import output_handler, resolve_level
 
     path = Path(config_path) if config_path else default_path()
     try:
@@ -116,11 +123,16 @@ def _capture(config_path: str | None, url: str | None, *, wait_for_nats: bool = 
     except PasswordUnavailable as e:
         print(f"seesaw capture: password unavailable ({e.cause})", file=sys.stderr)
         return EXIT_PASSWORD
+    try:
+        level = resolve_level(log_level, os.environ, config.log_level)
+    except ValueError as e:
+        print(f"seesaw capture: {e}", file=sys.stderr)
+        return EXIT_CONFIG
     handler = output_handler(os.environ)  # SEESAW_LOG_FILE: rotated file, else stderr
     logger = logging.getLogger("seesaw")
     logger.addHandler(handler)
     previous = logger.level
-    logger.setLevel(logging.INFO)
+    logger.setLevel(level)
     try:
         deps = app.CaptureDeps(config_path=path, wait_for_nats=wait_for_nats)
         return app.run_capture(config, deps)
@@ -205,6 +217,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("account-config", help="print the SEESAW account block for nats-server.conf")
     g = sub.add_parser("gate", help="run the gate (raw events -> payloads + memos) until SIGTERM")
     g.add_argument("--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL)")
+    g.add_argument(
+        "--log-level",
+        default=None,
+        help="debug, info, warning or error (default: $SEESAW_LOG_LEVEL, else info)",
+    )
     c = sub.add_parser("capture", help="run capture (AX -> raw events on NATS) until SIGTERM")
     c.add_argument(
         "--config",
@@ -212,6 +229,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="capture.toml (default: ~/Library/Application Support/SeeSaw/capture.toml)",
     )
     c.add_argument("--url", default=None, help="NATS URL (default: [nats] url in the config)")
+    c.add_argument(
+        "--log-level",
+        default=None,
+        help="debug, info, warning or error "
+        "(default: $SEESAW_LOG_LEVEL, else [log] level in the config, else info)",
+    )
     c.add_argument(
         "--wait-for-nats",
         action="store_true",
@@ -253,11 +276,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "provision":
         return asyncio.run(_provision(args.url))
     if args.command == "gate":
-        return _gate(args.url)
+        return _gate(args.url, args.log_level)
     if args.command == "doctor":
         return _doctor(as_json=args.json, wait_s=args.wait, url=args.url)
     if args.command == "init-config":
         return _init_config(args.config)
     if args.command == "capture":
-        return _capture(args.config, args.url, wait_for_nats=args.wait_for_nats)
+        return _capture(
+            args.config, args.url, wait_for_nats=args.wait_for_nats, log_level=args.log_level
+        )
     return _account_config()

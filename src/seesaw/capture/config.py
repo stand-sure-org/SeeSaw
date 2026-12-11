@@ -47,7 +47,7 @@ from seesaw.capture.build import Limits
 from seesaw.capture.crops import CropConfig
 from seesaw.capture.service import CaptureConfig
 from seesaw.fnox import DEFAULT_FNOX
-from seesaw.log import EVENTS, MAX_FIELD_STR
+from seesaw.log import EVENTS, MAX_FIELD_STR, parse_level
 from seesaw.nats.accounts import CAPTURE
 from seesaw.privacy.denylist import Denylist
 from seesaw.settings import ConfigError, check_range
@@ -105,6 +105,7 @@ _SCHEMA: Mapping[str, frozenset[str]] = {
     "crops": frozenset({"enabled", "min_interval_s"}),
     "nats": frozenset({"url", "heartbeat_s"}),
     "secrets": frozenset({"fnox"}),
+    "log": frozenset({"level"}),
 }
 _BUILT_IN_BROWSERS = frozenset(b.casefold() for b in (*CHROMIUM_BUNDLE_IDS, *SAFARI_BUNDLE_IDS))
 
@@ -135,6 +136,10 @@ class CaptureSettings:
     fnox: str | None = None
     """``[secrets] fnox``: the absolute fnox path for the password fetch; None means
     ``seesaw.fnox.DEFAULT_FNOX`` (read when fetching)."""
+    log_level: str | None = None
+    """``[log] level``, lower case (one of ``seesaw.log.LEVELS``); None means unset. The
+    lowest layer: ``--log-level`` and ``SEESAW_LOG_LEVEL`` win (``seesaw.log.resolve_level``).
+    Read at start only: change it, then ``launchctl kickstart -k`` capture."""
 
     def capture_config(self) -> CaptureConfig:
         return CaptureConfig(limits=self.limits, crops=self.crops)
@@ -272,6 +277,7 @@ def parse(text: str) -> CaptureSettings:
     crops = sections["crops"]
     nats = sections["nats"]
     fnox = sections["secrets"].get("fnox")
+    level = sections["log"].get("level")
     return CaptureSettings(
         denylist_extra=_strings(
             sections["denylist"].get("extra", []),
@@ -305,6 +311,7 @@ def parse(text: str) -> CaptureSettings:
             ),
         ),
         fnox=None if fnox is None else _abs_path(fnox, "secrets.fnox"),
+        log_level=None if level is None else _log_level(level),
     )
 
 
@@ -336,6 +343,10 @@ def render(settings: CaptureSettings) -> str:
         "[secrets]",
         "# The password is SEESAW_NATS_CAPTURE_PASSWORD, or `fnox get` of it at this path.",
         f"fnox = {_toml_str(s.fnox)}" if s.fnox else f"# fnox = {_toml_str(DEFAULT_FNOX)}",
+        "",
+        "[log]",
+        "# debug, info, warning or error; SEESAW_LOG_LEVEL and --log-level win over this.",
+        f"level = {_toml_str(s.log_level)}" if s.log_level else '# level = "info"',
     ]
     return "\n".join(lines) + "\n"
 
@@ -450,6 +461,14 @@ def _bool(table: Mapping[str, Any], key: str, prefix: str, default: bool) -> boo
     if not isinstance(value, bool):
         raise ConfigError(f"{prefix}{key} must be true or false")
     return value
+
+
+def _log_level(value: object) -> str:
+    try:
+        level = parse_level(value, "log.level")
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+    return logging.getLevelName(level).casefold()
 
 
 def check_url(value: object, name: str = "--url") -> str:

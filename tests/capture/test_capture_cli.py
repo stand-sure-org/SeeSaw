@@ -6,6 +6,7 @@ before the live capture (a corrupt rule file, a closed loopback port)."""
 from __future__ import annotations
 
 import json
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -290,3 +291,62 @@ def test_init_config_creates_once_and_never_overwrites(
     assert cli.main(["init-config"]) == 0
     assert capsys.readouterr().out == f"exists  {path}\n"
     assert "enabled = true" in path.read_text()
+
+
+# --- the log level: --log-level, then SEESAW_LOG_LEVEL, then [log] level, then INFO -------
+
+
+@pytest.fixture
+def levels(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    seen: list[int] = []
+
+    def fake(config: CaptureSettings, deps: CaptureDeps) -> int:
+        seen.append(logging.getLogger("seesaw").level)
+        return 0
+
+    monkeypatch.setattr(capture_app, "run_capture", fake)
+    return seen
+
+
+def test_capture_logs_at_info_by_default(levels: list[int]) -> None:
+    assert run() == 0
+    assert levels == [logging.INFO]
+
+
+def test_the_config_file_sets_the_level(tmp_path: Path, levels: list[int]) -> None:
+    path = config_file(tmp_path, '[log]\nlevel = "debug"\n')
+    assert run("--config", str(path)) == 0
+    assert levels == [logging.DEBUG]
+
+
+def test_the_environment_wins_over_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, levels: list[int]
+) -> None:
+    monkeypatch.setenv("SEESAW_LOG_LEVEL", "warning")
+    path = config_file(tmp_path, '[log]\nlevel = "debug"\n')
+    assert run("--config", str(path)) == 0
+    assert levels == [logging.WARNING]
+
+
+def test_the_argument_wins_over_the_environment(
+    monkeypatch: pytest.MonkeyPatch, levels: list[int]
+) -> None:
+    monkeypatch.setenv("SEESAW_LOG_LEVEL", "warning")
+    assert run("--log-level", "debug") == 0
+    assert levels == [logging.DEBUG]
+
+
+@pytest.mark.parametrize("where", ["arg", "env"])
+def test_a_bad_level_exits_2_before_anything_starts(
+    where: str,
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if where == "env":
+        monkeypatch.setenv("SEESAW_LOG_LEVEL", "loud")
+        assert run() == 2
+    else:
+        assert run("--log-level", "loud") == 2
+    assert calls == []
+    assert "debug, info, warning, error" in capsys.readouterr().err

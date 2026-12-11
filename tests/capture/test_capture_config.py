@@ -518,3 +518,17 @@ def test_create_default_does_not_follow_a_symlink(tmp_path: Path) -> None:
     link.symlink_to(target)
     assert create_default(link) is False
     assert not target.exists()
+
+
+def test_log_level_is_optional_and_round_trips(tmp_path: Path) -> None:
+    assert CaptureSettings().log_level is None
+    s = CaptureSettings(log_level="debug")
+    assert read_settings(write(tmp_path, render(s))) == s
+    assert read_settings(write(tmp_path, '[log]\nlevel = "WARNING"\n')).log_level == "warning"
+    assert '# level = "info"' in render(CaptureSettings())  # the default, as a hint
+
+
+@pytest.mark.parametrize("bad", ['"loud"', "10", "true", '""'])
+def test_a_bad_log_level_is_named(tmp_path: Path, bad: str) -> None:
+    exc = error_of(write(tmp_path, f"[log]\nlevel = {bad}\n"))
+    assert "log.level" in str(exc)

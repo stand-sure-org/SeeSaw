@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -158,3 +159,42 @@ def test_invalid_setting_exits_2(monkeypatch, capsys):
     monkeypatch.setenv("SEESAW_GATE_TICK_S", "soon")
     assert main(["gate", "--url", DEAD_URL]) == 2
     assert "SEESAW_GATE_TICK_S" in capsys.readouterr().err
+
+
+def test_a_bad_log_level_exits_2_before_connecting(monkeypatch, capsys):
+    monkeypatch.setenv(GATE.auth_env, "x" * 12)
+    monkeypatch.setenv("SEESAW_LOG_LEVEL", "loud")
+    assert main(["gate", "--url", DEAD_URL]) == 2
+    assert "SEESAW_LOG_LEVEL" in capsys.readouterr().err
+    monkeypatch.delenv("SEESAW_LOG_LEVEL")
+    assert main(["gate", "--url", DEAD_URL, "--log-level", "loud"]) == 2
+    assert "--log-level" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("argv", "env", "level"),
+    [
+        ([], None, logging.INFO),
+        ([], "debug", logging.DEBUG),
+        (["--log-level", "error"], "debug", logging.ERROR),
+    ],
+)
+def test_the_gate_log_level_is_the_argument_then_the_environment(
+    monkeypatch, argv: list[str], env: str | None, level: int
+):
+    import seesaw.gate.app as gate_app
+
+    seen: list[int] = []
+
+    async def fake_serve(config: Any) -> int:
+        seen.append(logging.getLogger("seesaw").level)
+        return 0
+
+    monkeypatch.setattr(gate_app, "serve", fake_serve)
+    monkeypatch.setenv(GATE.auth_env, "x" * 12)
+    if env is None:
+        monkeypatch.delenv("SEESAW_LOG_LEVEL", raising=False)
+    else:
+        monkeypatch.setenv("SEESAW_LOG_LEVEL", env)
+    assert main(["gate", "--url", DEAD_URL, *argv]) == 0
+    assert seen == [level]

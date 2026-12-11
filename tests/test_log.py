@@ -251,3 +251,51 @@ def test_a_bad_size_falls_back_to_the_default(tmp_path, value):
 def test_a_relative_log_file_is_ignored():
     h = log.output_handler({log.LOG_FILE_ENV: "relative.log"})
     assert not isinstance(h, logging.FileHandler)
+
+
+# --- the log level: --log-level, then SEESAW_LOG_LEVEL, then the config file, then INFO ---
+
+
+def test_the_default_level_is_info() -> None:
+    assert log.resolve_level(None, {}, None) == logging.INFO
+
+
+def test_the_argument_wins_over_the_environment_and_the_file() -> None:
+    env = {log.LOG_LEVEL_ENV: "error"}
+    assert log.resolve_level("debug", env, "warning") == logging.DEBUG
+
+
+def test_the_environment_wins_over_the_file() -> None:
+    assert log.resolve_level(None, {log.LOG_LEVEL_ENV: "warning"}, "debug") == logging.WARNING
+
+
+def test_an_empty_environment_value_falls_through_to_the_file() -> None:
+    assert log.resolve_level(None, {log.LOG_LEVEL_ENV: ""}, "debug") == logging.DEBUG
+
+
+@pytest.mark.parametrize("name", ["debug", "DEBUG", " Info ", "warning", "error"])
+def test_level_names_are_case_insensitive(name: str) -> None:
+    assert log.parse_level(name, "x") in (
+        logging.DEBUG,
+        logging.INFO,
+        logging.WARNING,
+        logging.ERROR,
+    )
+
+
+@pytest.mark.parametrize(
+    ("arg", "env", "file_value", "source"),
+    [
+        ("loud", {}, None, "--log-level"),
+        (None, {log.LOG_LEVEL_ENV: "10"}, None, log.LOG_LEVEL_ENV),
+        (None, {}, "trace", "log.level"),
+        (None, {}, "critical", "log.level"),  # not offered: it would hide the errors too
+    ],
+)
+def test_a_bad_value_names_its_source_never_the_value(
+    arg: str | None, env: dict[str, str], file_value: str | None, source: str
+) -> None:
+    with pytest.raises(ValueError, match=source) as exc:
+        log.resolve_level(arg, env, file_value)
+    bad = arg or env.get(log.LOG_LEVEL_ENV) or file_value
+    assert bad not in str(exc.value)

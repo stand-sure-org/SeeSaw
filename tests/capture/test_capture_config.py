@@ -28,6 +28,7 @@ from seesaw.capture.config import (
     read_settings,
     reload_denylist,
     render,
+    restart_keys,
 )
 from seesaw.capture.crops import CropConfig
 from seesaw.capture.service import CaptureConfig
@@ -532,3 +533,83 @@ def test_log_level_is_optional_and_round_trips(tmp_path: Path) -> None:
 def test_a_bad_log_level_is_named(tmp_path: Path, bad: str) -> None:
     exc = error_of(write(tmp_path, f"[log]\nlevel = {bad}\n"))
     assert "log.level" in str(exc)
+
+
+# --- issue #44: what a reload cannot apply ---------------------------------------------------
+
+
+def test_restart_keys_name_every_setting_a_reload_cannot_apply() -> None:
+    started = CaptureSettings()
+    now = CaptureSettings(
+        denylist_extra=("com.example.Diary",),  # applies live: not listed
+        adapter_overrides=(("com.example.App", "generic"),),
+        browser_title_markers=("Incognito-ish",),
+        limits=replace(Limits(), text_bytes=4096),
+        crops=CropConfig(enabled=True, min_interval_s=9.0),
+        nats=NatsSettings(url="nats://127.0.0.1:4223", heartbeat_s=60.0),
+        fnox="/opt/fnox",
+        log_level="debug",
+    )
+    assert restart_keys(started, now) == (
+        "adapters.overrides",
+        "browser.title_markers",
+        "limits",
+        "crops.enabled",
+        "crops.min_interval_s",
+        "nats.url",
+        "nats.heartbeat_s",
+        "secrets.fnox",
+        "log.level",
+    )
+
+
+def test_restart_keys_ignore_the_denylist_and_the_password() -> None:
+    started = replace(CaptureSettings(), nats=NatsSettings(password="from-env"))  # noqa: S106
+    now = CaptureSettings(denylist_extra=("com.example.Diary",))
+    assert restart_keys(started, now) == ()
+
+
+def test_every_setting_is_either_reloaded_live_or_named_by_restart_keys() -> None:
+    """PR #52 review: a field added later must not drop out of the restart log unseen.
+    Changing each field alone must make ``restart_keys`` name it, unless it is applied
+    live or is not in the file."""
+    import dataclasses
+
+    live_or_not_in_file = {"denylist_extra", "nats.password"}
+    samples: dict[type, object] = {
+        bool: True,
+        int: 7,
+        float: 7.5,
+        str: "x",
+    }
+
+    def changed(value: object) -> object:
+        if dataclasses.is_dataclass(value):
+            return None  # nested: handled field by field below
+        if isinstance(value, tuple):
+            return (*value, ("a.b", "generic") if value and isinstance(value[0], tuple) else "a")
+        if value is None:
+            return "x"
+        if isinstance(value, bool):
+            return not value
+        return samples[type(value)] if value != samples[type(value)] else type(value)(1)
+
+    base = CaptureSettings()
+    for f in dataclasses.fields(CaptureSettings):
+        value = getattr(base, f.name)
+        if dataclasses.is_dataclass(value):
+            for sub in dataclasses.fields(value):
+                name = f"{f.name}.{sub.name}"
+                if name in live_or_not_in_file:
+                    continue
+                now = replace(
+                    base,
+                    **{f.name: replace(value, **{sub.name: changed(getattr(value, sub.name))})},
+                )
+                keys = restart_keys(base, now)
+                assert keys, f"{name} changes are not reported"
+            continue
+        if f.name in live_or_not_in_file:
+            continue
+        now = replace(base, **{f.name: changed(value)})
+        assert restart_keys(base, now), f"{f.name} changes are not reported"

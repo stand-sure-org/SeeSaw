@@ -305,10 +305,11 @@ def test_ac4_1_h_a_web_page_in_an_unrouted_app_gets_no_crop() -> None:
     suppressed(r, "private_window")
 
 
-@pytest.mark.parametrize("adapter_id", ["browser", "safari"])
+@pytest.mark.parametrize("adapter_id", ["browser", "safari", "generic-web"])
 def test_ac4_1_h_browsers_get_no_crop_until_e1(adapter_id: str) -> None:
     """K4 owner decision 10: private-window markers are unverified until E1, and pixels
-    cannot be scrubbed, so browser frames get no crop (provisional)."""
+    cannot be scrubbed, so browser frames get no crop (provisional). Issue #44 (owner,
+    2026-12-11): ``generic-web`` has no private-window check at all, so it gets none either."""
     r = crop_rig()
     run(r, request(adapter_id=adapter_id, bundle_id="com.google.Chrome"))
     suppressed(r, "browser_unverified")
@@ -927,3 +928,45 @@ def test_a_secure_field_after_the_capture_is_seen_before_any_extraction() -> Non
     assert r.encoder.calls == []
     assert len(r.adapter.extracted) == 1  # only the one before the capture
     assert r.crops.counters()["crop_secure_field"] == 1
+
+
+# --- issue #44: crops.enabled = false on a reload is a one-way kill switch -------------------
+
+
+def test_switched_off_crops_take_no_new_request() -> None:
+    r = crop_rig()
+    r.crops.switch_off()
+    assert r.crops.enabled is False
+    run(r)
+    suppressed(r, "disabled")
+
+
+def test_switched_off_crops_drop_a_queued_request() -> None:
+    r = crop_rig()
+    r.crops.request(request(requested_ms=r.clock.monotonic_ms()))
+    r.crops.switch_off()
+    assert r.crops.run_once() == 0
+    suppressed(r, "disabled")
+
+
+async def test_switched_off_crops_drop_held_crops_without_a_put() -> None:
+    r = crop_rig()
+    _queued(r, 2)
+    r.crops.switch_off()
+    store = FakeStore()
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 0
+    assert store.objects == {}
+    assert pub.sent == []
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_disabled"] == 2
+
+
+def test_the_service_window_lookup_stops_once_crops_are_switched_off() -> None:
+    """PR #52 review: ``build_live`` wires this as the service's ``window_of``, so a
+    switched-off crop path costs the AX worker no window lookup."""
+    r = crop_rig()
+    assert r.crops.locate_while_enabled(object(), 4242) == 77  # type: ignore[arg-type]
+    r.crops.switch_off()
+    assert r.crops.locate_while_enabled(object(), 4242) is None  # type: ignore[arg-type]
+    assert r.locate_calls == [4242]

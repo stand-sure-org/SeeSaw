@@ -20,7 +20,7 @@ Order at start; each step can fail only after the ones before it succeeded:
       crops only if enabled);
   (e) the heartbeat on ``seesaw.ops.v1.health.capture``, every ``nats.heartbeat_s``;
   (f) the denylist hot reload: the config file's stat (mtime, size, inode, ctime) is polled
-      every ``reload_poll_s``; a change runs ``config.reload_denylist`` (add-only; a bad file
+      every ``reload_poll_s``; a change runs ``config.reload_settings`` (add-only; a bad file
       keeps the last good one) and hands the result to the AX worker (``set_denylist``);
   (g) SIGTERM/SIGINT handlers, then the run loop spins until one of them sets the stop event.
 
@@ -58,7 +58,14 @@ import nats.errors
 
 from seesaw import __version__
 from seesaw.capture.adapters.registry import AdapterRegistry
-from seesaw.capture.config import CaptureSettings, NatsSettings, reload_denylist
+from seesaw.capture.config import (
+    CROPS_SWITCHED_OFF,
+    NEEDS_RESTART,
+    CaptureSettings,
+    NatsSettings,
+    reload_settings,
+    restart_keys,
+)
 from seesaw.capture.heartbeat import CaptureHeartbeat, CaptureStats, CropStats
 from seesaw.capture.ports import CropStore, RawPublisher, Scrubber
 from seesaw.capture.runtime import LoopThread, SystemClock
@@ -373,10 +380,15 @@ _UNSEEN = object()
 
 
 class DenylistWatcher:
-    """Step (f). Polls the config file's stat; on a change, ``reload_denylist`` from the
+    """Step (f). Polls the config file's stat; on a change, ``reload_settings`` from the
     last good denylist (so a reload only adds) and, if it read a valid file, ``submit``s
     ``apply`` (the service's ``set_denylist``) to the AX worker. A missing or bad file keeps
-    the last good denylist; ``reload_denylist`` logs each outcome."""
+    the last good denylist; ``reload_settings`` logs each outcome.
+
+    Issue #44: only the denylist applies live, so a reload also logs, by key name only, the
+    settings that differ from ``started`` (those in force) and need a restart. One more
+    applies live, in the fail-closed direction only: ``crops.enabled`` going from true (at
+    start) to false calls ``crops_off`` once (the crop service's ``switch_off``)."""
 
     def __init__(
         self,
@@ -385,8 +397,13 @@ class DenylistWatcher:
         *,
         submit: Callable[[Callable[[], None]], None],
         apply: Callable[[Denylist], None],
+        started: CaptureSettings | None = None,
+        crops_off: Callable[[], None] | None = None,
     ) -> None:
         self._path = path
+        self._started = started or CaptureSettings()
+        self._crops_off = crops_off
+        self._switched_off = False
         self._last = last_good
         self._submit = submit
         self._apply = apply
@@ -403,21 +420,35 @@ class DenylistWatcher:
         first, self._key = self._key is _UNSEEN, key
         if first and key is None:
             return False  # no file at start is the valid default, not a failed reload
-        denylist, ok = reload_denylist(self._path, self._last)
-        if not ok:
+        reloaded = reload_settings(self._path, self._last)
+        if reloaded is None:
             return False
+        denylist, settings = reloaded
         self._last = denylist
         self._submit(partial(self._apply, denylist))
+        keys = restart_keys(self._started, settings)
+        if self._switched_off and settings.crops.enabled and "crops.enabled" not in keys:
+            keys = (*keys, "crops.enabled")  # on again after the switch: off until restart
+        if self._started.crops.enabled and not settings.crops.enabled:
+            keys = tuple(k for k in keys if k != "crops.enabled")  # applied here, not later
+            if self._crops_off is not None and not self._switched_off:
+                self._switched_off = True
+                self._crops_off()
+                CROPS_SWITCHED_OFF(log)
+        if keys:
+            NEEDS_RESTART(log, keys=", ".join(keys))
         return True
 
     async def run(self, poll_s: float, stop: asyncio.Event) -> None:
-        """Check once at once (an edit made during start-up), then every ``poll_s``."""
-        self._safe_check()
+        """Check once at once (an edit made during start-up), then every ``poll_s``. Each
+        check runs in a worker thread (issue #44): its stat and read must never stall the
+        loop's heartbeats and flushes on a slow path."""
+        await asyncio.to_thread(self._safe_check)
         while not stop.is_set():
             try:
                 await asyncio.wait_for(stop.wait(), poll_s)
             except TimeoutError:
-                self._safe_check()
+                await asyncio.to_thread(self._safe_check)
 
     def _safe_check(self) -> None:
         try:
@@ -563,7 +594,12 @@ def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
         version=__version__,
     )
     watcher = DenylistWatcher(
-        deps.config_path, denylist, submit=live.submit, apply=live.service.set_denylist
+        deps.config_path,
+        denylist,
+        submit=live.submit,
+        apply=live.service.set_denylist,
+        started=config,
+        crops_off=None if live.crops is None else live.crops.switch_off,
     )
     stop = asyncio.Event()
     served = asyncio.run_coroutine_threadsafe(

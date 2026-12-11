@@ -260,6 +260,22 @@ def test_a_dropped_degraded_frame_never_looks_up_its_window(flag: str) -> None:
     assert locator.calls == []
 
 
+@pytest.mark.parametrize("adapter_id", ["browser", "safari", "generic-web"])
+def test_an_adapter_that_never_gets_a_crop_never_looks_up_its_window(adapter_id: str) -> None:
+    """PR #52 review: the crop worker suppresses these as ``browser_unverified``, so the
+    service spends no AX call on their window."""
+    locator = Locator()
+    adapter = FakeAdapter(
+        adapter_id=adapter_id,
+        result=extraction(title="t", text=None, text_source="none", health="degraded"),
+    )
+    r, sink = located_rig(locator, adapter=adapter)
+    assert frame(r) == 1
+    [req] = sink.requests
+    assert req.window_id is None
+    assert locator.calls == []
+
+
 def test_without_a_crop_sink_the_window_is_never_looked_up() -> None:
     locator = Locator()
     adapter = degraded()

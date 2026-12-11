@@ -123,7 +123,7 @@ def main() -> None:
             crops_registry=crops._adapters is registry,
             crops_denylist_live=crops._denylist() is newer,
             crops_enabled=crops.enabled,
-            window_of_is_crop_locator=svc._window_of is crops._locate,
+            window_of_is_crop_locator=svc._window_of == crops.locate_while_enabled,
             crop_worker_notifies_bridge=live.crop_worker._on_ready == live.bridge.notify,
         )
     if loop_thread is not None:

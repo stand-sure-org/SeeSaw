@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import NoReturn
 
 from seesaw.capture.build import Built, InvalidEvent, Limits, ScrubFailed, build_raw_event
-from seesaw.capture.crops import CROP_HEALTH, CropConfig
+from seesaw.capture.crops import CROP_HEALTH, UNVERIFIED_ADAPTERS, CropConfig
 from seesaw.capture.debounce import Burst, Debouncer
 from seesaw.capture.ports import (
     AdapterResolver,
@@ -657,7 +657,7 @@ class CaptureService:
         # After the guard (PR #51 review): the lookup reads no content, and part of it
         # (CGWindowListCopyWindowInfo) is not on the frame's budget, so a slow one must not
         # starve the closing guard and cost the text event. Spent deadline -> None, no crop.
-        window_id = self._crop_window(app, extraction, frame)
+        window_id = self._crop_window(app, adapter.adapter_id, extraction, frame)
         ts_ms = self._clock.now_ms()
         try:
             built = build_raw_event(
@@ -680,13 +680,15 @@ class CaptureService:
         return _Captured(built, extraction, adapter.adapter_id, window_id)
 
     def _crop_window(
-        self, app: AppInfo, extraction: Extraction, frame: AxFrame | None
+        self, app: AppInfo, adapter_id: str, extraction: Extraction, frame: AxFrame | None
     ) -> int | None:
         """The window id a crop request will carry (issue #43); None if no crop will be
         asked for, or it cannot be resolved. A locator that raises never drops the frame."""
         if self._crops is None or self._window_of is None:
             return None
         if extraction.health not in CROP_HEALTH:  # private/unsupported were dropped already
+            return None
+        if adapter_id in UNVERIFIED_ADAPTERS:  # never cropped: no AX call (PR #52 review)
             return None
         try:
             return self._window_of(self._ax(frame), app.pid)

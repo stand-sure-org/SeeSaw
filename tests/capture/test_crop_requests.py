@@ -250,6 +250,16 @@ def test_a_frame_with_text_never_looks_up_its_window() -> None:
     assert locator.calls == []
 
 
+@pytest.mark.parametrize("flag", ["private", "unsupported_browser"])
+def test_a_dropped_degraded_frame_never_looks_up_its_window(flag: str) -> None:
+    """PR #51 review: the lookup runs after the private and unsupported-browser drops."""
+    locator = Locator()
+    r, sink = located_rig(locator, adapter=degraded(**{flag: True}))
+    assert frame(r) == 0
+    assert sink.requests == []
+    assert locator.calls == []
+
+
 def test_without_a_crop_sink_the_window_is_never_looked_up() -> None:
     locator = Locator()
     adapter = degraded()

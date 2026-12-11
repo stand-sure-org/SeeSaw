@@ -245,8 +245,9 @@ class CaptureService:
         is queued, and never for a dropped frame; without it there is no crop path.
 
         ``window_of`` (issue #43) resolves the focused window's ``CGWindowID`` in the same
-        frame, after the extraction and before the guard after it, only for a frame that
-        will ask for a crop. Without it a request has no ``window_id``, so no crop."""
+        frame, after the guard after the extraction (so it never spends that guard's
+        reserve), only for a frame that will ask for a crop. Without it a request has no
+        ``window_id``, so no crop."""
         self._reader = reader
         self._frames = frames
         self._adapters = adapters
@@ -648,12 +649,15 @@ class CaptureService:
             raise _Drop("no_extraction")
         if extraction.health == "timeout" and not extraction.private:
             raise _Drop(self._no_answer(app, frame))  # FR-003: nothing trustworthy, drop
-        window_id = self._crop_window(app, extraction, frame)
         self._guard(app, "secure_field", frame, closing=True)
         if extraction.private:
             raise _Drop("private_window")
         if extraction.unsupported_browser:
             raise _Drop("unsupported_browser")
+        # After the guard (PR #51 review): the lookup reads no content, and part of it
+        # (CGWindowListCopyWindowInfo) is not on the frame's budget, so a slow one must not
+        # starve the closing guard and cost the text event. Spent deadline -> None, no crop.
+        window_id = self._crop_window(app, extraction, frame)
         ts_ms = self._clock.now_ms()
         try:
             built = build_raw_event(
@@ -682,7 +686,7 @@ class CaptureService:
         asked for, or it cannot be resolved. A locator that raises never drops the frame."""
         if self._crops is None or self._window_of is None:
             return None
-        if extraction.health not in CROP_HEALTH or extraction.private:
+        if extraction.health not in CROP_HEALTH:  # private/unsupported were dropped already
             return None
         try:
             return self._window_of(self._ax(frame), app.pid)

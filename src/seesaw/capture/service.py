@@ -186,6 +186,8 @@ class _Queued:
     built: Built
     settled_ms: float
     """Monotonic time of the burst's last signal: focus settled (NFR-P1)."""
+    app: AppInfo
+    """Whose event: ``flush`` re-checks the live denylist (issue #42)."""
 
 
 class _Drop(Exception):
@@ -456,7 +458,7 @@ class CaptureService:
                 continue
             self._strikes.pop(app.pid, None)
             built = captured.built
-            self._outbox.push(_Queued(built, burst.last_ms))
+            self._outbox.push(_Queued(built, burst.last_ms, app))
             self._counters["queued"] += 1
             self._counters["redactions"] += built.redactions  # AC7.2, counted when queued
             QUEUED(
@@ -541,6 +543,12 @@ class CaptureService:
         sent = 0
         while (queued := self._outbox.peek()) is not None:
             built = queued.built
+            if queued.app.bundle_id in self._denylist:
+                # Issue #42: denylisted while held (an outage can hold events for long),
+                # so it never goes out. Read live: set_denylist swaps the object.
+                self._outbox.pop_if(queued)
+                self._drop(queued.app, "denylist")
+                continue
             try:
                 await publisher.publish(built.subject, built.data, built.id)
             except PublishDeferred as exc:

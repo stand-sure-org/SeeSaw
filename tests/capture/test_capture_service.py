@@ -940,3 +940,31 @@ def test_without_frames_the_shared_reader_is_used() -> None:
 )
 def test_a_deferral_cause_is_a_type_name_or_unknown(message: str, shown: str) -> None:
     assert deferred_cause(PublishDeferred(message)) == shown
+
+
+async def test_held_events_of_an_app_denylisted_during_an_outage_are_never_published() -> None:
+    """Issue #42: events held through an outage are checked against the live denylist when
+    they would go out, so a hot reload during the outage keeps them off JetStream."""
+    r = rig()
+    _queue(r, *APPS[:3])
+    assert await r.service.flush(_DeferringPublisher()) == 0  # NATS down: all three held
+    before = r.service.counters()["denylist"]
+    r.service.set_denylist(Denylist.default().with_extra([APPS[1].bundle_id]))
+    good = FakePublisher()
+    assert await r.service.flush(good) == 2
+    assert _pids(good.sent) == [1, 3]
+    assert r.service.pending() == 0
+    assert r.service.counters()["denylist"] == before + 1
+    assert r.service.counters()["published"] == 2
+
+
+async def test_a_denylisted_head_does_not_block_the_events_behind_it() -> None:
+    r = rig()
+    _queue(r, *APPS[:2])
+    before = r.service.counters()["denylist"]
+    r.service.set_denylist(Denylist.default().with_extra([APPS[0].bundle_id]))
+    good = FakePublisher()
+    assert await r.service.flush(good) == 1
+    assert _pids(good.sent) == [2]
+    assert r.service.pending() == 0  # the denied head left the outbox, not just skipped
+    assert r.service.counters()["denylist"] == before + 1

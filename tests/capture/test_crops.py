@@ -757,3 +757,81 @@ async def test_an_eviction_during_the_put_never_pops_the_next_crop() -> None:
     assert await r.crops.flush(_QueueDuringPut(), pub, text_pending=NO_TEXT) == 3
     assert r.crops.counters()["crop_outbox_overflow"] == 1
     assert r.crops.pending_visuals() == 0
+
+
+async def test_a_held_crop_of_an_app_denylisted_in_an_outage_is_never_put_or_published() -> None:
+    """Issue #42: a crop waiting out an outage is checked against the live denylist when it
+    would go out; the JPEG never reaches the Object Store."""
+    r = crop_rig()
+    _queued(r)
+    store = FakeStore()
+    deferring = _Deferring(store)
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(deferring, pub, text_pending=NO_TEXT) == 0  # held
+    r.denylist[0] = denied(GHOSTTY)  # hot reload during the outage
+    deferring.up = True
+    assert await r.crops.flush(deferring, pub, text_pending=NO_TEXT) == 0
+    assert store.objects == {}
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_denylist"] == 1
+    assert r.crops.counters()["crop_published"] == 0
+
+
+async def test_a_denylist_that_raises_at_flush_drops_the_crop_as_a_guard_error() -> None:
+    """Review of #42: the flush-time read fails closed like every other denylist read."""
+    r = crop_rig()
+    _queued(r)
+    r.crops._denylist = Boom()  # type: ignore[assignment]
+    store = FakeStore()
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 0
+    assert store.objects == {}
+    assert pub.sent == []
+    assert r.crops.pending_visuals() == 0
+    counters = r.crops.counters()
+    assert counters["crop_guard_error"] == 1
+    assert counters["crop_denylist"] == 1
+
+
+async def test_a_crop_put_before_a_reload_is_not_published_and_stays_until_its_ttl() -> None:
+    """Issue #42's residual: the put was acked, the publish deferred, then the app was
+    denylisted. The visual event never goes out; the object waits out its TTL."""
+    r = crop_rig()
+    _queued(r)
+    store = FakeStore()
+
+    class _Pub(OrderedPublisher):
+        up = False
+
+        async def publish(self, subject: str, data: bytes, msg_id: str) -> None:
+            if not self.up:
+                raise PublishDeferred("TimeoutError")
+            await super().publish(subject, data, msg_id)
+
+    pub = _Pub(store)
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 0
+    assert len(store.objects) == 1  # the put was acked
+    r.denylist[0] = denied(GHOSTTY)
+    pub.up = True
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 0
+    assert pub.sent == []
+    assert len(store.objects) == 1  # the residual: no delete on the store port
+    assert r.crops.pending_visuals() == 0
+    assert r.crops._stored is None
+    assert r.crops.counters()["crop_denylist"] == 1
+
+
+async def test_a_denylisted_head_crop_does_not_block_the_crop_behind_it() -> None:
+    r = crop_rig()
+    _queued(r)
+    other = "com.example.canvas"
+    r.crops.request(request(bundle_id=other, requested_ms=r.clock.monotonic_ms()))
+    assert r.crops.run_once() == 1
+    r.denylist[0] = denied(GHOSTTY)
+    store = FakeStore()
+    pub = OrderedPublisher(store)
+    assert await r.crops.flush(store, pub, text_pending=NO_TEXT) == 1
+    assert len(pub.sent) == 1
+    assert len(store.objects) == 1
+    assert r.crops.pending_visuals() == 0
+    assert r.crops.counters()["crop_denylist"] == 1

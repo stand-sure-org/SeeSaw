@@ -67,6 +67,19 @@ RELOADED = EVENTS.define(
     logging.INFO,
     "denylist reloaded: {entries} entries ({extra} from config)",
 )
+NEEDS_RESTART = EVENTS.define(
+    4045,
+    "capture_reload_needs_restart",
+    logging.WARNING,
+    "capture.toml changed {keys}: these apply on restart only (launchctl kickstart -k); "
+    "the denylist applied now",
+)
+CROPS_SWITCHED_OFF = EVENTS.define(
+    4046,
+    "capture_crops_switched_off",
+    logging.WARNING,
+    "crops switched off by a reload (crops.enabled = false); turning them on again needs a restart",
+)
 RELOAD_FAILED = EVENTS.define(
     4029,
     "capture_denylist_reload_failed",
@@ -204,6 +217,39 @@ def read_settings(path: Path, *, missing_ok: bool = True) -> CaptureSettings:
     return CaptureSettings() if text is None else parse(text)
 
 
+def restart_keys(started: CaptureSettings, now: CaptureSettings) -> tuple[str, ...]:
+    """Issue #44: the settings in ``now`` that differ from those in force since start and
+    that a reload does not apply, as ``capture.toml`` key names (never values: a value can
+    be a bundle id or a URL). The denylist applies live, and the password is not in the
+    file; ``crops.enabled`` is listed either way, and the watcher applies the off direction."""
+    pairs = (
+        ("adapters.overrides", started.adapter_overrides, now.adapter_overrides),
+        ("browser.title_markers", started.browser_title_markers, now.browser_title_markers),
+        ("limits", started.limits, now.limits),
+        ("crops.enabled", started.crops.enabled, now.crops.enabled),
+        ("crops.min_interval_s", started.crops.min_interval_s, now.crops.min_interval_s),
+        ("nats.url", started.nats.url, now.nats.url),
+        ("nats.heartbeat_s", started.nats.heartbeat_s, now.nats.heartbeat_s),
+        ("secrets.fnox", started.fnox, now.fnox),
+        ("log.level", started.log_level, now.log_level),
+    )
+    return tuple(key for key, before, after in pairs if before != after)
+
+
+def reload_settings(path: Path, last_good: Denylist) -> tuple[Denylist, CaptureSettings] | None:
+    """``reload_denylist``, also returning the file's settings (issue #44: the watcher says
+    which of them need a restart). None if the file is missing, unreadable or invalid."""
+    try:
+        settings = read_settings(path, missing_ok=False)
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, ConfigError) else "unexpected"
+        RELOAD_FAILED(log, error=type(exc).__name__, reason=reason[:MAX_FIELD_STR])
+        return None
+    denylist = settings.denylist().with_extra(last_good.bundle_ids)
+    RELOADED(log, entries=len(denylist.bundle_ids), extra=len(settings.denylist_extra))
+    return denylist, settings
+
+
 def reload_denylist(path: Path, last_good: Denylist) -> tuple[Denylist, bool]:
     """A denylist hot reload: ``(denylist, True)`` = ``last_good`` plus the built-in default
     plus the file's ``[denylist] extra``, or ``(last_good, False)`` if the file is missing,
@@ -211,15 +257,8 @@ def reload_denylist(path: Path, last_good: Denylist) -> tuple[Denylist, bool]:
     can lift a built-in entry or an extra already in force, so a valid but shorter file (an
     editor's empty write mid-save) lifts nothing; removing an extra takes effect on restart,
     through ``load``. Pure: no threads, no observers."""
-    try:
-        settings = read_settings(path, missing_ok=False)
-    except Exception as exc:
-        reason = str(exc) if isinstance(exc, ConfigError) else "unexpected"
-        RELOAD_FAILED(log, error=type(exc).__name__, reason=reason[:MAX_FIELD_STR])
-        return last_good, False
-    denylist = settings.denylist().with_extra(last_good.bundle_ids)
-    RELOADED(log, entries=len(denylist.bundle_ids), extra=len(settings.denylist_extra))
-    return denylist, True
+    reloaded = reload_settings(path, last_good)
+    return (last_good, False) if reloaded is None else (reloaded[0], True)
 
 
 # --- reading ------------------------------------------------------------------------------------

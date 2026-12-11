@@ -103,9 +103,11 @@ CROP_PUBLISH_DEFERRED = EVENTS.define(
 CROP_HEALTH: frozenset[AxHealth] = frozenset({"degraded", "empty"})
 """AC4.1 (a): only a frame with no usable text gets a crop."""
 
-UNVERIFIED_ADAPTERS = frozenset({"browser", "safari"})
+UNVERIFIED_ADAPTERS = frozenset({"browser", "safari", "generic-web"})
 """K4 owner decision 10 (provisional): browser frames get no crop until E1 has verified the
-private-window markers live. Pixels cannot be scrubbed."""
+private-window markers live. Pixels cannot be scrubbed. Issue #44 (owner, 2026-12-11):
+``generic-web`` has no private-window check at all, and an owner override can route a
+browser-like app to it, so it gets no crop either."""
 
 CROP_BUCKET = "SEESAW_CROPS"
 
@@ -218,6 +220,8 @@ class CropService:
         self._counters: Counter[str] = Counter()
         self._lock = threading.Lock()
         self._permission_missing = False
+        self._switched_off = threading.Event()
+        """Issue #44: ``crops.enabled = false`` on a reload. One way: on again needs a restart."""
         self._signals: list[HealthSignal] = []
         self._quality = 0.0
         """The quality of the last encode that fitted (for the log line)."""
@@ -228,7 +232,7 @@ class CropService:
 
     def request(self, req: CropRequest) -> None:
         """Bounded, non-blocking. Disabled or a known-missing grant: counted, not queued."""
-        if not self._config.enabled:
+        if not self.enabled:
             self._suppress(req, "disabled")
             return
         if self._permission_missing:
@@ -279,6 +283,10 @@ class CropService:
         publishes nothing), and the round goes on."""
         sent = 0
         while (v := self._visuals.peek()) is not None:
+            if not self.enabled:  # issue #44: switched off while this crop was held
+                self._done(v)
+                self._count("crop_disabled")
+                continue
             if text_pending():
                 return sent
             if self._check("denylist", lambda: v.bundle_id in self._current_denylist()):
@@ -327,8 +335,14 @@ class CropService:
 
     @property
     def enabled(self) -> bool:
-        """``crops.enabled`` (default false), for the heartbeat."""
-        return self._config.enabled
+        """``crops.enabled`` (default false) and not switched off, for the heartbeat."""
+        return self._config.enabled and not self._switched_off.is_set()
+
+    def switch_off(self) -> None:
+        """Issue #44: a reload set ``crops.enabled = false``. From now on no request is
+        taken or tried, and held crops are dropped at the next flush, never put. Any thread;
+        one way (turning crops on again needs a restart)."""
+        self._switched_off.set()
 
     @property
     def permission_missing(self) -> bool:
@@ -355,7 +369,7 @@ class CropService:
     # --- internals ----------------------------------------------------------------------
 
     def _attempt(self, req: CropRequest) -> None:
-        if not self._config.enabled:  # (g)
+        if not self.enabled:  # (g), and the issue #44 kill switch
             raise _NoCrop("disabled")
         if req.health not in CROP_HEALTH:  # (a), as the frame saw it
             raise _NoCrop("not_degraded")

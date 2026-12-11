@@ -28,6 +28,7 @@ from seesaw.capture.config import (
     read_settings,
     reload_denylist,
     render,
+    restart_keys,
 )
 from seesaw.capture.crops import CropConfig
 from seesaw.capture.service import CaptureConfig
@@ -532,3 +533,37 @@ def test_log_level_is_optional_and_round_trips(tmp_path: Path) -> None:
 def test_a_bad_log_level_is_named(tmp_path: Path, bad: str) -> None:
     exc = error_of(write(tmp_path, f"[log]\nlevel = {bad}\n"))
     assert "log.level" in str(exc)
+
+
+# --- issue #44: what a reload cannot apply ---------------------------------------------------
+
+
+def test_restart_keys_name_every_setting_a_reload_cannot_apply() -> None:
+    started = CaptureSettings()
+    now = CaptureSettings(
+        denylist_extra=("com.example.Diary",),  # applies live: not listed
+        adapter_overrides=(("com.example.App", "generic"),),
+        browser_title_markers=("Incognito-ish",),
+        limits=replace(Limits(), text_bytes=4096),
+        crops=CropConfig(enabled=True, min_interval_s=9.0),
+        nats=NatsSettings(url="nats://127.0.0.1:4223", heartbeat_s=60.0),
+        fnox="/opt/fnox",
+        log_level="debug",
+    )
+    assert restart_keys(started, now) == (
+        "adapters.overrides",
+        "browser.title_markers",
+        "limits",
+        "crops.enabled",
+        "crops.min_interval_s",
+        "nats.url",
+        "nats.heartbeat_s",
+        "secrets.fnox",
+        "log.level",
+    )
+
+
+def test_restart_keys_ignore_the_denylist_and_the_password() -> None:
+    started = replace(CaptureSettings(), nats=NatsSettings(password="from-env"))  # noqa: S106
+    now = CaptureSettings(denylist_extra=("com.example.Diary",))
+    assert restart_keys(started, now) == ()

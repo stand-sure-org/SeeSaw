@@ -711,3 +711,23 @@ def test_json_output(rig: Rig) -> None:
     assert doc["ok"] is True
     assert {"name", "status", "detail"} <= set(doc["checks"][0])
     assert {c["status"] for c in doc["checks"]} <= {"OK", "WARN", "FAIL", "INFO"}
+
+
+# --- issue #44: generic-web overrides skip the private-window check -------------------------------
+
+
+def test_an_override_to_generic_web_warns_and_names_the_bundle(rig: Rig) -> None:
+    rig.config.write_text(
+        "[adapters.overrides]\n"
+        '"com.example.WebShell" = "generic-web"\n'
+        '"com.example.Notes" = "generic"\n'
+    )
+    check = by_name(rig.run())["config.generic_web"]
+    assert check.status is Status.WARN
+    assert "com.example.WebShell" in check.detail
+    assert "com.example.Notes" not in check.detail
+    assert "private" in check.detail
+
+
+def test_no_generic_web_override_means_no_generic_web_line(rig: Rig) -> None:
+    assert "config.generic_web" not in by_name(rig.run())

@@ -33,6 +33,7 @@ from live_fakes import APP, FakeLive, fake_live_builder
 from seesaw.capture import app as capture_app
 from seesaw.capture.app import CaptureDeps, DenylistWatcher, install_stop_signals, run_capture
 from seesaw.capture.config import CaptureSettings, NatsSettings
+from seesaw.capture.crops import CropConfig
 from seesaw.capture.ports import PublishDeferred
 from seesaw.nats.accounts import API_PREFIX
 from seesaw.nats.topology import HEALTH_CAPTURE, TOPOLOGY
@@ -863,3 +864,127 @@ def test_waiting_retries_an_authentication_timeout_until_connected(
 
     assert asyncio.run(go()) == "connection"
     assert attempts == ["nats: 'Authentication Timeout'", "ok"]
+
+
+# --- issue #44: what a reload applies, and what it says it did ------------------------------------
+
+
+def write_toml(path: Path, body: str, *, stamp: int) -> None:
+    import os
+
+    path.write_text(body)
+    path.chmod(0o600)
+    os.utime(path, ns=(stamp, stamp))
+
+
+CROPS_ON = CaptureSettings(crops=CropConfig(enabled=True))
+
+
+def scoped_watcher(
+    path: Path, live: Submitting, started: CaptureSettings, offs: list[str]
+) -> DenylistWatcher:
+    return DenylistWatcher(
+        path,
+        live.denylist,
+        submit=live.submit,
+        apply=live.set_denylist,
+        started=started,
+        crops_off=lambda: offs.append("off"),
+    )
+
+
+def messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records]
+
+
+def test_crops_enabled_false_on_a_reload_switches_crops_off_once(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "capture.toml"
+    write_toml(path, "[crops]\nenabled = true\n", stamp=1_000_000_000)
+    offs: list[str] = []
+    w = scoped_watcher(path, Submitting(Denylist.default()), CROPS_ON, offs)
+    assert w.check() is True
+    assert offs == []
+    with caplog.at_level("INFO", logger="seesaw"):
+        write_toml(path, "[crops]\nenabled = false\n", stamp=2_000_000_000)
+        w.check()
+        write_toml(
+            path, '[crops]\nenabled = false\n[denylist]\nextra = ["a.b"]\n', stamp=3_000_000_000
+        )
+        w.check()
+    assert offs == ["off"]  # one way, and once
+    switched = [m for m in messages(caplog) if "crops switched off" in m]
+    assert len(switched) == 1
+    assert not [m for m in messages(caplog) if "on restart only" in m]  # applied, not pending
+
+
+def test_crops_enabled_true_on_a_reload_needs_a_restart(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "capture.toml"
+    offs: list[str] = []
+    w = scoped_watcher(path, Submitting(Denylist.default()), CaptureSettings(), offs)
+    with caplog.at_level("INFO", logger="seesaw"):
+        write_toml(path, "[crops]\nenabled = true\n", stamp=2_000_000_000)
+        assert w.check() is True
+    assert offs == []
+    [m] = [m for m in messages(caplog) if "on restart only" in m]
+    assert "crops.enabled" in m
+
+
+def test_a_reload_names_the_keys_that_need_a_restart_but_not_their_values(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "capture.toml"
+    w = scoped_watcher(path, Submitting(Denylist.default()), CaptureSettings(), [])
+    body = (
+        '[nats]\nurl = "nats://127.0.0.1:4299"\n'
+        '[adapters.overrides]\n"com.example.Secret" = "generic"\n'
+    )
+    with caplog.at_level("INFO", logger="seesaw"):
+        write_toml(path, body, stamp=2_000_000_000)
+        assert w.check() is True
+    [m] = [m for m in messages(caplog) if "on restart only" in m]
+    assert "nats.url" in m
+    assert "adapters.overrides" in m
+    assert "4299" not in m
+    assert "com.example.Secret" not in m
+
+
+def test_a_denylist_only_edit_says_nothing_about_a_restart(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "capture.toml"
+    w = scoped_watcher(path, Submitting(Denylist.default()), CaptureSettings(), [])
+    with caplog.at_level("INFO", logger="seesaw"):
+        write(path, ["com.example.Diary"], stamp=2_000_000_000)
+        assert w.check() is True
+    assert not [m for m in messages(caplog) if "restart" in m]
+
+
+def test_the_watcher_reads_the_file_off_the_loop_thread(tmp_path: Path) -> None:
+    """Issue #44 item 3: a slow path must not stall heartbeats and flushes."""
+    path = tmp_path / "capture.toml"
+    write(path, [], stamp=1_000_000_000)
+    w = watcher(path, Submitting(Denylist.default()))
+    seen: list[int] = []
+    real = w.check
+
+    def check() -> bool:
+        seen.append(threading.get_ident())
+        return real()
+
+    w.check = check  # type: ignore[method-assign]
+
+    async def go() -> int:
+        stop = asyncio.Event()
+        task = asyncio.create_task(w.run(3600.0, stop))
+        await asyncio.sleep(0.05)
+        stop.set()
+        await task
+        return threading.get_ident()
+
+    loop_ident = asyncio.run(go())
+    assert seen
+    assert loop_ident not in seen

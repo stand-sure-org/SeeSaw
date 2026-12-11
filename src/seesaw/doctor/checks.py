@@ -140,6 +140,15 @@ class _Doctor:
             return
         crops = "enabled" if self.settings.crops.enabled else "disabled"
         self.add("config.file", Status.OK, f"{path}: mode 600, yours, valid; crops {crops}")
+        web = sorted(b for b, a in self.settings.adapter_overrides if a == "generic-web")
+        if web:  # issue #44: an owner-accepted risk, so a WARN, not a FAIL
+            self.add(
+                "config.generic_web",
+                Status.WARN,
+                f"routed to generic-web by override: {', '.join(web)}. generic-web has no "
+                "private-window check: if any of these is a browser, its private windows are "
+                "captured as text (scrubbed); it gets no crops",
+            )
 
     def scrubber(self) -> None:
         try:

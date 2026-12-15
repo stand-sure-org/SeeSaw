@@ -277,7 +277,7 @@ class BrowserAdapter:
         """FR-024. Called with the title in hand and nothing else read yet."""
         m = self._markers
         if title is not None and title.strip().lower() in self._fail_closed_titles:
-            probe.note("private_marker")
+            probe.note("private_fail_closed")  # distinct from a marker hit, for E1
             return True
         if title is not None and any(
             pattern is not None and pattern.search(title) for pattern in (m.title, m.suffix)

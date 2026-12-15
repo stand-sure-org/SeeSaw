@@ -934,12 +934,23 @@ def test_safari_start_page_is_treated_as_private(title: str) -> None:
     reader = FakeAxReader(window=win, element=web)
     ex = extract(reader, safari_adapter())
     assert ex.private
+    assert "private_fail_closed" in ex.reasons  # E1 can tell the fallback from a marker
+    assert "private_marker" not in ex.reasons
     assert web.reads == []  # nothing past the title is read
+
+
+def test_safari_private_browsing_title_is_still_a_marker_hit() -> None:
+    win, _ = page("x")
+    win.attrs["AXTitle"] = "Foo \u2014 Private Browsing"
+    ex = extract(FakeAxReader(window=win), safari_adapter())
+    assert ex.private
+    assert "private_marker" in ex.reasons
+    assert "private_fail_closed" not in ex.reasons
 
 
 def test_safari_with_no_focused_window_is_treated_as_private() -> None:
     ex = extract(FakeAxReader(window=None), safari_adapter())
-    assert ex.private
+    assert (ex.private, ex.reasons) == (True, ("no_window",))
 
 
 def test_safari_page_titled_like_the_start_page_is_not_private() -> None:

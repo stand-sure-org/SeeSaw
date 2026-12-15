@@ -133,6 +133,13 @@ FOCUS_SIGNALS = frozenset(
     }
 )
 SELECTION_SIGNALS = frozenset({"AXSelectedTextChanged"})
+SEED_FRONT = "front"
+"""Start-up seed: the app in front when capture starts. Sets the front app, no event."""
+FRONT_SIGNALS = frozenset({"activate", SEED_FRONT})
+"""E1 row 1.1: apps notify while in the background (a table refreshing every second, a web
+view moving focus inside a page). Only the app named by the latest NSWorkspace activation
+(or the seed) is captured; other apps' signals and bursts count as ``background``. Until the
+front app is known (no seed yet), signals pass as before."""
 
 
 def event_type_of(kinds: frozenset[str]) -> EventType:
@@ -274,6 +281,7 @@ class CaptureService:
         self._prepared: set[int] = set()
         self._counters: Counter[str] = Counter()
         self._strikes: dict[int, int] = {}
+        self._front: int | None = None  # the frontmost pid (worker thread only)
         self._quarantine: dict[int, float] = {}
         """pid -> monotonic ms its quarantine ends."""
         self._trusted = True
@@ -432,6 +440,13 @@ class CaptureService:
         now = self._clock.monotonic_ms()
         self._lift_quarantines(now)
         for s in self._signals.drain():
+            if s.kind in FRONT_SIGNALS:
+                self._front = s.pid
+                if s.kind == SEED_FRONT:
+                    continue  # names the front app at start-up; no event of its own
+            if self._front is not None and s.pid != self._front:
+                self._counters["background"] += 1  # E1 1.1: only the front app is captured
+                continue
             app = self._apps.get(s.pid)
             if app is None:
                 self._counters["unknown_app"] += 1
@@ -446,6 +461,9 @@ class CaptureService:
         queued = 0
         for burst in self._debouncer.due(self._clock.monotonic_ms()):
             self._counters["debounced"] += burst.count - 1
+            if self._front is not None and burst.key != self._front:
+                self._counters["background"] += 1  # lost the front before it was due
+                continue
             app = self._apps.get(burst.key)
             if app is None:
                 self._counters["unknown_app"] += 1

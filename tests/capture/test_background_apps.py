@@ -119,3 +119,22 @@ def test_a_signal_storm_cannot_evict_the_start_up_seed() -> None:
     for _ in range(10):
         r.service.signal(MONITOR.pid, "AXValueChanged")
     assert _settle(r) == 0  # all background, the seed survived
+
+
+def test_a_switch_that_lands_while_the_step_starts_keeps_its_focus_event() -> None:
+    """PR #54 re-review: the front pid is read after the drain, so every activate in the
+    drained batch already has its pid visible (signal() writes it before it pushes)."""
+    r = _two_apps()
+    r.service.signal(TERMINAL.pid, "activate")
+    _settle(r)
+    drain = r.service._signals.drain
+
+    def racing_drain():
+        r.service.signal(MONITOR.pid, "activate")  # the owner switches mid-step
+        return drain()
+
+    r.service._signals.drain = racing_drain  # type: ignore[method-assign]
+    _settle(r)  # takes the activate; it is still inside its 200 ms debounce
+    r.service._signals.drain = drain  # type: ignore[method-assign]
+    assert _settle(r) == 1  # Activity Monitor's focus event
+    assert r.service.counters()["background"] == 0

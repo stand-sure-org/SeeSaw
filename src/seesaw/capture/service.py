@@ -446,8 +446,11 @@ class CaptureService:
         trusted = self.poll_trust()
         now = self._clock.monotonic_ms()
         self._lift_quarantines(now)
-        self._front = self._front_pending  # read once, before the drain
-        for s in self._signals.drain():
+        signals = self._signals.drain()
+        # After the drain (PR #54 re-review): signal() writes the pending front before it
+        # pushes, so every activate in this batch already has its pid visible here.
+        self._front = self._front_pending
+        for s in signals:
             if self._front is not None and s.pid != self._front:
                 self._counters["background"] += 1  # E1 1.1: only the front app is captured
                 continue

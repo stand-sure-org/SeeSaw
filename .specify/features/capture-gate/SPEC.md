@@ -111,7 +111,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-021** Never read or forward values of `AXSecureTextField` elements.
 - **FR-022** Denylist by bundle id, config file, hot-reloadable, with a safe built-in default.
 - **FR-023** Scrub text, title, URL with the vendored gitleaks rule set (pinned version), plus entropy rule, before publishing. **Fail closed:** any scrubber exception or budget overrun drops the frame (text, title, document and URL) and counts `scrub_error`; if the rule set fails to load or compile, capture does not start publishing.
-- **FR-024** Best-effort private-window detection for Chrome/Safari (window attributes/title markers); on uncertainty prefer suppress. Detection is flagged **unverified** until E1.
+- **FR-024** Best-effort private-window detection for Chrome/Safari (window attributes/title markers); on uncertainty prefer suppress. Safari also fails closed on its start page and on frames with no focused window (E1 row 3.4). Detection is flagged **unverified** until E1.
 - **FR-025** The password-manager clipboard types (`org.nspasteboard.ConcealedType`, `TransientType`) are recorded as a requirement for the future clipboard feature only; nothing implemented in v1.
 
 ### Gate

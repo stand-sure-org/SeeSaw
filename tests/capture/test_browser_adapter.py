@@ -919,3 +919,51 @@ def test_scheme_less_host_query_with_no_slash_is_reduced_end_to_end(where: str, 
     )
     [data] = publish(CHROME, reader)
     assert token[4:16] not in data.decode()
+
+
+# --- E1 row 3.4 (2026-12-15): Safari's private Start Page ------------------------------------
+# On macOS 27 a private window's start page is titled plain "Start Page" and carries no
+# marker, so it leaked metadata-only events; and frames with no focused window were published
+# empty. Safari fails closed on both: they carry nothing worth capturing anyway.
+
+
+@pytest.mark.parametrize("title", ["Start Page", "start page", " Start Page "])
+def test_safari_start_page_is_treated_as_private(title: str) -> None:
+    win, web = page("x")
+    win.attrs["AXTitle"] = title
+    reader = FakeAxReader(window=win, element=web)
+    ex = extract(reader, safari_adapter())
+    assert ex.private
+    assert "private_fail_closed" in ex.reasons  # E1 can tell the fallback from a marker
+    assert "private_marker" not in ex.reasons
+    assert web.reads == []  # nothing past the title is read
+
+
+def test_safari_private_browsing_title_is_still_a_marker_hit() -> None:
+    win, _ = page("x")
+    win.attrs["AXTitle"] = "Foo \u2014 Private Browsing"
+    ex = extract(FakeAxReader(window=win), safari_adapter())
+    assert ex.private
+    assert "private_marker" in ex.reasons
+    assert "private_fail_closed" not in ex.reasons
+
+
+def test_safari_with_no_focused_window_is_treated_as_private() -> None:
+    ex = extract(FakeAxReader(window=None), safari_adapter())
+    assert (ex.private, ex.reasons) == (True, ("no_window",))
+
+
+def test_safari_page_titled_like_the_start_page_is_not_private() -> None:
+    win, _ = page("x")
+    win.attrs["AXTitle"] = "Start Page tips - Apple Support"
+    assert not extract(FakeAxReader(window=win), safari_adapter()).private
+
+
+@pytest.mark.parametrize("title", ["Start Page", None])
+def test_chromium_keeps_its_rules_for_start_page_and_no_window(title: str | None) -> None:
+    if title is None:
+        assert not extract(FakeAxReader(window=None)).private
+        return
+    win, _ = page("x")
+    win.attrs["AXTitle"] = title
+    assert not extract(FakeAxReader(window=win)).private

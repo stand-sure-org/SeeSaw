@@ -98,6 +98,11 @@ CHROMIUM_TITLE_SUFFIXES: tuple[str, ...] = ("private",)
 so "Private equity" or "private key rotation" in a page title does not trigger it."""
 SAFARI_BUNDLE_IDS: tuple[str, ...] = ("com.apple.Safari", "com.apple.SafariTechnologyPreview")
 SAFARI_TITLE_MARKERS: tuple[str, ...] = ("private browsing",)
+SAFARI_FAIL_CLOSED_TITLES: frozenset[str] = frozenset({"start page"})
+"""E1 row 3.4 (2026-12-15): on macOS 27 a private window's start page is titled plain
+"Start Page", with no marker. A whole title equal to one of these is treated as private;
+start pages carry nothing worth capturing, so normal windows lose nothing. English only:
+a localized start-page title is a known limit (DESIGN)."""
 
 WAKE_ATTRIBUTE = "AXManualAccessibility"
 WEB_AREA = "AXWebArea"
@@ -170,6 +175,8 @@ class BrowserAdapter:
         title_suffixes: Sequence[str] = CHROMIUM_TITLE_SUFFIXES,
         attribute_markers: Sequence[str] = ("incognito", "private"),
         marker_attributes: Sequence[str] = ("AXIdentifier",),
+        fail_closed_titles: frozenset[str] = frozenset(),
+        no_window_is_private: bool = False,
         limits: WalkLimits | None = None,
         excerpt_bytes: int = EXCERPT_BYTES,
     ) -> None:
@@ -179,6 +186,8 @@ class BrowserAdapter:
         self.wake = wake
         self.limits = limits or WalkLimits()
         self.excerpt_bytes = excerpt_bytes
+        self._fail_closed_titles = fail_closed_titles
+        self._no_window_is_private = no_window_is_private
         self._markers = _Markers(
             _words(title_markers),
             _suffix(title_suffixes),
@@ -207,7 +216,8 @@ class BrowserAdapter:
             return self._result(probe)
         if win is None:
             probe.note("no_window")
-            return self._result(probe)
+            # Safari (E1 3.4): a window it cannot see could be private; nothing to lose.
+            return self._result(probe, private=self._no_window_is_private)
         probe.nodes_visited += 1
         title = probe.text(win, "AXTitle")
         if probe.timed_out:
@@ -266,6 +276,9 @@ class BrowserAdapter:
     def _private(self, win: AxNode, title: str | None, probe: Probe) -> bool:
         """FR-024. Called with the title in hand and nothing else read yet."""
         m = self._markers
+        if title is not None and title.strip().lower() in self._fail_closed_titles:
+            probe.note("private_marker")
+            return True
         if title is not None and any(
             pattern is not None and pattern.search(title) for pattern in (m.title, m.suffix)
         ):
@@ -426,4 +439,6 @@ def safari_adapter(**kw: object) -> BrowserAdapter:
     """Safari (WebKit): no wake; its private windows' title marker is "Private Browsing"."""
     kw.setdefault("title_markers", SAFARI_TITLE_MARKERS)
     kw.setdefault("title_suffixes", ())
+    kw.setdefault("fail_closed_titles", SAFARI_FAIL_CLOSED_TITLES)
+    kw.setdefault("no_window_is_private", True)
     return BrowserAdapter("safari", wake=False, **kw)  # type: ignore[arg-type]

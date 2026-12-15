@@ -31,7 +31,7 @@ from functools import partial
 
 from seesaw.capture.crops import CropService
 from seesaw.capture.ports import AppInfo, Clock, CropStore, RawPublisher
-from seesaw.capture.service import CaptureService
+from seesaw.capture.service import SEED_FRONT, CaptureService
 from seesaw.log import EVENTS
 
 log = logging.getLogger(__name__)
@@ -312,6 +312,10 @@ class CaptureRuntime:
 
     def app_activated(self, pid: int) -> None:
         self.ax_notification(pid, "activate")
+
+    def app_in_front(self, pid: int) -> None:
+        """Start-up seed: the app already in front (no event; E1 row 1.1)."""
+        self.ax_notification(pid, SEED_FRONT)
 
     def ax_notification(self, pid: int, notification: str) -> None:
         """The AXObserver callback body: a bounded push and a wake."""

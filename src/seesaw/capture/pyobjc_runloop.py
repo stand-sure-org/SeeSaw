@@ -185,6 +185,10 @@ class WorkspaceWatcher:
         apps = running_apps()
         for app in apps:
             self._runtime.app_launched(app)
+        with contextlib.suppress(Exception):  # no seed: signals pass until the first activation
+            front = frontmost_app()
+            if front is not None:
+                self._runtime.app_in_front(front.pid)
         return apps
 
     def stop(self) -> None:

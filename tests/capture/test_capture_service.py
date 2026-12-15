@@ -169,9 +169,11 @@ async def test_pids_debounce_independently() -> None:
     r = rig()
     r.service.on_launch(TERMINAL)
     r.service.on_launch(other)
-    r.service.signal(TERMINAL.pid, "activate")
+    # Not "activate": that makes Chrome the front app, and the terminal's burst would then
+    # be dropped as background (E1 1.1). With the front app unknown, both pass.
+    r.service.signal(TERMINAL.pid, "AXFocusedWindowChanged")
     r.clock.advance(150)
-    r.service.signal(other.pid, "activate")
+    r.service.signal(other.pid, "AXFocusedWindowChanged")
     r.clock.advance(50)
     assert r.service.step() == 1
     assert r.adapter.extracted == [TERMINAL.pid]
@@ -520,7 +522,7 @@ async def test_outbox_keeps_newest_and_counts_its_own_overflow() -> None:
     r = rig(config=CaptureConfig(outbox=2))
     for app in apps:
         r.service.on_launch(app)
-        r.service.signal(app.pid, "activate")
+        r.service.signal(app.pid, "AXFocusedWindowChanged")
     assert settle(r) == 5
     sent = await published(r)
     assert [RawEvent.model_validate_json(d).app.pid for _, d, _ in sent] == [4, 5]
@@ -577,7 +579,7 @@ async def test_a_deferred_publish_keeps_the_event_for_the_next_flush() -> None:
 def _queue(r: Rig, *apps: AppInfo) -> None:
     for app in apps:
         r.service.on_launch(app)
-        r.service.signal(app.pid, "activate")
+        r.service.signal(app.pid, "AXFocusedWindowChanged")
     settle(r)
 
 
@@ -701,8 +703,8 @@ OTHER = AppInfo(pid=77, bundle_id="com.google.Chrome", name="Chrome")
 def _two_due(r: Rig) -> int:
     r.service.on_launch(TERMINAL)
     r.service.on_launch(OTHER)
-    r.service.signal(TERMINAL.pid, "activate")
-    r.service.signal(OTHER.pid, "activate")
+    r.service.signal(TERMINAL.pid, "AXFocusedWindowChanged")
+    r.service.signal(OTHER.pid, "AXFocusedWindowChanged")
     return settle(r)
 
 

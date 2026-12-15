@@ -133,6 +133,13 @@ FOCUS_SIGNALS = frozenset(
     }
 )
 SELECTION_SIGNALS = frozenset({"AXSelectedTextChanged"})
+SEED_FRONT = "front"
+"""Start-up seed: the app in front when capture starts. Sets the front app, no event."""
+FRONT_SIGNALS = frozenset({"activate", SEED_FRONT})
+"""E1 row 1.1: apps notify while in the background (a table refreshing every second, a web
+view moving focus inside a page). Only the app named by the latest NSWorkspace activation
+(or the seed) is captured; other apps' signals and bursts count as ``background``. Until the
+front app is known (no seed yet), signals pass as before."""
 
 
 def event_type_of(kinds: frozenset[str]) -> EventType:
@@ -274,6 +281,8 @@ class CaptureService:
         self._prepared: set[int] = set()
         self._counters: Counter[str] = Counter()
         self._strikes: dict[int, int] = {}
+        self._front_pending: int | None = None  # written by signal() (run-loop thread)
+        self._front: int | None = None  # the frontmost pid for this step (worker thread)
         self._quarantine: dict[int, float] = {}
         """pid -> monotonic ms its quarantine ends."""
         self._trusted = True
@@ -284,6 +293,12 @@ class CaptureService:
 
     def signal(self, pid: int, notification: str) -> None:
         """Record an AX/NSWorkspace notification. Cheap and non-blocking (NFR-P3)."""
+        if notification in FRONT_SIGNALS:
+            # Outside the drop-oldest queue (PR #54 review): a storm from a busy app must not
+            # evict the switch and mute the app in front. One attribute write, GIL-atomic.
+            self._front_pending = pid
+            if notification == SEED_FRONT:
+                return  # the seed is no event
         self._signals.push(_Signal(pid, notification, self._clock.monotonic_ms()))
 
     # --- worker thread ------------------------------------------------------------------------
@@ -431,7 +446,14 @@ class CaptureService:
         trusted = self.poll_trust()
         now = self._clock.monotonic_ms()
         self._lift_quarantines(now)
-        for s in self._signals.drain():
+        signals = self._signals.drain()
+        # After the drain (PR #54 re-review): signal() writes the pending front before it
+        # pushes, so every activate in this batch already has its pid visible here.
+        self._front = self._front_pending
+        for s in signals:
+            if self._front is not None and s.pid != self._front:
+                self._counters["background"] += 1  # E1 1.1: only the front app is captured
+                continue
             app = self._apps.get(s.pid)
             if app is None:
                 self._counters["unknown_app"] += 1
@@ -446,6 +468,9 @@ class CaptureService:
         queued = 0
         for burst in self._debouncer.due(self._clock.monotonic_ms()):
             self._counters["debounced"] += burst.count - 1
+            if self._front is not None and burst.key != self._front:
+                self._counters["background"] += 1  # lost the front before it was due
+                continue
             app = self._apps.get(burst.key)
             if app is None:
                 self._counters["unknown_app"] += 1

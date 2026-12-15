@@ -124,9 +124,11 @@ NATIVE_IDE_BUNDLE_IDS = (
     "com.jetbrains.datagrip",
     "com.jetbrains.rustrover",
     "com.jetbrains.dataspell",
+    "com.apple.dt.Xcode",  # E1 P3: verified from /Applications/Xcode.app's Info.plist
 )
-"""JetBrains IDEs routed to ``generic`` without the unknown-browser guard: native, not
-browsers, and their AX trees are too large for the window scan to cover (owner decision)."""
+"""Native IDEs (JetBrains, Xcode) routed to ``generic`` without the unknown-browser guard:
+not browsers, and their AX trees are too large for the window scan to cover (owner decision;
+Xcode added after E1 found a frame with a web view dropped as ``unsupported_browser``)."""
 
 
 def default_registry(
@@ -137,7 +139,7 @@ def default_registry(
     """The registry capture runs with: the terminals (K3) share one ``TerminalAdapter``; Chrome,
     Edge, Brave and Vivaldi get the Chromium browser adapter (id ``browser``, which a config
     override can give to another Chromium browser) and Safari its own (id ``safari``, no
-    wake) (K4). Electron editors get ``generic-web`` and JetBrains IDEs an explicitly routed
+    wake) (K4). Electron editors get ``generic-web`` and native IDEs an explicitly routed
     ``generic`` (PR #24); every other app falls back to ``generic`` with the unknown-browser
     guard.
 

@@ -137,6 +137,7 @@ def test_default_registry_falls_back_to_generic() -> None:
         "com.jetbrains.datagrip": "generic",
         "com.jetbrains.rustrover": "generic",
         "com.jetbrains.dataspell": "generic",
+        "com.apple.dt.xcode": "generic",
     }
 
 
@@ -236,6 +237,7 @@ def test_parent_timeout_in_an_unknown_app_publishes_nothing_and_is_counted() -> 
         ("com.jetbrains.CLion", "generic"),
         ("com.jetbrains.datagrip", "generic"),
         ("com.jetbrains.rustrover", "generic"),
+        ("com.apple.dt.Xcode", "generic"),  # E1 P3: read from /Applications/Xcode.app's Info.plist
     ],
 )
 def test_editors_are_routed(bundle_id: str, adapter_id: str) -> None:
@@ -264,7 +266,9 @@ def test_an_override_to_generic_is_an_explicit_route_without_the_guard() -> None
     assert registry("com.example.native").allow_web_area  # type: ignore[attr-defined]
 
 
-@pytest.mark.parametrize("bundle_id", ["com.jetbrains.rider", "com.microsoft.VSCode"])
+@pytest.mark.parametrize(
+    "bundle_id", ["com.jetbrains.rider", "com.microsoft.VSCode", "com.apple.dt.Xcode"]
+)
 def test_a_routed_editor_with_a_huge_window_tree_is_not_dropped(bundle_id: str) -> None:
     kids = Many(10**6, lambda i: FakeNode(role="AXGroup", kids=[FakeNode(role="AXWebArea")]))
     win = window("Project - main.py", kids=kids)

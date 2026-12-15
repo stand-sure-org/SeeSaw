@@ -281,7 +281,8 @@ class CaptureService:
         self._prepared: set[int] = set()
         self._counters: Counter[str] = Counter()
         self._strikes: dict[int, int] = {}
-        self._front: int | None = None  # the frontmost pid (worker thread only)
+        self._front_pending: int | None = None  # written by signal() (run-loop thread)
+        self._front: int | None = None  # the frontmost pid for this step (worker thread)
         self._quarantine: dict[int, float] = {}
         """pid -> monotonic ms its quarantine ends."""
         self._trusted = True
@@ -292,6 +293,12 @@ class CaptureService:
 
     def signal(self, pid: int, notification: str) -> None:
         """Record an AX/NSWorkspace notification. Cheap and non-blocking (NFR-P3)."""
+        if notification in FRONT_SIGNALS:
+            # Outside the drop-oldest queue (PR #54 review): a storm from a busy app must not
+            # evict the switch and mute the app in front. One attribute write, GIL-atomic.
+            self._front_pending = pid
+            if notification == SEED_FRONT:
+                return  # the seed is no event
         self._signals.push(_Signal(pid, notification, self._clock.monotonic_ms()))
 
     # --- worker thread ------------------------------------------------------------------------
@@ -439,11 +446,8 @@ class CaptureService:
         trusted = self.poll_trust()
         now = self._clock.monotonic_ms()
         self._lift_quarantines(now)
+        self._front = self._front_pending  # read once, before the drain
         for s in self._signals.drain():
-            if s.kind in FRONT_SIGNALS:
-                self._front = s.pid
-                if s.kind == SEED_FRONT:
-                    continue  # names the front app at start-up; no event of its own
             if self._front is not None and s.pid != self._front:
                 self._counters["background"] += 1  # E1 1.1: only the front app is captured
                 continue

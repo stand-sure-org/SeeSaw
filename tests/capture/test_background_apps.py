@@ -12,6 +12,7 @@ from __future__ import annotations
 from capture_fakes import TERMINAL, rig
 
 from seesaw.capture.ports import AppInfo
+from seesaw.capture.service import CaptureConfig
 
 MONITOR = AppInfo(pid=776, bundle_id="com.apple.ActivityMonitor", name="Activity Monitor")
 
@@ -93,3 +94,28 @@ def test_the_runtime_seeds_the_front_app_as_a_front_signal() -> None:
     service = Service()
     CaptureRuntime(service, Worker()).app_in_front(TERMINAL.pid)  # type: ignore[arg-type]
     assert service.signals == [(TERMINAL.pid, SEED_FRONT)]
+
+
+def test_a_signal_storm_cannot_evict_the_switch_to_the_front_app() -> None:
+    """PR #54 review: the front pid must not travel through the drop-oldest signal queue."""
+    r = rig(config=CaptureConfig(signal_queue=4))
+    r.service.on_launch(TERMINAL)
+    r.service.on_launch(MONITOR)
+    r.service.signal(TERMINAL.pid, "activate")
+    _settle(r)
+    r.service.signal(MONITOR.pid, "activate")
+    for _ in range(10):  # evicts the activate from the 4-slot queue
+        r.service.signal(TERMINAL.pid, "AXValueChanged")
+    _settle(r)
+    r.service.signal(MONITOR.pid, "AXValueChanged")
+    assert _settle(r) == 1
+
+
+def test_a_signal_storm_cannot_evict_the_start_up_seed() -> None:
+    r = rig(config=CaptureConfig(signal_queue=4))
+    r.service.on_launch(TERMINAL)
+    r.service.on_launch(MONITOR)
+    r.service.signal(TERMINAL.pid, "front")
+    for _ in range(10):
+        r.service.signal(MONITOR.pid, "AXValueChanged")
+    assert _settle(r) == 0  # all background, the seed survived

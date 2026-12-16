@@ -6,7 +6,7 @@ import statistics
 import time
 
 from gate_fakes import event
-from labelled_eval import REPORT, report, rows, score
+from labelled_eval import REPORT, Scored, _summary, report, rows, score
 
 from seesaw.gate.model import heuristic_model
 
@@ -76,3 +76,22 @@ def test_decide_p95_within_five_ms() -> None:
         model.tick(T0 + rnd * 40_000 + 6000)
     p95 = statistics.quantiles(timings, n=20)[-1]
     assert p95 <= 5.0, f"p95 decide {p95:.2f} ms"
+
+
+def _scored(expected: str, got: str) -> Scored:
+    row = {"label": "other", "disposition": expected, "actionable": False}
+    return Scored(row=row, label="other", disposition=got, actionable=False)
+
+
+def test_summary_counts_keep_drop_and_wrong_drops() -> None:
+    scored = [
+        _scored("aggregate", "drop"),  # wrong drop
+        _scored("drop", "publish"),  # wrong keep: not gated (O8)
+        _scored("drop", "aggregate"),  # another wrong keep
+        _scored("aggregate", "publish"),  # keep either way
+        _scored("drop", "drop"),
+    ]
+    cells = [c.strip() for c in _summary("x", scored).strip("|").split("|")]
+    assert cells[0] == "x"
+    assert cells[3] == "2/5 (40.0%)"  # keep/drop correct
+    assert cells[4] == "1"  # wrong drops

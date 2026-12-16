@@ -1,10 +1,10 @@
 # E1 acceptance on real apps: checklist and results
 
-**Status:** run 2026-12-15. Sections 1-7 complete; 8.2 and 8.3 pass; 8.1 (24 h durable
-consumer) in progress: consumer offline since 2026-12-15 20:33Z, resumes 2026-12-16 12:30Z.
+**Status:** run 2026-12-15 to 2026-12-16. Sections 1-8 complete; 8.1 (24 h durable
+consumer) passed on 2026-12-16 after 16 h offline.
 Section 3 (hard gate) passed with no waiver. This file is the E1 deliverable (PLAN E1:
 "Checklist with measured values vs targets").
-**Date:** 2026-12-11 (checklist), 2026-12-15 (run)
+**Date:** 2026-12-11 (checklist), 2026-12-15 to 2026-12-16 (run)
 **Machine:** owner Mac, macOS 27, Apple Silicon. Install: `seesaw doctor` ok (18 OK, E1 WARN).
 **Builds:** main at PR #54 (front app only) for sections 1-2; rebuilt after PR #56 (Safari
 private start page) for 3.4 onwards; rebuilt after PR #57 (Xcode routed) for P6 and section 5.
@@ -20,7 +20,7 @@ private start page) for 3.4 onwards; rebuilt after PR #57 (Xcode routed) for P6 
 | 5 Crops | 5.1-5.4 pass; 5.3a noted; 5.5 partial (#63); 5.6 decided: default off |
 | 6 Resilience | 6.1-6.4 pass |
 | 7 Performance | P1-P7 pass |
-| 8 Contracts | 8.2, 8.3 pass; 8.1 in progress |
+| 8 Contracts | 8.1-8.3 pass |
 
 Fixes made during E1: #54 (capture only the frontmost app), #56 (Safari private start page
 and no-window frames fail closed), #57 (Xcode routed as a native IDE).
@@ -135,7 +135,7 @@ Measured over 6762 s (1 h 53 min, capture uptime at the 15:27Z heartbeat, so abo
 
 | # | Scenario | Expect | Measured / Result |
 |---|----------|--------|-------------------|
-| 8.1 | Stop the consumer for some hours (up to 24 h), keep working, resume | all memos of the window received; unexpired `payload_ref`s resolve; an expired one is "not found" (AC6.4) | **In progress.** Durable `ypka` stopped 2026-12-15 20:33Z at stream seq 5556 (acked, 0 pending); resumes 2026-12-16 12:30Z. Planned checks: every memo from seq 5557 delivered with payload `ok`; the 3150 memos seen 2026-12-15 re-hydrate as `expired` past `expires_at_ms` and `ok` before. Counts and verdict to be filled in after the resume. |
+| 8.1 | Stop the consumer for some hours (up to 24 h), keep working, resume | all memos of the window received; unexpired `payload_ref`s resolve; an expired one is "not found" (AC6.4) | **Pass.** Durable `ypka` stopped 2026-12-15 20:33:33Z with everything acked up to stream seq 5556; resumed 2026-12-16 12:34:20Z (16 h 01 min; 879 pending at resume, stream last seq 6435; 2 more published while the consumer caught up, so the window closed at seq 6437). Window seq 5557-6437: the stream held 881 memos and the resumed consumer received all 881 (0 missing, 0 redelivered, 0 outside the window), every payload `ok`. Re-hydrating the 3150 memos seen 2026-12-15: 614 past `expires_at_ms` returned "not found" (`expired`), 2536 not yet expired resolved `ok`; no `missing` (not found before expiry). The stream's first seq moved 2407 → 3021 over the window as memos aged out at 24 h. |
 | 8.2 | `seesaw doctor` | lists signature identity + DR, Accessibility, Screen Recording, secure input, NATS login, stream/KV/Object Store (AC7.1) | **Pass.** All listed. |
 | 8.3 | Memos and payloads seen during E1 validate against `contracts/*.v1.schema.json` | valid; unknown fields ignored (AC6.1-AC6.3; CI covers the fixtures, AC6.2) | **Pass.** jsonschema 4.26, Draft 2020-12 with format checking: 253 raw events (from the stream's retention floor), 1394 memos and their 1394 payloads (all resolved): 0 invalid. Unknown-field tolerance is covered by the CI fixtures (AC6.2). |
 

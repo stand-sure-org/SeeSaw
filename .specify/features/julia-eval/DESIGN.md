@@ -1,0 +1,167 @@
+# Design: J1 labelling and evaluation
+
+**Version:** 0.1 (draft, before red team)
+**Date:** 2026-12-16
+**Changes:** First draft.
+
+## 1. Shape
+
+```
+SEESAW_RAW (1 h) ──ordered consumer──▶ seesaw j1 collect ──▶ samples.jsonl (600)
+                                         │ DispositionModel(Recording(Heuristic))
+                                         │   = the gate's own state + heuristic answers
+                                         ▼
+llama-server Julia-1 ◀──HTTP── seesaw j1 label ──▶ labels.jsonl (600)
+ (owner-run sidecar)            blind pre-fill, accept/edit
+                                         ▼
+                                seesaw j1 report ──▶ report markdown (aggregates only)
+                                seesaw j1 purge
+```
+
+Package `src/seesaw/j1/` (collect, store, label, report); `JuliaAnswerer` lives in
+`src/seesaw/gate/julia.py` because it implements the gate's `Answerer` port and is the
+swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
+(`urllib.request`, `json`, `random`, `statistics`), plus the `nats` client already in use.
+
+## 2. Julia answerer (`seesaw.gate.julia`)
+
+- `JuliaAnswerer(url, timeout_s=2.0)`, `method = "julia-1"`. Implements `Answerer.answer`:
+  renders `GateState` (section 5), POSTs `{"state": ..., "questions": ...}` to
+  `{url}/v1/systemone`, maps the reply to `Answer`:
+  - `choice`: `choice`, `probabilities`, `confidence` as returned.
+  - `noul`: the reply carries one number `noul` (probed 2026-12-16: `{"type": "noul",
+    "noul": 0.0158}`); taken as P(yes): `choice` = `"yes"` if >= 0.5 else `"no"`,
+    `probabilities = {"yes": p, "no": 1 - p}`, `confidence = max(p, 1 - p)`. The
+    meaning of `noul` (P(true)?) is confirmed in a test against the server before use.
+- Questions are converted from our `Question` (options tuple) to the server's
+  `criteria` mapping (option -> description or null); descriptions come from a
+  `CRITERIA` table in `julia.py` (section 5).
+- Records `elapsed_ms` per call and `usage.input_tokens` (exposed for the report, not in
+  `Answer`).
+- Errors (connection, timeout, HTTP error, bad JSON, missing answer) raise `JuliaError`;
+  J1 records the failure on the sample. (The live gate would need a fallback; out of scope.)
+
+## 3. Collector (`seesaw j1 collect`)
+
+### 3.1 Reading
+- Ordered (ephemeral) consumer on `SEESAW_RAW`, deliver-new by default or
+  `--from-seq N`; the gate's durable is untouched. Connects as **`seesaw-gate`** with the
+  password from env (`fnox exec`), never argv (**Q5**: the gate user is unrestricted in the
+  SEESAW account; a dedicated read-only user is cleaner but needs a provision change and a
+  new secret; proposed: reuse the gate user, local-only, owner-run).
+- Runs until SIGINT/SIGTERM; prints a one-line tally every 60 s (kept, skipped by cap,
+  skipped by type). Stores the last stream seq in `collect.state.json`; on restart within
+  the 1 h retention it resumes from there.
+
+### 3.2 Gate state and sampling
+- Every event (sampled or not) goes through a private
+  `DispositionModel(RecordingAnswerer(HeuristicAnswerer()))`, with `tick` called on event
+  time. The recorder keeps the `GateState` and the answers of the last call, so a sample
+  carries exactly the flags (`duplicate`, `window_changed`, `text_changed`) and heuristic
+  answers the gate would compute. Known gap: the collector's model starts empty, so the
+  first event per app has `window_changed = true`.
+- Skipped: `visual` events (never dropped or aggregated, so nothing to judge), events with
+  no text and no title (nothing to show), private-window events (should not exist; counted).
+- **Q1 sampling:** at most `--cap 8` samples per `(bundle_id, UTC hour)`, of which at most
+  half are heuristic `drop`s, so repeats and no-change events (the bulk of the stream)
+  cannot crowd out the rest. Within the cap: first come, first kept. Stops at
+  `--target 300` samples (>= 200 needed; headroom for skips).
+- The previous event of the same `(bundle_id, pid)` is stored with each sample (title, url,
+  text truncated to 1 KiB) for display (O3), whether or not it was sampled.
+
+### 3.3 Sample record (one JSON line)
+`{id, seq, ts_ms, family, event (RawEvent JSON), prev (or null), state_flags, heuristic
+(answers), heuristic_decision ("drop:duplicate" | "drop:low_info" | "hold" | "publish")}`.
+`family` uses the labelled-set families (terminal, browser, ide, document, chat, other) from
+the adapter id and bundle tables.
+
+## 4. Labelling (`seesaw j1 label`)
+
+### 4.1 What the owner answers (Q2)
+- `keep` or `drop` (not publish/aggregate: the heuristic never publishes at once, and for a
+  human the timing split is not judgeable). Scoring maps `publish` and `aggregate` to keep.
+- `label`: one of the 8 `LABELS`.
+- `actionable`: yes/no.
+- `skip` (unjudgeable, e.g. truncated nonsense) and `flag` (a privacy problem: secret or
+  private content got through the scrubber; reported to the owner as a capture bug, and the
+  sample is excluded and purged at once).
+
+### 4.2 Blind pre-fill (O1)
+- On first sight of a sample, `label` calls Julia (if not cached), stores Julia's answers
+  and latency on the label record, then picks the pre-fill source with
+  `random.Random(seed)` per sample (seed from `--seed`, default from the sample id, so a
+  re-run shows the same pre-fill). The source is stored, never shown.
+- If Julia fails for a sample, the heuristic pre-fills it and the record says
+  `julia: error` (scored as a Julia miss on every question; counted in the report).
+
+### 4.3 Screen (line-based, stdin/stdout; testable with fakes)
+```
+[37/300] Ghostty (terminal) 14:02:11  dup=no window=yes text=yes
+previous: "uv run pytest" | 3 passed
+title: uv run pytest     url: -
+--- text (12 lines) ---
+FAILED tests/gate/test_model.py::test_release - AssertionError ...
+---
+keep: keep   label: error_output   actionable: yes
+[Enter]=accept  k/d=keep/drop  1-8=label  a=toggle actionable  s=skip  f=flag  m=more  q=quit
+```
+- Text shown up to 30 lines / 3 KiB; `m` shows the rest. Commands combine on one line
+  (`d 4 a`). Enter with no input accepts. Every answer is appended to `labels.jsonl` at once
+  (crash-safe); resuming skips labelled ids. `u` undoes the last record (appends a tombstone).
+
+## 5. Rendering the state for Julia (Q3)
+
+`state` is a JSON object: `app`, `bundle_id`, `adapter`, `title`, `document`, `url`,
+`text` (truncated to 4000 chars, about 1,000 tokens), `text_source`, `text_truncated`,
+`duplicate_of_recent`, `window_changed`, `text_changed`. Our current `QUESTIONS`
+instructions are used unchanged; `CRITERIA` gives one-line descriptions per label
+(e.g. `error_output`: "a failure, error message, stack trace or failing test output").
+
+Prompt tuning: allowed only against the synthetic set (`tests/gate/labelled/events.jsonl`),
+before labelling starts; the prompt is frozen (hashed into every label record) once
+labelling begins, so the owner set is a clean test set. A changed prompt after that means a
+new hash and a separate result column.
+
+## 6. Report (`seesaw j1 report`)
+
+### 6.1 Contents
+Per question, for heuristic and Julia: accuracy on labelled, non-skipped samples; by family
+and by owner label; confusion matrix for `label`; keep/drop precision and recall (a wrong
+drop loses context, a wrong keep adds noise, so both are shown). Julia latency p50/p95/max
+and input tokens p50/p95. Paired comparison per question: McNemar exact test on the
+discordant pairs. No event text, titles or URLs in the report: only counts.
+
+### 6.2 Go/no-go (Q4, proposed)
+Go if, against the heuristic, Julia is **better on `label` accuracy by >= 5 points with
+McNemar p < 0.05**, **not worse on drop precision or drop recall by more than 2 points**, and
+**p95 latency <= 50 ms** on this machine. Otherwise no-go; a near miss is recorded as
+"re-evaluate with a newer model" (Julia-2, other `/v1/systemone` models) against the same
+set.
+
+### 6.3 Anchoring check (Q7)
+Owner agreement with each answerer is split by pre-fill source. If agreement with X is much
+higher when X pre-filled, the bias is real; the report states it and the go/no-go uses the
+"source pre-filled the other one" half as the conservative estimate.
+
+## 7. Files, privacy, retention (Q6)
+
+- Directory `~/Library/Application Support/SeeSaw/j1/` (mode 700); files mode 600, created
+  with `os.open(..., 0o600)`: `samples.jsonl`, `labels.jsonl`, `collect.state.json`.
+  Samples hold scrubbed captured text, the same content as the 24 h payload KV, but on disk
+  with no TTL.
+- Never in the repo. `.gitignore` is not relied on: the path is outside the repo.
+- `seesaw j1 purge` deletes the samples and labels after the owner accepts the report;
+  `purge --flagged` runs automatically on a `flag`. Default retention: until purge (the set
+  is reused for later models, DECISION "Business value"); the owner may prefer a fixed date.
+- The committed report lives in `reviews/j1-report-<date>.md` here.
+
+## 8. Testing
+
+TDD with fakes: a fake `/v1/systemone` (stdlib `http.server` on port 0) for
+`JuliaAnswerer` (mapping, noul, errors, timeouts); the collector against an in-memory list
+of `RawEvent`s (sampling caps, drop share, skips, prev, state flags equal to a reference
+`DispositionModel` run); the UI against scripted stdin (accept, edits, skip, flag, undo,
+resume, blindness: the source never appears in output); the report on fixed label sets
+(accuracy, McNemar, latency percentiles, the anchoring split). One `manual`-marked test
+against a real `llama-server` confirms the noul meaning and the probe response shape.
+Integration: the collector against the ephemeral nats-server harness.

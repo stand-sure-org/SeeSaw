@@ -21,7 +21,7 @@ import pytest
 from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
 from seesaw.contracts import policy
-from seesaw.nats.accounts import API_PREFIX, CONSUMER, local_subject
+from seesaw.nats.accounts import API_PREFIX, CONSUMER, SCHAUMBETT, local_subject
 from seesaw.nats.topology import MEMO_SUBJECTS, TOPOLOGY
 
 REPO = Path(__file__).resolve().parents[2]
@@ -92,6 +92,31 @@ def test_readme_lists_exactly_the_consumer_permissions():
     assert table == {local_subject(s) for s in CONSUMER.permissions.publish}
     assert subscribe is not None
     assert (subscribe.group(1),) == CONSUMER.permissions.subscribe
+
+
+def test_readme_lists_exactly_the_schaumbett_permissions_and_durable():
+    """Schaumbett's section is its hand-off copy of DESIGN 9.2 and 9.1; it must not drift."""
+    text = README.read_text()
+    section = text.split("## Schaumbett", 1)[1].split("\n## ", 1)[0]
+    table = {m.group(1) for m in re.finditer(r"^\| `([^`]+)` \|", section, flags=re.MULTILINE)} - {
+        "Subject"
+    }
+    subscribe = re.search(r"^Subscribe: only `([^`]+)`", section, flags=re.MULTILINE)
+    assert SCHAUMBETT.permissions is not None
+    assert table == {local_subject(s) for s in SCHAUMBETT.permissions.publish}
+    assert subscribe is not None
+    assert (subscribe.group(1),) == SCHAUMBETT.permissions.subscribe
+    for fact in (
+        f"user `{SCHAUMBETT.name}`",
+        f"`{SCHAUMBETT.auth_env}`",
+        f'inbox_prefix="{SCHAUMBETT.inbox_prefix}"',
+        f"`{SCHAUMBETT.account}`",
+        f"durable `{TOPOLOGY.schaumbett.durable}`",
+        f"`ack_wait` {TOPOLOGY.schaumbett.ack_wait_s:.0f} s",
+        f"`max_deliver` {TOPOLOGY.schaumbett.max_deliver}",
+        f"`max_ack_pending` {TOPOLOGY.schaumbett.max_ack_pending}",
+    ):
+        assert fact in section, fact
 
 
 @pytest.mark.parametrize(

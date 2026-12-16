@@ -1,6 +1,6 @@
 # SeeSaw contracts v1
 
-The contract pack for consumers of SeeSaw (first of all ypka): JSON Schemas (draft
+The contract pack for consumers of SeeSaw (ypka, and Schaumbett, the local memory service): JSON Schemas (draft
 2020-12), golden fixtures, a sample consumer, and the subjects and permissions a consumer
 gets. Design reference: `.specify/features/capture-gate/DESIGN.md` sections 7 (contracts),
 8 (the gate) and 9 (NATS).
@@ -62,6 +62,42 @@ The memos themselves are published on `seesaw.memo.v1.<event_type>.<app_slug>` (
 consumer: it gets every memo through the one durable, so **filter by `event_type` or `app`
 in your code**. The durable is `ypka`, pull, explicit ack, `ack_wait` 30 s, `max_deliver` 5,
 `max_ack_pending` 64, deliver all.
+
+## Schaumbett (second memo consumer)
+
+Schaumbett (sibling repo `../Schaumbett`, the local memory service; its DECISION D6) reads
+the same memos through a durable of its own, so it never competes with ypka for deliveries:
+each durable gets every memo. Connect as user `schaumbett` (password from fnox,
+`SEESAW_NATS_SCHAUMBETT_PASSWORD`) **with `inbox_prefix="_INBOX_schaumbett"`**, and use
+**`nc.jetstream(prefix="JS.SEESAW.API")`**. The user lives in its own account,
+`SEESAW_SCHAUMBETT`, which also has no JetStream and reaches SeeSaw only through service
+imports (DESIGN 9.2). It may:
+
+- **bind** to the durable pull consumer `schaumbett` on stream `SEESAW_MEMOS`, then fetch
+  and ack (`js.pull_subscribe_bind(durable="schaumbett", stream="SEESAW_MEMOS")`);
+  `seesaw provision` creates it, and the user may not create, change or delete consumers,
+- KV **get** on bucket `ax_contexts`, to hydrate each memo's `payload_ref`.
+
+Nothing else: not ypka's durable, no crops, no access to `SEESAW_RAW`, no writes. Checked
+against `src/seesaw/nats/accounts.py` by `tests/contract/test_sample_consumer.py` and proven by
+`tests/integration/test_permissions.py`:
+
+| Subject | Used by | For |
+|---------|---------|-----|
+| `JS.SEESAW.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.schaumbett` | `sub.fetch` | pull the next memos from the durable `schaumbett` |
+| `$JS.ACK.SEESAW_MEMOS.schaumbett.>` | `ack_sync`, `nak`, `in_progress`, `term` | settle a memo |
+| `JS.SEESAW.API.STREAM.INFO.KV_ax_contexts` | `js.key_value("ax_contexts")` | open the payload bucket |
+| `JS.SEESAW.API.DIRECT.GET.KV_ax_contexts.>` | `kv.get(key)` | read a payload |
+
+Subscribe: only `_INBOX_schaumbett.>` (replies to the requests above).
+
+The durable is `schaumbett`, pull, explicit ack, `ack_wait` 60 s, `max_deliver` -1
+(unlimited), `max_ack_pending` 64, deliver all. **Unlike `ypka`, deliveries are not capped:**
+Schaumbett naks with a backoff on transient KV or NATS errors, and a cap of 5 would let a
+short outage use up every delivery and silently drop memos. So a redelivery loop is the
+consumer's to break: Schaumbett **`term`s poison messages** (not a JSON object, no usable
+`payload_ref`) instead of nak'ing them. Everything in "Consuming a memo" below applies as
+well, except the 5-delivery limit and the 30 s `ack_wait`.
 
 ## Consuming a memo
 

@@ -1,16 +1,17 @@
 # Plan: J1 labelling and evaluation
 
-**Version:** 0.3 (second opinion replaces labelling)
+**Version:** 0.4 (owner answers; two labels)
 **Date:** 2026-12-16
-**Changes:** v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
+**Changes:** v0.4: Q9-Q12 answered (DECISION O11); S2b adds the additive `/1` fields for `on`; total 13. v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
 
 **Status (2026-12-16):** J1.1 done (PR #66). Sibling screen done (DECISION v0.6): no model
-replaces the rules. J1.3-J1.7 superseded. Next: S1, once the owner answers Q9-Q12 (DESIGN 9.7).
+replaces the rules. J1.3-J1.7 superseded. Next: S1.
 
 | # | Increment | Pts | Owner | Done when |
 |---|---|---:|---|---|
-| S1 | `SecondOpinionAnswerer` (trigger, merge, modes) + gate env config + heartbeat counter; `--julia` renamed `--model` | 3 | - | Unit tests with a fake model; mutation-checked; gate runs unchanged with `off` |
+| S1 | `SecondOpinionAnswerer` (trigger, modes; no winner) + gate env config + heartbeat counter; `--julia` renamed `--model` | 3 | - | Unit tests with a fake model; mutation-checked; gate runs unchanged with `off` |
 | S2 | Shadow log (dir 700, files 600, daily, prune) | 2 | - | Tests on a temp dir; no captured text in the log |
+| S2b | `on` mode: additive `/1` fields (`alt_classification` on the memo, `second_opinion` on the payload), producer and open schemas regenerated; consumers told (ypka, Schaumbett) | 2 | - | Contract tests; a consumer ignoring the fields sees today's memo |
 | S3 | Sidecar LaunchAgent (`llama-server`, repo from config) in `seesaw install`; `doctor` checks it when mode is not `off` | 3 | **[OWNER]** loads it | `doctor` green with `shadow` |
 | S4 | `seesaw second-opinion review` (disagreements only) + McNemar summary | 3 | **[OWNER]** reviews | Owner flips to `on`, or keeps `shadow`/`off` |
 

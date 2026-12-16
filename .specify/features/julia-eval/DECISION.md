@@ -1,8 +1,8 @@
 # Decision: J1, Julia 1 vs the heuristic gate on owner-labelled captures
 
-**Version:** 0.6 (sibling screen; owner chooses rules + second opinion)
+**Version:** 0.7 (owner answers Q9-Q12; two labels)
 **Date:** 2026-12-16
-**Changes:** v0.6: sibling models screened (Laya, Lev, OpenJev, Kev-4B); owner decision O9: the heuristic stays primary, a swappable model gives an optional second opinion (default Julia 1), with a config switch; labelling (J1.3-J1.6) replaced by the second-opinion increments (PLAN v0.3). v0.5: Julia 1 screened on the synthetic set (results below, table as printed by `--julia`, with keep/drop and order flips); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
+**Changes:** v0.7: O10 (accuracy is judged from the consumer's side; under-dropping is fine; two labels instead of a winner) and O11 (Q9-Q12 answered). v0.6: sibling models screened (Laya, Lev, OpenJev, Kev-4B); owner decision O9: the heuristic stays primary, a swappable model gives an optional second opinion (default Julia 1), with a config switch; labelling (J1.3-J1.6) replaced by the second-opinion increments (PLAN v0.3). v0.5: Julia 1 screened on the synthetic set (results below, table as printed by `--julia`, with keep/drop and order flips); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
 
 
 ## Use case
@@ -37,6 +37,8 @@ Julia in.
 | O7 | **Q4 bar (owner, 2026-12-16):** 400 labels at p < 0.05 is not achievable, and p < 0.10 is iffy. Accepted reading: the heuristic is the incumbent and costs nothing to keep, so J1 is "go" only on a clear win (at n = 200 that is about 6-7 points, which does pass p < 0.05); a smaller gain is "no-go for now", and the set is kept to re-score Julia-2 or other models later. |
 | O8 | **Q2 keep/drop, and drops cost more (owner, 2026-12-16).** The owner labels keep or drop only; publish and aggregate both score as keep. The two errors are not equal: a wrong keep can be found later in the memos and the gate tuned to drop more, but a wrong drop leaves nothing to see, so it cannot be corrected. Go/no-go therefore rejects any answerer that drops more owner-keep events than the heuristic; wrong keeps are reported, not gated. |
 | O9 | **Rules first, second opinion optional (owner, 2026-12-16).** After the sibling screen: a 2.8 GB model at ~0.5 s per event on a Mac without CUDA is the wrong trade. The heuristic stays the gate. A model gives a second opinion when the rules are unsure; Julia 1 is the default for speed and footprint. A config entry turns the second opinion off, and the model is swappable by config, since whatever is picked now will be overtaken within months. |
+| O10 | **Judge from the consumer's side (owner, 2026-12-16).** Accuracy that matters is what ypka and Schaumbett can use. Presumptions: (1) under-dropping is compensated for in the consumer, so the gate errs towards keeping; (2) decision-model precision and recall will disappoint on the data we have, so the gate **tolerates two labels**: when the rules and the model disagree, the memo carries both and the consumer decides. Later idea: the previous event from the same source as an interpretive signal for the next (a Markov-chain prior). |
+| O11 | **Q9-Q12 (owner, 2026-12-16).** Q9: default `shadow`. Q10: both, not a winner (O10). Q11: best effort, review within the payload TTL; lengthen the decay if that proves too short. Q12: no owner opinion needed; 30 days. |
 
 ## Synthetic-set screen (J1.1, 2026-12-16)
 

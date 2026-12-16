@@ -55,8 +55,8 @@ swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
   else is a `ValueError`, so captured titles, URLs and text never leave the machine
   (local-first; PR #66 review). `last_flips` records, per question with both orders,
   whether the reversed order picked differently (the Q8 flip rate).
-- Errors (connection, timeout, HTTP error, bad JSON, missing answer, non-finite or
-  all-zero probabilities) raise `JuliaError`; J1 records the failure on the sample. (The
+- Errors (connection, timeout, HTTP error, bad JSON, missing answer, probabilities non-finite,
+  outside [0, 1] or all zero) raise `JuliaError`; J1 records the failure on the sample. (The
   live gate would need a fallback; out of scope.) A malformed `usage` counts as 0 tokens,
   since it is telemetry. The one `ValueError` is a `score` question, a programmer error (J1
   asks none). `actionable` is normalised over its two options, since the server's

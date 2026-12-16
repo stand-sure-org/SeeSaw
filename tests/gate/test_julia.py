@@ -329,7 +329,19 @@ def _zero_actionable(doc: dict[str, Any]) -> None:
     doc["answers"]["actionable"]["probabilities"] = {"action_needed": 0.0, "no_action": 0.0}
 
 
-@pytest.mark.parametrize("edit", [_nan_label, _zero_actionable], ids=["nan", "zero-sum"])
+def _negative_actionable(doc: dict[str, Any]) -> None:
+    doc["answers"]["actionable"]["probabilities"] = {"action_needed": 0.6, "no_action": -0.1}
+
+
+def _over_one_label(doc: dict[str, Any]) -> None:
+    doc["answers"]["label"]["probabilities"]["error_output"] = 1.5
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [_nan_label, _zero_actionable, _negative_actionable, _over_one_label],
+    ids=["nan", "zero-sum", "negative", "over-one"],
+)
 def test_unusable_probabilities_raise(
     server: Callable[[Reply], FakeJulia], edit: Callable[[dict[str, Any]], None]
 ) -> None:

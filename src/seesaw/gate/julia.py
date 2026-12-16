@@ -210,8 +210,11 @@ def _question(name: str, q: Question, options: tuple[str, ...]) -> dict[str, Any
 def _probabilities(answer: Any, options: tuple[str, ...], key: str) -> dict[str, float]:
     if not isinstance(answer, dict) or not isinstance(answer.get("probabilities"), dict):
         raise JuliaError(f"{key}: missing or malformed answer")
-    probs = answer["probabilities"]
-    return {o: _number(probs.get(o), key) for o in options}
+    probs = {o: _number(answer["probabilities"].get(o), key) for o in options}
+    for o, v in probs.items():
+        if not 0.0 <= v <= 1.0:
+            raise JuliaError(f"{key}: probability of {o} out of range: {v!r}")
+    return probs
 
 
 def _number(value: Any, key: str) -> float:

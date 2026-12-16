@@ -14,9 +14,11 @@ Probe findings (2026-12-16) that shape this module:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -90,10 +92,15 @@ class JuliaAnswerer:
     def __init__(self, url: str, *, timeout_s: float = 2.0, both_orders: bool = False) -> None:
         if not url.startswith(("http://", "https://")):
             raise ValueError(f"julia url must be http(s): {url!r}")
+        if not _is_loopback(urllib.parse.urlsplit(url).hostname):
+            # Event text (titles, URLs, captured text) must not leave the machine.
+            raise ValueError(f"julia url must be a loopback host: {url!r}")
         self._endpoint = url.rstrip("/") + "/v1/systemone"
         self._timeout_s = timeout_s
         self._both_orders = both_orders
         self.last_call: CallStats | None = None
+        # Per question, with both orders: did the reversed order pick a different option?
+        self.last_flips: dict[str, bool] = {}
 
     @property
     def method(self) -> str:
@@ -113,10 +120,14 @@ class JuliaAnswerer:
             raise JuliaError("reply has no answers")
 
         out: dict[str, Answer] = {}
+        flips: dict[str, bool] = {}
         for name, q in questions.items():
             keys = [name, name + REV] if self._both_orders else [name]
             options = _options(name, q)
             probs = [_probabilities(answers.get(k), options, k) for k in keys]
+            if self._both_orders:
+                fwd, rev = (max(options, key=lambda o, p=p: p[o]) for p in probs)
+                flips[name] = fwd != rev
             mean = {o: sum(p[o] for p in probs) / len(probs) for o in options}
             if self._both_orders:
                 confidence = max(mean.values())
@@ -135,6 +146,7 @@ class JuliaAnswerer:
                     "probabilities": mean,
                     "confidence": confidence,
                 }
+        self.last_flips = flips
         return out
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -162,6 +174,15 @@ class JuliaAnswerer:
             model=str(reply.get("model") or ""),
         )
         return reply
+
+
+def _is_loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
 
 
 def _options(name: str, q: Question) -> tuple[str, ...]:

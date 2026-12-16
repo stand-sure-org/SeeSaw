@@ -2,7 +2,7 @@
 
 **Version:** 0.5 (synthetic-set screen; labelling on hold)
 **Date:** 2026-12-16
-**Changes:** v0.5: Julia 1 screened on the synthetic set (results below); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
+**Changes:** v0.5: Julia 1 screened on the synthetic set (results below, table as printed by `--julia`, with keep/drop and order flips); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
 
 ## Use case
 
@@ -49,9 +49,12 @@ still trails far behind:
 | Label | 62/68 (91.2 %) | 22/68 (32.4 %) | 27/68 (39.7 %) |
 | Disposition, exact | 68/68 | 11/68 | 10/68 |
 | Actionable | 63/68 | 47/68 | 44/68 |
-| Keep/drop, wrong drops (O8) | 0 | - | 3 (62/68 right) |
-| Latency p50 / p95 | - | 12 / 23 ms | 23 / 31 ms |
+| Keep/drop right | 68/68 | 55/68 | 62/68 |
+| Wrong drops (O8) | 0 | 10 | 3 |
+| Latency p50 / p95 | - | 12 / 19 ms | 25 / 37 ms |
 
+Reversing the option order changes Julia's pick for label on 53/68 events (78 %),
+disposition 21/68, actionable 13/68: the label answer is mostly position, not content.
 Julia's labels collapse onto `other` (16) and `form_or_chat` (13). Prompt variants (minimal
 state, `null` criteria, label asked alone, `other` undescribed) scored 15-26/68 on label;
 asking keep/drop directly scored 54/68 with 12 wrong drops. Latency is fine; accuracy is not.

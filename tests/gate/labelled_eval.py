@@ -144,9 +144,13 @@ def report(scored: list[Scored]) -> str:
 
 def _summary(name: str, scored: list[Scored], latency_ms: list[float] | None = None) -> str:
     total = len(scored)
+    kept = [(s.row["disposition"] != "drop", s.disposition != "drop") for s in scored]
     cells = [
         _pct(sum(s.label == s.row["label"] for s in scored), total),
         _pct(sum(s.disposition == s.row["disposition"] for s in scored), total),
+        _pct(sum(want == got for want, got in kept), total),
+        # O8: an owner-keep event dropped is the error that gates go/no-go.
+        str(sum(want and not got for want, got in kept)),
         _pct(sum(s.actionable == s.row["actionable"] for s in scored), total),
     ]
     if latency_ms:
@@ -164,27 +168,39 @@ class _Timed:
         self.julia = julia
         self.method = julia.method
         self.latency_ms: list[float] = []
+        self.flips: Counter[str] = Counter()
 
     def answer(self, state: GateState, questions: Any) -> Any:
         out = self.julia.answer(state, questions)
         assert self.julia.last_call is not None
         self.latency_ms.append(self.julia.last_call.elapsed_ms)
+        self.flips.update(k for k, flipped in self.julia.last_flips.items() if flipped)
         return out
 
 
 def compare(url: str) -> str:
     """J1.1: the synthetic set scored by the heuristic and by Julia in one and two orders."""
     lines = [
-        "| Answerer | Label | Disposition | Actionable | Latency ms p50 / p95 |",
-        "|---|---:|---:|---:|---:|",
+        "| Answerer | Label | Disposition | Keep/drop | Wrong drops | Actionable "
+        "| Latency ms p50 / p95 |",
+        "|---|---:|---:|---:|---:|---:|---:|",
         _summary("heuristic-v1", score()),
     ]
+    flips = ""
     for both in (False, True):
         timed = _Timed(JuliaAnswerer(url, both_orders=both))
         scored = score(timed)
         name = f"julia-1 ({'both orders' if both else 'one order'})"
         lines.append(_summary(name, scored, timed.latency_ms))
-    return "\n".join(lines)
+        if both:
+            flips = _flip_line(timed.flips, len(scored))
+    return "\n".join([*lines, "", flips])
+
+
+def _flip_line(flips: Counter[str], total: int) -> str:
+    """Q8: how often reversing the option order changes Julia's pick."""
+    parts = [f"{q} {_pct(flips[q], total)}" for q in QUESTIONS]
+    return "Order flips (reversed order picks differently): " + ", ".join(parts)
 
 
 if __name__ == "__main__":

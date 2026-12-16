@@ -220,6 +220,31 @@ def test_both_orders_asks_reversed_copies_and_averages(
     assert answers["label"]["confidence"] == pytest.approx(max(label.values()))
 
 
+def test_both_orders_records_which_questions_flip(
+    server: Callable[[Reply], FakeJulia],
+) -> None:
+    def first_listed_wins(body: dict[str, Any]) -> tuple[int, bytes]:
+        answers = {}
+        for key, q in body["questions"].items():
+            options = list(q["criteria"])
+            answers[key] = choice_answer(options, options[0], 0.6)
+        return 200, json.dumps({"model": "m", "answers": answers, "usage": {}}).encode()
+
+    julia = JuliaAnswerer(server(first_listed_wins).url, both_orders=True)
+    julia.answer(state(), QUESTIONS)
+    assert julia.last_flips == {"disposition": True, "label": True, "actionable": True}
+
+    steady = JuliaAnswerer(server(answering(TOPS)).url, both_orders=True)
+    steady.answer(state(), QUESTIONS)
+    assert steady.last_flips == {"disposition": False, "label": False, "actionable": False}
+
+
+def test_one_order_records_no_flips(server: Callable[[Reply], FakeJulia]) -> None:
+    julia = JuliaAnswerer(server(answering(TOPS)).url)
+    julia.answer(state(), QUESTIONS)
+    assert julia.last_flips == {}
+
+
 def test_records_last_call(server: Callable[[Reply], FakeJulia]) -> None:
     fake = server(answering(TOPS))
     julia = JuliaAnswerer(fake.url)
@@ -241,6 +266,21 @@ def test_method() -> None:
 def test_only_http_urls(url: str) -> None:
     with pytest.raises(ValueError, match="http"):
         JuliaAnswerer(url)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://example.com:8731", "http://10.0.0.5:8731", "https://julia.example.com"],
+)
+def test_only_loopback_hosts(url: str) -> None:
+    """Event text must not leave the machine (local-first; review on PR #66)."""
+    with pytest.raises(ValueError, match="loopback"):
+        JuliaAnswerer(url)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:1", "http://localhost:1", "http://[::1]:1"])
+def test_loopback_hosts_are_accepted(url: str) -> None:
+    JuliaAnswerer(url)
 
 
 # --- errors ----------------------------------------------------------------------------

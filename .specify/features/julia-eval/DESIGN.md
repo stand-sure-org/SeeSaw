@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.2 (draft, before red team)
+**Version:** 0.3 (J1.1 review)
 **Date:** 2026-12-16
-**Changes:** v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Changes:** v0.3: loopback-only URL and `last_flips` (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -51,6 +51,10 @@ swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
   the report, not in `Answer`). Each label record also stores the prompt hash (section 5),
   the `model` string and `llama-server --version`, read once per `label` session, so a
   `brew upgrade llama.cpp` mid-run shows up as two result groups.
+- The URL must be http(s) on a loopback host (`127.0.0.1`, `::1`, `localhost`); anything
+  else is a `ValueError`, so captured titles, URLs and text never leave the machine
+  (local-first; PR #66 review). `last_flips` records, per question with both orders,
+  whether the reversed order picked differently (the Q8 flip rate).
 - Errors (connection, timeout, HTTP error, bad JSON, missing answer) raise `JuliaError`;
   J1 records the failure on the sample. (The live gate would need a fallback; out of scope.)
 

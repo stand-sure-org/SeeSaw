@@ -1,6 +1,8 @@
 """Score the heuristic answerer against the labelled set and render the committed report.
 
     uv run python tests/gate/labelled_eval.py   # rewrites tests/gate/labelled/REPORT.md
+    uv run python tests/gate/labelled_eval.py --julia http://127.0.0.1:8731
+        # J1.1: prints heuristic vs Julia 1 (one order, both orders); writes nothing
 
 The set is synthetic (written for G2), labelled by what a person would call each event.
 Each event is scored as first seen (no duplicate, window and text changed), so the
@@ -10,7 +12,9 @@ covered by ``test_model.py`` and ``test_g2_scenarios.py``.
 
 from __future__ import annotations
 
+import argparse
 import json
+import statistics
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -22,7 +26,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from gate_fakes import event
 
 from seesaw.gate.heuristic import HeuristicAnswerer
-from seesaw.gate.questions import QUESTIONS, GateState
+from seesaw.gate.julia import JuliaAnswerer
+from seesaw.gate.questions import QUESTIONS, Answerer, GateState
 
 HERE = Path(__file__).parent / "labelled"
 EVENTS = HERE / "events.jsonl"
@@ -41,8 +46,8 @@ def rows() -> list[dict[str, Any]]:
     return [json.loads(line) for line in EVENTS.read_text().splitlines() if line.strip()]
 
 
-def score() -> list[Scored]:
-    answerer = HeuristicAnswerer()
+def score(answerer: Answerer | None = None) -> list[Scored]:
+    answerer = answerer or HeuristicAnswerer()
     out = []
     for n, row in enumerate(rows(), start=1):
         ev = event(
@@ -137,6 +142,57 @@ def report(scored: list[Scored]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _summary(name: str, scored: list[Scored], latency_ms: list[float] | None = None) -> str:
+    total = len(scored)
+    cells = [
+        _pct(sum(s.label == s.row["label"] for s in scored), total),
+        _pct(sum(s.disposition == s.row["disposition"] for s in scored), total),
+        _pct(sum(s.actionable == s.row["actionable"] for s in scored), total),
+    ]
+    if latency_ms:
+        q = statistics.quantiles(latency_ms, n=20)
+        cells.append(f"{statistics.median(latency_ms):.0f} / {q[18]:.0f}")
+    else:
+        cells.append("-")
+    return f"| {name} | " + " | ".join(cells) + " |"
+
+
+class _Timed:
+    """Wraps a ``JuliaAnswerer`` and keeps each call's latency."""
+
+    def __init__(self, julia: JuliaAnswerer) -> None:
+        self.julia = julia
+        self.method = julia.method
+        self.latency_ms: list[float] = []
+
+    def answer(self, state: GateState, questions: Any) -> Any:
+        out = self.julia.answer(state, questions)
+        assert self.julia.last_call is not None
+        self.latency_ms.append(self.julia.last_call.elapsed_ms)
+        return out
+
+
+def compare(url: str) -> str:
+    """J1.1: the synthetic set scored by the heuristic and by Julia in one and two orders."""
+    lines = [
+        "| Answerer | Label | Disposition | Actionable | Latency ms p50 / p95 |",
+        "|---|---:|---:|---:|---:|",
+        _summary("heuristic-v1", score()),
+    ]
+    for both in (False, True):
+        timed = _Timed(JuliaAnswerer(url, both_orders=both))
+        scored = score(timed)
+        name = f"julia-1 ({'both orders' if both else 'one order'})"
+        lines.append(_summary(name, scored, timed.latency_ms))
+    return "\n".join(lines)
+
+
 if __name__ == "__main__":
-    REPORT.write_text(report(score()))
-    print(f"wrote {REPORT}")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--julia", metavar="URL", help="compare with Julia 1 at URL")
+    args = parser.parse_args()
+    if args.julia:
+        print(compare(args.julia))
+    else:
+        REPORT.write_text(report(score()))
+        print(f"wrote {REPORT}")

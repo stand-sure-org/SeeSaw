@@ -1,0 +1,192 @@
+"""``JuliaAnswerer``: the gate's questions answered by Julia 1 over llama-server ``/v1/systemone``.
+
+PLAN J1 (julia-eval DESIGN 2 and 5). Stdlib HTTP only; the server is an owner-run sidecar:
+
+    llama-server -hf ggml-org/Julia-1-GGUF -b 2048 -ub 2048 --host 127.0.0.1 --port 8731
+
+Probe findings (2026-12-16) that shape this module:
+- a ``noul`` question without criteria is meaningless, so ``noul`` questions are asked as a
+  described two-option ``choice`` (``action_needed`` / ``no_action``) and mapped back to the
+  ``{"yes", "no"}`` shape the heuristic returns;
+- option order changes answers, so ``both_orders`` asks each question twice (as given and
+  reversed, keys ``<name>~rev``) in one request and averages the probabilities.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from seesaw.gate.questions import Answer, GateState, Question
+
+METHOD = "julia-1"
+TEXT_MAX = 4000
+"""Characters of event text sent as state (about 1,000 tokens; the model's limit is 8,192)."""
+REV = "~rev"
+NOUL_OPTIONS = ("action_needed", "no_action")
+
+CRITERIA: Mapping[str, Mapping[str, str]] = {
+    "disposition": {
+        "publish": "new, important context the user's assistant should see right away",
+        "aggregate": "new context worth keeping, merged with what follows in the same window",
+        "drop": "noise: a repeat, an unchanged window, or too little information to be useful",
+    },
+    "label": {
+        "error_output": "a failure, error message, stack trace, crash or failing test output",
+        "code": "source code, a diff, or a config file being read or edited",
+        "terminal_output": "shell commands and their ordinary, non-error output",
+        "web_page": "an ordinary web page being read: article, docs, search results, dashboard",
+        "prose": "a document, note or long text being written or read",
+        "form_or_chat": "a message, chat, email or form the user is reading or filling in",
+        "visual_only": "a screenshot or image with no meaningful text",
+        "other": "none of the above",
+    },
+    "actionable": {
+        "action_needed": "the user must fix, answer, review or do something because of this",
+        "no_action": "informational only; nothing here needs the user to act",
+    },
+}
+
+
+class JuliaError(Exception):
+    """The server could not be reached, timed out, or gave an unusable reply."""
+
+
+@dataclass(frozen=True, slots=True)
+class CallStats:
+    elapsed_ms: float
+    input_tokens: int
+    model: str
+
+
+def render_state(state: GateState) -> dict[str, Any]:
+    """The event as Julia's ``state`` object (DESIGN 5)."""
+    ev = state.event
+    text = ev.text.value if ev.text else ""
+    return {
+        "app": ev.app.name,
+        "bundle_id": ev.app.bundle_id,
+        "adapter": ev.adapter.id,
+        "title": ev.window.title,
+        "document": ev.window.document,
+        "url": ev.window.url,
+        "text": text[:TEXT_MAX],
+        "text_source": ev.text.source if ev.text else None,
+        "text_truncated": len(text) > TEXT_MAX or bool(ev.text and ev.text.truncated),
+        "duplicate_of_recent": state.duplicate,
+        "window_changed": state.window_changed,
+        "text_changed": state.text_changed,
+    }
+
+
+class JuliaAnswerer:
+    """Implements the gate's ``Answerer`` port against a ``/v1/systemone`` server."""
+
+    def __init__(self, url: str, *, timeout_s: float = 2.0, both_orders: bool = False) -> None:
+        if not url.startswith(("http://", "https://")):
+            raise ValueError(f"julia url must be http(s): {url!r}")
+        self._endpoint = url.rstrip("/") + "/v1/systemone"
+        self._timeout_s = timeout_s
+        self._both_orders = both_orders
+        self.last_call: CallStats | None = None
+
+    @property
+    def method(self) -> str:
+        return METHOD
+
+    def answer(self, state: GateState, questions: Mapping[str, Question]) -> Mapping[str, Answer]:
+        asked: dict[str, dict[str, Any]] = {}
+        for name, q in questions.items():
+            options = _options(name, q)
+            asked[name] = _question(name, q, options)
+            if self._both_orders:
+                asked[name + REV] = _question(name, q, tuple(reversed(options)))
+
+        reply = self._post({"state": render_state(state), "questions": asked})
+        answers = reply.get("answers")
+        if not isinstance(answers, dict):
+            raise JuliaError("reply has no answers")
+
+        out: dict[str, Answer] = {}
+        for name, q in questions.items():
+            keys = [name, name + REV] if self._both_orders else [name]
+            options = _options(name, q)
+            probs = [_probabilities(answers.get(k), options, k) for k in keys]
+            mean = {o: sum(p[o] for p in probs) / len(probs) for o in options}
+            if self._both_orders:
+                confidence = max(mean.values())
+            else:
+                confidence = _number(answers[name].get("confidence"), name)
+            if q["type"] == "noul":
+                yes = mean[NOUL_OPTIONS[0]]
+                out[name] = {
+                    "choice": None,
+                    "probabilities": {"yes": yes, "no": 1 - yes},
+                    "confidence": max(yes, 1 - yes),
+                }
+            else:
+                out[name] = {
+                    "choice": max(options, key=lambda o: mean[o]),
+                    "probabilities": mean,
+                    "confidence": confidence,
+                }
+        return out
+
+    def _post(self, body: dict[str, Any]) -> dict[str, Any]:
+        data = json.dumps(body, ensure_ascii=False).encode()
+        req = urllib.request.Request(  # noqa: S310 (scheme checked in __init__)
+            self._endpoint, data, {"Content-Type": "application/json"}, method="POST"
+        )
+        start = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:  # noqa: S310 (as above)
+                raw = resp.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise JuliaError(f"request failed: {exc}") from exc
+        elapsed_ms = (time.perf_counter() - start) * 1000
+        try:
+            reply = json.loads(raw)
+        except ValueError as exc:
+            raise JuliaError("reply is not JSON") from exc
+        if not isinstance(reply, dict):
+            raise JuliaError("reply is not an object")
+        usage = reply.get("usage") or {}
+        self.last_call = CallStats(
+            elapsed_ms=elapsed_ms,
+            input_tokens=int(usage.get("input_tokens") or 0),
+            model=str(reply.get("model") or ""),
+        )
+        return reply
+
+
+def _options(name: str, q: Question) -> tuple[str, ...]:
+    return NOUL_OPTIONS if q["type"] == "noul" else q["options"]
+
+
+def _question(name: str, q: Question, options: tuple[str, ...]) -> dict[str, Any]:
+    if q["type"] == "score":
+        raise ValueError(f"{name}: score questions are not supported")
+    described = CRITERIA.get(name, {})
+    return {
+        "type": "choice",
+        "instructions": q["instructions"],
+        "criteria": {o: described.get(o) for o in options},
+    }
+
+
+def _probabilities(answer: Any, options: tuple[str, ...], key: str) -> dict[str, float]:
+    if not isinstance(answer, dict) or not isinstance(answer.get("probabilities"), dict):
+        raise JuliaError(f"{key}: missing or malformed answer")
+    probs = answer["probabilities"]
+    return {o: _number(probs.get(o), key) for o in options}
+
+
+def _number(value: Any, key: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise JuliaError(f"{key}: expected a number, got {value!r}")
+    return float(value)

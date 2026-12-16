@@ -97,7 +97,10 @@ Schaumbett naks with a backoff on transient KV or NATS errors, and a cap of 5 wo
 short outage use up every delivery and silently drop memos. So a redelivery loop is the
 consumer's to break: Schaumbett **`term`s poison messages** (not a JSON object, no usable
 `payload_ref`) instead of nak'ing them. Everything in "Consuming a memo" below applies as
-well, except the 5-delivery limit and the 30 s `ack_wait`.
+well, except the 5-delivery limit and the 30 s `ack_wait`. When adapting
+`consumer/sample_consumer.py`, drop its last-delivery `term` (`delivered >= MAX_DELIVER`):
+with `MAX_DELIVER` 5 it would term a memo Schaumbett means to retry, and -1 would term every
+delivery.
 
 ## Consuming a memo
 

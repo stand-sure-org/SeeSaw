@@ -181,6 +181,7 @@ async def provision(js: JetStreamContext, topology: Topology = TOPOLOGY) -> list
     )
     changes.append(await _ensure_consumer(js, t.gate))
     changes.append(await _ensure_consumer(js, t.ypka))
+    changes.append(await _ensure_consumer(js, t.schaumbett))
     return changes
 
 
@@ -213,7 +214,7 @@ async def inspect(js: JetStreamContext, topology: Topology = TOPOLOGY) -> list[F
             continue
         changed = _diff(info.config, wanted)
         found.append(Finding(kind, name, "drift" if changed else "ok", changed))
-    for spec in (t.gate, t.ypka):
+    for spec in (t.gate, t.ypka, t.schaumbett):
         try:
             cinfo = await js.consumer_info(spec.stream, spec.durable)
         except NotFoundError:

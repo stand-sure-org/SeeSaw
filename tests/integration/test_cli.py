@@ -13,8 +13,9 @@ def test_provision_twice(server: Server, monkeypatch, capsys):
     monkeypatch.setenv(GATE.auth_env, server.passwords[GATE.name])
     assert main(["provision", "--url", server.url]) == 0
     first = capsys.readouterr().out.splitlines()
-    assert len(first) == 6
+    assert len(first) == 7
     assert all(line.startswith("created") for line in first)
+    assert any("schaumbett" in line for line in first)
     assert main(["provision", "--url", server.url]) == 0
     assert all(line.startswith("unchanged") for line in capsys.readouterr().out.splitlines())
 
@@ -29,7 +30,8 @@ def test_account_config_has_no_secret(capsys):
     assert main(["account-config"]) == 0
     out = capsys.readouterr().out
     assert "<bcrypt hash of SEESAW_NATS_CONSUMER_PASSWORD>" in out
-    assert out.count("user:") == 3
+    assert "<bcrypt hash of SEESAW_NATS_SCHAUMBETT_PASSWORD>" in out
+    assert out.count("user:") == 4
 
 
 @pytest.mark.parametrize("argv", [[], ["nope"]])

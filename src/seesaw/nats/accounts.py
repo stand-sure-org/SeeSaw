@@ -3,13 +3,13 @@
 The server config fragment is rendered from this data. The integration tests run against that
 rendered fragment, so the sets here are the ones the tests prove (PLAN N1).
 
-All JetStream data lives in account ``SEESAW``, whose only user is ``seesaw-gate``. Capture and
-the consumer (ypka) each live in their own account with no JetStream, reaching ``SEESAW`` only
-through service imports of exactly the subjects in their ``publish`` set (which is also their
-user-level publish allow list). Why separate accounts: publish permissions never check the
-reply-to, and inside one account any allowed request with a reply set to a stream subject makes
-the server write its response into that stream (measured in N1). Responses to an imported
-service always return to the importer's account, where no stream exists.
+All JetStream data lives in account ``SEESAW``, whose only user is ``seesaw-gate``. Capture,
+the consumer (ypka) and Schaumbett each live in their own account with no JetStream, reaching
+``SEESAW`` only through service imports of exactly the subjects in their ``publish`` set (which
+is also their user-level publish allow list). Why separate accounts: publish permissions never
+check the reply-to, and inside one account any allowed request with a reply set to a stream
+subject makes the server write its response into that stream (measured in N1). Responses to an
+imported service always return to the importer's account, where no stream exists.
 
 Only seesaw-gate creates consumers: a create request chooses the deliver subject, and a push
 consumer delivering onto a stream's subject injects into that stream (see ``seesaw.nats.objstore``).
@@ -67,6 +67,7 @@ _KV = TOPOLOGY.payloads.stream
 _OBJ = TOPOLOGY.crops.stream
 _OBJ_BUCKET = TOPOLOGY.crops.bucket
 _YPKA = TOPOLOGY.ypka.durable
+_SCHAUMBETT = TOPOLOGY.schaumbett.durable
 
 CAPTURE = User(
     name="seesaw-capture",
@@ -114,9 +115,32 @@ CONSUMER = User(
     ),
 )
 
-USERS: tuple[User, ...] = (CAPTURE, GATE, CONSUMER)
+SCHAUMBETT = User(
+    name="schaumbett",
+    account="SEESAW_SCHAUMBETT",
+    inbox_prefix="_INBOX_schaumbett",
+    auth_env="SEESAW_NATS_SCHAUMBETT_PASSWORD",
+    permissions=Permissions(
+        publish=(
+            # memos: bind to its own provisioned durable (Schaumbett D6), never ypka's
+            f"$JS.API.CONSUMER.MSG.NEXT.{_MEMOS}.{_SCHAUMBETT}",
+            f"$JS.ACK.{_MEMOS}.{_SCHAUMBETT}.>",
+            # payloads: KV get only, to hydrate payload_ref; no crops (text-only, D7)
+            f"$JS.API.STREAM.INFO.{_KV}",
+            f"$JS.API.DIRECT.GET.{_KV}.>",
+        ),
+        subscribe=("_INBOX_schaumbett.>",),
+    ),
+)
 
-STREAMED_RESPONSES = frozenset({f"$JS.API.CONSUMER.MSG.NEXT.{_MEMOS}.{_YPKA}"})
+USERS: tuple[User, ...] = (CAPTURE, GATE, CONSUMER, SCHAUMBETT)
+
+STREAMED_RESPONSES = frozenset(
+    {
+        f"$JS.API.CONSUMER.MSG.NEXT.{_MEMOS}.{_YPKA}",
+        f"$JS.API.CONSUMER.MSG.NEXT.{_MEMOS}.{_SCHAUMBETT}",
+    }
+)
 """Exports whose request gets several response messages (a pull fetch)."""
 
 JETSTREAM_LIMITS = "{ max_file: 2GB, max_mem: 0, max_streams: 8, max_consumers: 32 }"

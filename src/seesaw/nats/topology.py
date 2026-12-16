@@ -67,6 +67,9 @@ class Topology:
     gate: ConsumerSpec
     ypka: ConsumerSpec
     """Pre-created here so the consumer user never needs consumer-create rights (DESIGN 9.2)."""
+    schaumbett: ConsumerSpec
+    """Schaumbett's own durable (its D6), pre-created for the same reason; independent of ypka.
+    Unlimited deliveries (``max_deliver`` -1): Schaumbett settles poison messages with ``term``."""
 
     @property
     def total_max_bytes(self) -> int:
@@ -103,6 +106,15 @@ TOPOLOGY = Topology(
         durable="ypka",
         ack_wait_s=30.0,
         max_deliver=5,
+        max_ack_pending=64,
+    ),
+    schaumbett=ConsumerSpec(
+        stream="SEESAW_MEMOS",
+        durable="schaumbett",
+        # Schaumbett naks with backoff on transient KV/NATS errors and terms poison messages
+        # itself; a capped max_deliver would let a short outage silently drop memos.
+        ack_wait_s=60.0,
+        max_deliver=-1,
         max_ack_pending=64,
     ),
 )

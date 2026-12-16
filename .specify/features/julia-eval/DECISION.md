@@ -2,7 +2,7 @@
 
 **Version:** 0.2 (draft, before red team)
 **Date:** 2026-12-16
-**Changes:** v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q7.
+**Changes:** v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
 
 ## Use case
 
@@ -40,7 +40,7 @@ go/no-go note), purge. Out: wiring Julia into the live gate and the sidecar Laun
 
 ## Open questions (proposed answers in DESIGN; owner and red team to confirm)
 
-- **Q1** Cap per app per hour, and the sampling split across heuristic dispositions (DESIGN 3.2).
+- **Q1** Sampling: stratified reservoir per (app, hour, heuristic keep/drop), 4 per stratum, weighted back to the stream (DESIGN 3.2).
 - **Q2** What the owner labels for `disposition`: keep/drop, not publish/aggregate (DESIGN 4.1).
 - **Q3** How the event is rendered as Julia's `state`, and whether the prompt (criteria text)
   may be tuned, and on which data (DESIGN 5).

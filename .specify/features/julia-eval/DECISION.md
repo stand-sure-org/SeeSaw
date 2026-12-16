@@ -1,8 +1,9 @@
 # Decision: J1, Julia 1 vs the heuristic gate on owner-labelled captures
 
-**Version:** 0.5 (synthetic-set screen; labelling on hold)
+**Version:** 0.6 (sibling screen; owner chooses rules + second opinion)
 **Date:** 2026-12-16
-**Changes:** v0.5: Julia 1 screened on the synthetic set (results below, table as printed by `--julia`, with keep/drop and order flips); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
+**Changes:** v0.6: sibling models screened (Laya, Lev, OpenJev, Kev-4B); owner decision O9: the heuristic stays primary, a swappable model gives an optional second opinion (default Julia 1), with a config switch; labelling (J1.3-J1.6) replaced by the second-opinion increments (PLAN v0.3). v0.5: Julia 1 screened on the synthetic set (results below, table as printed by `--julia`, with keep/drop and order flips); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
+
 
 ## Use case
 
@@ -35,6 +36,7 @@ Julia in.
 | O6 | **Q7 anchoring:** no control arm. Labelling is a chore, and blank items make it slower; the pre-fill-source split in the report is diagnostic only. |
 | O7 | **Q4 bar (owner, 2026-12-16):** 400 labels at p < 0.05 is not achievable, and p < 0.10 is iffy. Accepted reading: the heuristic is the incumbent and costs nothing to keep, so J1 is "go" only on a clear win (at n = 200 that is about 6-7 points, which does pass p < 0.05); a smaller gain is "no-go for now", and the set is kept to re-score Julia-2 or other models later. |
 | O8 | **Q2 keep/drop, and drops cost more (owner, 2026-12-16).** The owner labels keep or drop only; publish and aggregate both score as keep. The two errors are not equal: a wrong keep can be found later in the memos and the gate tuned to drop more, but a wrong drop leaves nothing to see, so it cannot be corrected. Go/no-go therefore rejects any answerer that drops more owner-keep events than the heuristic; wrong keeps are reported, not gated. |
+| O9 | **Rules first, second opinion optional (owner, 2026-12-16).** After the sibling screen: a 2.8 GB model at ~0.5 s per event on a Mac without CUDA is the wrong trade. The heuristic stays the gate. A model gives a second opinion when the rules are unsure; Julia 1 is the default for speed and footprint. A config entry turns the second opinion off, and the model is swappable by config, since whatever is picked now will be overtaken within months. |
 
 ## Synthetic-set screen (J1.1, 2026-12-16)
 
@@ -59,16 +61,40 @@ Julia's labels collapse onto `other` (16) and `form_or_chat` (13). Prompt varian
 state, `null` criteria, label asked alone, `other` undescribed) scored 15-26/68 on label;
 asking keep/drop directly scored 54/68 with 12 wrong drops. Latency is fine; accuracy is not.
 
-**Status:** a clear win (O7) on real captures is implausible from here, and O8 already fails
-on the synthetic set. J1.3-J1.6 (collector, labelling, owner labels) are on hold until the
-owner chooses: (a) no-go for now, keep the harness for later models; (b) screen sibling
-models on the synthetic set first; (c) label anyway.
+**Status (v0.5):** a clear win (O7) on real captures is implausible for Julia 1, and O8 already
+fails on the synthetic set.
+
+## Sibling screen (2026-12-16)
+
+The same llama.cpp change serves four more decision models. Same harness, same 68 events;
+bar for labelling: label >= 55/68 and 0 wrong drops. Best of one or both orders shown.
+
+| Model | Size (GGUF) | Label | Keep/drop | Wrong drops | Order flips (label) | p50 (one order) |
+|---|---:|---:|---:|---:|---:|---:|
+| heuristic-v1 | - | 62/68 | 68/68 | 0 | - | < 1 ms |
+| Julia 1 | 160 MB Q8_0 | 27/68 | 62/68 | 3 | 78 % | 12 ms |
+| Laya | 429 MB Q8_0 | 32/68 | 40/68 | 25 | 24 % | 32 ms |
+| Lev | 2.8 GB Q4_K_M | 63/68 | 64/68 | 1 | 0 % | 463 ms |
+| Kev-4B | 2.8 GB Q4_K_M | 61/68 | 62/68 | 3 | 7 % | 326 ms |
+| OpenJev | 18 GB Q4_K_M (+ vision) | 65/68 | 64/68 | 1 | 3 % | 1.6 s |
+
+None meets the bar. Lev and OpenJev beat the rules on labels but each drops one event the
+owner would keep (Lev drops `gh-actions-fail`, a failing CI run), and both break NFR-P8
+(<= 40 ms) by 10-40x. OpenJev needed a 30 s client timeout.
+
+**Second-opinion check (Julia 1, both orders).** On the 15 events where the rules' label
+confidence is < 0.7, the rules are right on all 15 and Julia on 7; on the 3 events the rules
+drop (all correct), Julia says publish on all 3. On this set a second opinion can only lose.
+The set flatters the rules (written beside them), so real captures may differ: that is what
+shadow mode (DESIGN 9) measures.
+
+**Status (v0.6):** no-go on replacing the rules (O9). Next: the second opinion, DESIGN 9.
 
 ## Scope
 
-In: collector, Julia answerer (HTTP client), labelling UI, report (accuracy, latency,
-go/no-go note), purge. Out: wiring Julia into the live gate and the sidecar LaunchAgent
-(a later increment, and only on a "go").
+In (v0.6): Julia answerer (HTTP client, done), synthetic-set harness (done), second opinion in
+the live gate (DESIGN 9): config, shadow log, sidecar LaunchAgent. Out: the labelling
+collector and UI (J1.3-J1.4; superseded by shadow mode plus reviewing disagreements only).
 
 ## Open questions (proposed answers in DESIGN; owner and red team to confirm)
 

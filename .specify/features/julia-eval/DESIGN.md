@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.3 (J1.1 review)
+**Version:** 0.4 (second opinion, proposed)
 **Date:** 2026-12-16
-**Changes:** v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Changes:** v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -62,7 +62,7 @@ swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
   asks none). `actionable` is normalised over its two options, since the server's
   probabilities need not sum to 1.
 
-## 3. Collector (`seesaw j1 collect`)
+## 3. Collector (`seesaw j1 collect`) - superseded by section 9 (v0.4)
 
 ### 3.1 Reading
 - Ordered (ephemeral) consumer on `SEESAW_RAW`, deliver-new by default or
@@ -105,7 +105,7 @@ stratum, stratum_n_seen, stratum_n_sampled}`.
 `family` uses the labelled-set families (terminal, browser, ide, document, chat, other) from
 the adapter id and bundle tables.
 
-## 4. Labelling (`seesaw j1 label`)
+## 4. Labelling (`seesaw j1 label`) - superseded by section 9.6 (v0.4)
 
 ### 4.1 What the owner answers (Q2)
 - `keep` or `drop` (not publish/aggregate: the heuristic never publishes at once, and for a
@@ -207,3 +207,68 @@ resume, blindness: the source never appears in output); the report on fixed labe
 (accuracy, McNemar, latency percentiles, the anchoring split). One `manual`-marked test
 against a real `llama-server` confirms the noul meaning and the probe response shape.
 Integration: the collector against the ephemeral nats-server harness.
+
+## 9. Second opinion (O9; v0.4, proposed)
+
+The heuristic stays the gate. A `/v1/systemone` model is asked only where the rules are
+unsure, and only ever on the label.
+
+### 9.1 Shape
+- `SecondOpinionAnswerer(primary, second, *, mode, below)` implements `Answerer`;
+  `DispositionModel` is unchanged. `primary` is `HeuristicAnswerer`, `second` a
+  `JuliaAnswerer` (any `/v1/systemone` model: the name is historical).
+- **Trigger:** the primary's `label` confidence is below `below` (default 0.7: today that is
+  `other` 0.5, `prose` 0.6, `code` from text alone 0.65). Nothing else is ever asked, so
+  most events cost nothing (on the synthetic set, 15 of 68).
+- **Merge (`on`):** the label becomes the model's choice when the model's confidence
+  (both orders averaged) is at least the primary's; `actionable` is re-derived from the
+  final label as today. `Classification.method` records who decided (`heuristic-v1` or
+  `heuristic-v1+<model>`), so no contract change.
+- **Never the disposition.** The model may not drop (O8), and the screen shows Julia 1
+  would turn every correct drop into a publish. Keep/drop stays with the rules.
+
+### 9.2 Modes (`SEESAW_GATE_SECOND_OPINION`)
+- `off` (default until the sidecar is installed): the model is never called.
+- `shadow`: the model is asked on trigger, its answer is logged (9.4), the decision is the
+  rules' alone. This is how real captures show whether the model helps.
+- `on`: as `shadow`, and the merge rule (9.1) applies.
+
+### 9.3 Swapping the model
+- The model is whatever the sidecar serves; the gate only knows the URL
+  (`SEESAW_GATE_SECOND_OPINION_URL`, loopback only, default `http://127.0.0.1:8731`).
+  The sidecar's repo is its own setting (`SEESAW_SIDECAR_HF_REPO`, default
+  `ggml-org/Julia-1-GGUF`).
+- The reply's `model` string is logged with every opinion, so a swap shows up in the data.
+- **Swap check:** `labelled_eval.py --julia URL` (renamed `--model`) against the new model
+  before switching; the `CRITERIA` text was written for Julia and may need retuning.
+
+### 9.4 Shadow log
+- One JSON line per asked event in `~/Library/Application Support/SeeSaw/second-opinion/`
+  (dir 700, files 600, daily files): raw id, ts, bundle id, the rules' label and
+  confidence, the model's label, confidence and probabilities, model string, ms, mode,
+  and whether they agree. **No captured text** in the log by default.
+- Retention: 30 days, pruned by the gate at start-up (Q12).
+
+### 9.5 Latency and failure
+- Timeout `SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS` (default 100). Julia 1 is 12-25 ms, inside
+  NFR-P8. On timeout or `JuliaError` the rules' answer stands, a counter
+  (`second_opinion_error`) goes in the gate heartbeat, and the log records the failure.
+- The call is in `decide`, on the gate's path. Only triggered events pay it.
+
+### 9.6 Deciding `shadow` -> `on` (replaces sections 3-4)
+- McNemar uses only the events where the two disagree, so the owner labels **disagreements
+  only**, not 200 events. A small `seesaw second-opinion review` shows each disagreement
+  (needs the event's text: read from the payload KV while it lives, or opt-in text capture
+  in the log, Q11) and asks which label is right.
+- `on` when the model is right on clearly more disagreements than the rules (O7 reading),
+  and never for disposition.
+
+### 9.7 Open questions
+- **Q9** Default mode once the sidecar is installed: `shadow` (proposed) or `on`?
+- **Q10** Trigger threshold 0.7, and the merge rule "model confidence >= rules'": the two
+  scales differ (rules' numbers are hand-set); alternative: in `on`, take the model's
+  label whenever triggered.
+- **Q11** Reviewing disagreements needs the text: KV payloads expire (TTL), so either
+  review within the TTL, or opt in to storing the text of disagreements only (mode 600).
+- **Q12** Shadow log retention (30 days proposed).
+

@@ -1,13 +1,20 @@
 # Plan: J1 labelling and evaluation
 
-**Version:** 0.2 (J1.1 done; J1.3+ on hold)
+**Version:** 0.3 (second opinion replaces labelling)
 **Date:** 2026-12-16
-**Changes:** v0.2: J1.1 done; J1.2 prompt variants tried, none close; J1.3-J1.7 on hold pending the owner's choice after the synthetic-set screen (DECISION v0.5). v0.1: first draft.
+**Changes:** v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
 
-**Status (2026-12-16):** J1.1 done (PR #66). J1.2: prompt variants tried on the synthetic
-set (DECISION, "Synthetic-set screen"); best label score 27/68 against the heuristic's 62/68,
-so nothing was frozen. J1.3-J1.7 are on hold until the owner picks (a) no-go for now,
-(b) screen sibling models first, or (c) label anyway.
+**Status (2026-12-16):** J1.1 done (PR #66). Sibling screen done (DECISION v0.6): no model
+replaces the rules. J1.3-J1.7 superseded. Next: S1, once the owner answers Q9-Q12 (DESIGN 9.7).
+
+| # | Increment | Pts | Owner | Done when |
+|---|---|---:|---|---|
+| S1 | `SecondOpinionAnswerer` (trigger, merge, modes) + gate env config + heartbeat counter; `--julia` renamed `--model` | 3 | - | Unit tests with a fake model; mutation-checked; gate runs unchanged with `off` |
+| S2 | Shadow log (dir 700, files 600, daily, prune) | 2 | - | Tests on a temp dir; no captured text in the log |
+| S3 | Sidecar LaunchAgent (`llama-server`, repo from config) in `seesaw install`; `doctor` checks it when mode is not `off` | 3 | **[OWNER]** loads it | `doctor` green with `shadow` |
+| S4 | `seesaw second-opinion review` (disagreements only) + McNemar summary | 3 | **[OWNER]** reviews | Owner flips to `on`, or keeps `shadow`/`off` |
+
+Superseded (kept for history):
 
 Increments in order; each is TDD (tests first, mutation-checked), lint, full suite, one PR
 or one commit on `feat/j1-labelling`. Points: Fibonacci complexity, not time.

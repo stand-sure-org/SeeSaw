@@ -1,8 +1,8 @@
 # Decision: J1, Julia 1 vs the heuristic gate on owner-labelled captures
 
-**Version:** 0.4 (owner answers, before red team)
+**Version:** 0.5 (synthetic-set screen; labelling on hold)
 **Date:** 2026-12-16
-**Changes:** v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
+**Changes:** v0.5: Julia 1 screened on the synthetic set (results below); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
 
 ## Use case
 
@@ -35,6 +35,31 @@ Julia in.
 | O6 | **Q7 anchoring:** no control arm. Labelling is a chore, and blank items make it slower; the pre-fill-source split in the report is diagnostic only. |
 | O7 | **Q4 bar (owner, 2026-12-16):** 400 labels at p < 0.05 is not achievable, and p < 0.10 is iffy. Accepted reading: the heuristic is the incumbent and costs nothing to keep, so J1 is "go" only on a clear win (at n = 200 that is about 6-7 points, which does pass p < 0.05); a smaller gain is "no-go for now", and the set is kept to re-score Julia-2 or other models later. |
 | O8 | **Q2 keep/drop, and drops cost more (owner, 2026-12-16).** The owner labels keep or drop only; publish and aggregate both score as keep. The two errors are not equal: a wrong keep can be found later in the memos and the gate tuned to drop more, but a wrong drop leaves nothing to see, so it cannot be corrected. Go/no-go therefore rejects any answerer that drops more owner-keep events than the heuristic; wrong keeps are reported, not gated. |
+
+## Synthetic-set screen (J1.1, 2026-12-16)
+
+`uv run python tests/gate/labelled_eval.py --julia http://127.0.0.1:<port>` against
+`ggml-org/Julia-1-GGUF` on `llama-server` 1.1.1 (build 12977), 68 synthetic events
+(65 aggregate, 3 drop). The synthetic set flatters the heuristic (its rules were written
+beside it), so these are upper bounds for the heuristic, but Julia gets no such help and
+still trails far behind:
+
+| Measure | Heuristic | Julia, one order | Julia, both orders (Q8) |
+|---|---:|---:|---:|
+| Label | 62/68 (91.2 %) | 22/68 (32.4 %) | 27/68 (39.7 %) |
+| Disposition, exact | 68/68 | 11/68 | 10/68 |
+| Actionable | 63/68 | 47/68 | 44/68 |
+| Keep/drop, wrong drops (O8) | 0 | - | 3 (62/68 right) |
+| Latency p50 / p95 | - | 12 / 23 ms | 23 / 31 ms |
+
+Julia's labels collapse onto `other` (16) and `form_or_chat` (13). Prompt variants (minimal
+state, `null` criteria, label asked alone, `other` undescribed) scored 15-26/68 on label;
+asking keep/drop directly scored 54/68 with 12 wrong drops. Latency is fine; accuracy is not.
+
+**Status:** a clear win (O7) on real captures is implausible from here, and O8 already fails
+on the synthetic set. J1.3-J1.6 (collector, labelling, owner labels) are on hold until the
+owner chooses: (a) no-go for now, keep the harness for later models; (b) screen sibling
+models on the synthetic set first; (c) label anyway.
 
 ## Scope
 

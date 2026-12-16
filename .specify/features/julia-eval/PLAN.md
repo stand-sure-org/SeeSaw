@@ -1,8 +1,13 @@
 # Plan: J1 labelling and evaluation
 
-**Version:** 0.1 (draft, before red team)
+**Version:** 0.2 (J1.1 done; J1.3+ on hold)
 **Date:** 2026-12-16
-**Changes:** First draft.
+**Changes:** v0.2: J1.1 done; J1.2 prompt variants tried, none close; J1.3-J1.7 on hold pending the owner's choice after the synthetic-set screen (DECISION v0.5). v0.1: first draft.
+
+**Status (2026-12-16):** J1.1 done (PR #66). J1.2: prompt variants tried on the synthetic
+set (DECISION, "Synthetic-set screen"); best label score 27/68 against the heuristic's 62/68,
+so nothing was frozen. J1.3-J1.7 are on hold until the owner picks (a) no-go for now,
+(b) screen sibling models first, or (c) label anyway.
 
 Increments in order; each is TDD (tests first, mutation-checked), lint, full suite, one PR
 or one commit on `feat/j1-labelling`. Points: Fibonacci complexity, not time.

@@ -18,6 +18,9 @@ def test_topology_invariants():
     assert t.memos.duplicate_window_s >= t.raw.max_age_s
     assert t.total_max_bytes == 1344 * MiB
     assert t.gate.stream == t.raw.name
+    # each memo consumer has its own durable on the memo stream (Schaumbett D6)
+    assert t.ypka.stream == t.schaumbett.stream == t.memos.name
+    assert t.ypka.durable != t.schaumbett.durable
 
 
 async def test_creates_everything_then_is_idempotent(server: Server):
@@ -31,6 +34,7 @@ async def test_creates_everything_then_is_idempotent(server: Server):
         ("object_store", "OBJ_SEESAW_CROPS", "created"),
         ("consumer", "seesaw-gate", "created"),
         ("consumer", "ypka", "created"),
+        ("consumer", "schaumbett", "created"),
     ]
     second = await provision(js)
     assert {c.action for c in second} == {"unchanged"}
@@ -57,6 +61,16 @@ async def test_creates_everything_then_is_idempotent(server: Server):
         5,
         64,
     )
+    # schaumbett naks with backoff on transient errors and terms poison itself, so a short
+    # outage must not exhaust its deliveries: unlimited max_deliver, 60 s ack_wait
+    s = (await js.consumer_info("SEESAW_MEMOS", "schaumbett")).config
+    assert (s.ack_policy, s.ack_wait, s.max_deliver, s.max_ack_pending) == (
+        api.AckPolicy.EXPLICIT,
+        60,
+        -1,
+        64,
+    )
+    assert s.deliver_policy == api.DeliverPolicy.ALL
     await gate.nc.close()
 
 
@@ -115,6 +129,7 @@ async def test_inspect_reads_without_changing_anything(server: Server):
         ("object_store", "OBJ_SEESAW_CROPS", "missing"),
         ("consumer", "seesaw-gate", "missing"),
         ("consumer", "ypka", "missing"),
+        ("consumer", "schaumbett", "missing"),
     ]
     assert (await js.account_info()).streams == 0  # nothing created
     await provision(js)

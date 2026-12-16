@@ -21,6 +21,7 @@ from harness import (
     capture_flow,
     connect,
     consumer_flow,
+    schaumbett_flow,
     seed,
 )
 from nats.errors import NoRespondersError
@@ -31,13 +32,19 @@ from seesaw.nats.accounts import (
     CAPTURE,
     CONSUMER,
     GATE,
+    SCHAUMBETT,
     USERS,
     Permissions,
     User,
     local_subject,
 )
+from seesaw.nats.topology import TOPOLOGY
 
-FLOWS = {CAPTURE.name: capture_flow, CONSUMER.name: consumer_flow}
+FLOWS = {
+    CAPTURE.name: capture_flow,
+    CONSUMER.name: consumer_flow,
+    SCHAUMBETT.name: schaumbett_flow,
+}
 
 
 async def test_capture_flow_allowed(server: Server):
@@ -48,6 +55,18 @@ async def test_capture_flow_allowed(server: Server):
 async def test_consumer_flow_allowed(server: Server):
     await seed(server)
     await consumer_flow(server, CONSUMER)
+
+
+async def test_schaumbett_flow_allowed(server: Server):
+    await seed(server)
+    await schaumbett_flow(server, SCHAUMBETT)
+
+
+async def test_each_memo_consumer_gets_every_memo_independently(server: Server):
+    """ypka and Schaumbett each have their own durable: one's ack does not consume the other's."""
+    await seed(server)
+    await consumer_flow(server, CONSUMER)
+    await schaumbett_flow(server, SCHAUMBETT)
 
 
 def _entries(user: User) -> list[tuple[str, str, str]]:
@@ -70,7 +89,10 @@ def _without(user: User, kind: str, entry: str) -> User:
     )
 
 
-@pytest.mark.parametrize(("user_name", "kind", "entry"), [*_entries(CAPTURE), *_entries(CONSUMER)])
+@pytest.mark.parametrize(
+    ("user_name", "kind", "entry"),
+    [*_entries(CAPTURE), *_entries(CONSUMER), *_entries(SCHAUMBETT)],
+)
 async def test_every_entry_is_needed(server_factory, user_name: str, kind: str, entry: str):
     user = next(u for u in USERS if u.name == user_name)
     reduced = _without(user, kind, entry)
@@ -113,6 +135,8 @@ def _create(stream: str, name: str | None = None, deliver: str | None = None) ->
 
 
 CONSUMER_CFG = _create("SEESAW_RAW", "probe")
+PULL_PROBE = json.dumps({"batch": 1, "max_bytes": 1, "no_wait": True}).encode()
+"""A fetch the server answers at once with a status (409), without delivering the memo."""
 
 # (user, subject, payload): each must be refused for that user and answered for seesaw-gate
 DENIED_REQUESTS = [
@@ -133,6 +157,26 @@ DENIED_REQUESTS = [
     (CONSUMER, f"$KV.ax_contexts.{MEMO_ID}", b"{}"),
     (CONSUMER, "$JS.API.STREAM.PURGE.OBJ_SEESAW_CROPS", b""),
     (CONSUMER, "$JS.API.STREAM.MSG.GET.KV_ax_contexts", SEQ1),
+    # ... and cannot pull from Schaumbett's durable
+    (CONSUMER, "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.schaumbett", PULL_PROBE),
+    # Schaumbett (its D6): its own durable and KV gets only. Not ypka's durable, not crops,
+    (SCHAUMBETT, "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.ypka", PULL_PROBE),
+    (SCHAUMBETT, "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS", SEQ1),
+    (SCHAUMBETT, "$JS.API.STREAM.INFO.OBJ_SEESAW_CROPS", b""),
+    # ... not SEESAW_RAW,
+    (SCHAUMBETT, "$JS.API.CONSUMER.CREATE.SEESAW_RAW.probe", CONSUMER_CFG),
+    (SCHAUMBETT, "$JS.API.STREAM.MSG.GET.SEESAW_RAW", SEQ1),
+    (SCHAUMBETT, "$JS.API.DIRECT.GET.SEESAW_RAW", SEQ1),
+    # ... no consumer create or delete in any form,
+    (SCHAUMBETT, "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS.probe", _create("SEESAW_MEMOS", "probe")),
+    (SCHAUMBETT, "$JS.API.CONSUMER.CREATE.SEESAW_MEMOS", _create("SEESAW_MEMOS")),
+    (SCHAUMBETT, "$JS.API.CONSUMER.DURABLE.CREATE.SEESAW_MEMOS.probe", _create("SEESAW_MEMOS")),
+    (SCHAUMBETT, "$JS.API.CONSUMER.DELETE.SEESAW_MEMOS.schaumbett", b""),
+    (SCHAUMBETT, "$JS.API.CONSUMER.DELETE.SEESAW_MEMOS.ypka", b""),
+    # ... and no writes or stream reads beyond direct gets
+    (SCHAUMBETT, "seesaw.memo.v1.focus.forged", b"{}"),
+    (SCHAUMBETT, f"$KV.ax_contexts.{MEMO_ID}", b"{}"),
+    (SCHAUMBETT, "$JS.API.STREAM.MSG.GET.KV_ax_contexts", SEQ1),
     # capture cannot read payloads, publish memos, impersonate the gate, or touch SEESAW_RAW
     (CAPTURE, f"$JS.API.DIRECT.GET.KV_ax_contexts.$KV.ax_contexts.{MEMO_ID}", b""),
     (CAPTURE, "$JS.API.STREAM.MSG.GET.KV_ax_contexts", SEQ1),
@@ -177,16 +221,17 @@ async def test_heartbeat_subjects_are_per_process(server: Server):
     await capture.nc.publish("seesaw.ops.v1.health.gate", b"{}")
     assert not await _violated(capture, "seesaw.ops.v1.health.capture")
     assert await _violated(capture, "seesaw.ops.v1.health.gate")
-    consumer = await connect(server, CONSUMER)
-    await consumer.nc.publish("seesaw.ops.v1.health.capture", b"{}")
-    assert await _violated(consumer, "seesaw.ops.v1.health.capture")
-    for c in (capture, consumer):
-        await c.nc.close()
+    await capture.nc.close()
+    for user in (CONSUMER, SCHAUMBETT):
+        other = await connect(server, user)
+        await other.nc.publish("seesaw.ops.v1.health.capture", b"{}")
+        assert await _violated(other, "seesaw.ops.v1.health.capture"), user.name
+        await other.nc.close()
 
 
 DENIED_SUBSCRIPTIONS = [
     (user, subject)
-    for user in (CAPTURE, CONSUMER)
+    for user in (CAPTURE, CONSUMER, SCHAUMBETT)
     for subject in (
         "seesaw.raw.>",
         "seesaw.memo.>",
@@ -286,6 +331,9 @@ _REQUEST_BODY = {
     "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.ypka": json.dumps(
         {"batch": 5, "expires": 300_000_000}
     ).encode(),
+    "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.schaumbett": json.dumps(
+        {"batch": 5, "expires": 300_000_000}
+    ).encode(),
     "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS": SEQ1,
     "$JS.API.STREAM.MSG.GET.OBJ_SEESAW_CROPS": SEQ1,
 }
@@ -339,7 +387,7 @@ async def _reply_inject(server: Server, user: User, sender: User) -> tuple[int, 
     return after[0] - before[0], after[1] - before[1]
 
 
-@pytest.mark.parametrize("user", [CAPTURE, CONSUMER], ids=lambda u: u.name)
+@pytest.mark.parametrize("user", [CAPTURE, CONSUMER, SCHAUMBETT], ids=lambda u: u.name)
 async def test_reply_subject_cannot_inject(server: Server, user: User):
     await seed(server)
     assert await _reply_inject(server, user, user) == (0, 0)
@@ -353,7 +401,7 @@ async def test_reply_subject_injects_within_one_account_control(server: Server):
     assert memos > 0
 
 
-@pytest.mark.parametrize("user", [CAPTURE, CONSUMER], ids=lambda u: u.name)
+@pytest.mark.parametrize("user", [CAPTURE, CONSUMER, SCHAUMBETT], ids=lambda u: u.name)
 async def test_importing_accounts_have_no_jetstream(server: Server, user: User):
     conn = await connect(server, user)
     for prefix in ("$JS.API", user.api_prefix):
@@ -362,12 +410,13 @@ async def test_importing_accounts_have_no_jetstream(server: Server, user: User):
     await conn.nc.close()
 
 
-async def test_long_fetch_through_the_import_gets_late_messages(server: Server):
+@pytest.mark.parametrize("user", [CONSUMER, SCHAUMBETT], ids=lambda u: u.name)
+async def test_long_fetch_through_the_import_gets_late_messages(server: Server, user: User):
     """The pull export streams responses: a memo published mid-wait still arrives."""
     await seed(server)
-    conn = await connect(server, CONSUMER)
-    js = conn.nc.jetstream(prefix=CONSUMER.api_prefix, timeout=2)
-    sub = await js.pull_subscribe_bind(durable="ypka", stream="SEESAW_MEMOS")
+    conn = await connect(server, user)
+    js = conn.nc.jetstream(prefix=user.api_prefix, timeout=2)
+    sub = await js.pull_subscribe_bind(durable=_durable(user), stream="SEESAW_MEMOS")
     first = await sub.fetch(1, timeout=2)
     await first[0].ack_sync(timeout=2)
 
@@ -385,3 +434,39 @@ async def test_long_fetch_through_the_import_gets_late_messages(server: Server):
     assert conn.violations() == []
     for c in (conn, gate):
         await c.nc.close()
+
+
+def _durable(user: User) -> str:
+    """The memo durable each consumer user binds to."""
+    return {CONSUMER: TOPOLOGY.ypka.durable, SCHAUMBETT: TOPOLOGY.schaumbett.durable}[user]
+
+
+async def test_memo_consumers_cannot_settle_each_others_deliveries(server: Server):
+    """An ack is a plain publish (no reply), so this checks the violation only."""
+    pairs = [
+        (CONSUMER, "$JS.ACK.SEESAW_MEMOS.schaumbett.1.1.1.1.1.0"),
+        (SCHAUMBETT, "$JS.ACK.SEESAW_MEMOS.ypka.1.1.1.1.1.0"),
+    ]
+    for user, subject in pairs:
+        conn = await connect(server, user)
+        await conn.nc.publish(subject, b"+ACK")
+        assert await _violated(conn, subject), (user.name, subject)
+        await conn.nc.close()
+
+
+@pytest.mark.parametrize("user", [CONSUMER, SCHAUMBETT], ids=lambda u: u.name)
+async def test_batch_fetch_through_the_import_gets_every_memo(server: Server, user: User):
+    """One pull request, several responses: needs ``response_type: stream`` on the export."""
+    await seed(server)
+    gate = await connect(server, GATE)
+    for i in range(2):
+        await gate.nc.jetstream().publish(f"seesaw.memo.v1.focus.batch{i}", b"{}")
+    await gate.nc.close()
+    conn = await connect(server, user)
+    js = conn.nc.jetstream(prefix=user.api_prefix, timeout=2)
+    sub = await js.pull_subscribe_bind(durable=_durable(user), stream="SEESAW_MEMOS")
+    msgs = await sub.fetch(3, timeout=2)
+    assert len(msgs) == 3
+    for m in msgs:
+        await m.ack_sync(timeout=2)
+    await conn.nc.close()

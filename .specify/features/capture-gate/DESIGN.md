@@ -1186,10 +1186,12 @@ accounts {
       { service: "$JS.API.STREAM.MSG.GET.OBJ_SEESAW_CROPS", accounts: [ SEESAW_CAPTURE ] }
       { service: "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.ypka", accounts: [ SEESAW_CONSUMER ], response_type: stream }
       { service: "$JS.ACK.SEESAW_MEMOS.ypka.>", accounts: [ SEESAW_CONSUMER ] }
-      { service: "$JS.API.STREAM.INFO.KV_ax_contexts", accounts: [ SEESAW_CONSUMER ] }
-      { service: "$JS.API.DIRECT.GET.KV_ax_contexts.>", accounts: [ SEESAW_CONSUMER ] }
+      { service: "$JS.API.STREAM.INFO.KV_ax_contexts", accounts: [ SEESAW_CONSUMER, SEESAW_SCHAUMBETT ] }
+      { service: "$JS.API.DIRECT.GET.KV_ax_contexts.>", accounts: [ SEESAW_CONSUMER, SEESAW_SCHAUMBETT ] }
       { service: "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS", accounts: [ SEESAW_CONSUMER ] }
       { service: "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS.>", accounts: [ SEESAW_CONSUMER ] }
+      { service: "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.schaumbett", accounts: [ SEESAW_SCHAUMBETT ], response_type: stream }
+      { service: "$JS.ACK.SEESAW_MEMOS.schaumbett.>", accounts: [ SEESAW_SCHAUMBETT ] }
     ]
   }
   SEESAW_CAPTURE {
@@ -1234,6 +1236,25 @@ accounts {
       { service: { account: SEESAW, subject: "$JS.API.DIRECT.GET.KV_ax_contexts.>" }, to: "JS.SEESAW.API.DIRECT.GET.KV_ax_contexts.>" }
       { service: { account: SEESAW, subject: "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS" }, to: "JS.SEESAW.API.DIRECT.GET.OBJ_SEESAW_CROPS" }
       { service: { account: SEESAW, subject: "$JS.API.DIRECT.GET.OBJ_SEESAW_CROPS.>" }, to: "JS.SEESAW.API.DIRECT.GET.OBJ_SEESAW_CROPS.>" }
+    ]
+  }
+  SEESAW_SCHAUMBETT {
+    users: [
+      { user: "schaumbett", password: "<bcrypt hash of SEESAW_NATS_SCHAUMBETT_PASSWORD>", permissions: {
+          publish: { allow: [
+            "JS.SEESAW.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.schaumbett"
+            "$JS.ACK.SEESAW_MEMOS.schaumbett.>"
+            "JS.SEESAW.API.STREAM.INFO.KV_ax_contexts"
+            "JS.SEESAW.API.DIRECT.GET.KV_ax_contexts.>"
+          ] }
+          subscribe: { allow: [ "_INBOX_schaumbett.>" ] }
+      } }
+    ]
+    imports: [
+      { service: { account: SEESAW, subject: "$JS.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.schaumbett" }, to: "JS.SEESAW.API.CONSUMER.MSG.NEXT.SEESAW_MEMOS.schaumbett" }
+      { service: { account: SEESAW, subject: "$JS.ACK.SEESAW_MEMOS.schaumbett.>" } }
+      { service: { account: SEESAW, subject: "$JS.API.STREAM.INFO.KV_ax_contexts" }, to: "JS.SEESAW.API.STREAM.INFO.KV_ax_contexts" }
+      { service: { account: SEESAW, subject: "$JS.API.DIRECT.GET.KV_ax_contexts.>" }, to: "JS.SEESAW.API.DIRECT.GET.KV_ax_contexts.>" }
     ]
   }
 }

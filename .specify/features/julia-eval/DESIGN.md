@@ -155,7 +155,7 @@ discordant pairs. No event text, titles or URLs in the report: only counts.
 
 ### 6.2 Go/no-go (Q4, proposed; the power numbers below are for the owner's choice)
 Go if, against the heuristic, Julia is **better on `label` accuracy by >= 5 points with
-McNemar p < 0.05**, **not worse on drop precision or drop recall by more than 2 points**, and
+McNemar p < 0.05**, **no more wrong drops than the heuristic** (owner-keep events it drops; DECISION O8: a wrong drop cannot be found later, a wrong keep can; wrong keeps are reported, not gated), and
 **p95 latency <= 50 ms** on this machine. Otherwise no-go; a near miss is recorded as
 "re-evaluate with a newer model" (Julia-2, other `/v1/systemone` models) against the same
 set. `actionable` is reported, not gated (section 2 probe).

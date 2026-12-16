@@ -221,11 +221,12 @@ async def test_heartbeat_subjects_are_per_process(server: Server):
     await capture.nc.publish("seesaw.ops.v1.health.gate", b"{}")
     assert not await _violated(capture, "seesaw.ops.v1.health.capture")
     assert await _violated(capture, "seesaw.ops.v1.health.gate")
-    consumer = await connect(server, CONSUMER)
-    await consumer.nc.publish("seesaw.ops.v1.health.capture", b"{}")
-    assert await _violated(consumer, "seesaw.ops.v1.health.capture")
-    for c in (capture, consumer):
-        await c.nc.close()
+    await capture.nc.close()
+    for user in (CONSUMER, SCHAUMBETT):
+        other = await connect(server, user)
+        await other.nc.publish("seesaw.ops.v1.health.capture", b"{}")
+        assert await _violated(other, "seesaw.ops.v1.health.capture"), user.name
+        await other.nc.close()
 
 
 DENIED_SUBSCRIPTIONS = [
@@ -409,12 +410,13 @@ async def test_importing_accounts_have_no_jetstream(server: Server, user: User):
     await conn.nc.close()
 
 
-async def test_long_fetch_through_the_import_gets_late_messages(server: Server):
+@pytest.mark.parametrize("user", [CONSUMER, SCHAUMBETT], ids=lambda u: u.name)
+async def test_long_fetch_through_the_import_gets_late_messages(server: Server, user: User):
     """The pull export streams responses: a memo published mid-wait still arrives."""
     await seed(server)
-    conn = await connect(server, CONSUMER)
-    js = conn.nc.jetstream(prefix=CONSUMER.api_prefix, timeout=2)
-    sub = await js.pull_subscribe_bind(durable="ypka", stream="SEESAW_MEMOS")
+    conn = await connect(server, user)
+    js = conn.nc.jetstream(prefix=user.api_prefix, timeout=2)
+    sub = await js.pull_subscribe_bind(durable=_durable(user), stream="SEESAW_MEMOS")
     first = await sub.fetch(1, timeout=2)
     await first[0].ack_sync(timeout=2)
 
@@ -432,6 +434,11 @@ async def test_long_fetch_through_the_import_gets_late_messages(server: Server):
     assert conn.violations() == []
     for c in (conn, gate):
         await c.nc.close()
+
+
+def _durable(user: User) -> str:
+    """The memo durable each consumer user binds to."""
+    return {CONSUMER: TOPOLOGY.ypka.durable, SCHAUMBETT: TOPOLOGY.schaumbett.durable}[user]
 
 
 async def test_memo_consumers_cannot_settle_each_others_deliveries(server: Server):
@@ -439,38 +446,12 @@ async def test_memo_consumers_cannot_settle_each_others_deliveries(server: Serve
     pairs = [
         (CONSUMER, "$JS.ACK.SEESAW_MEMOS.schaumbett.1.1.1.1.1.0"),
         (SCHAUMBETT, "$JS.ACK.SEESAW_MEMOS.ypka.1.1.1.1.1.0"),
-        (SCHAUMBETT, "seesaw.ops.v1.health.capture"),
     ]
     for user, subject in pairs:
         conn = await connect(server, user)
         await conn.nc.publish(subject, b"+ACK")
         assert await _violated(conn, subject), (user.name, subject)
         await conn.nc.close()
-
-
-async def test_long_fetch_for_schaumbett_gets_late_messages(server: Server):
-    """A long fetch on Schaumbett's durable still receives a memo published mid-wait."""
-    await seed(server)
-    conn = await connect(server, SCHAUMBETT)
-    js = conn.nc.jetstream(prefix=SCHAUMBETT.api_prefix, timeout=2)
-    sub = await js.pull_subscribe_bind(durable="schaumbett", stream="SEESAW_MEMOS")
-    first = await sub.fetch(1, timeout=2)
-    await first[0].ack_sync(timeout=2)
-
-    gate = await connect(server, GATE)
-
-    async def publish_later() -> None:
-        await asyncio.sleep(2)
-        await gate.nc.jetstream().publish("seesaw.memo.v1.focus.late", b'{"late":1}')
-
-    task = asyncio.create_task(publish_later())
-    late = await sub.fetch(1, timeout=6)
-    await task
-    assert late[0].data == b'{"late":1}'
-    await late[0].ack_sync(timeout=2)
-    assert conn.violations() == []
-    for c in (conn, gate):
-        await c.nc.close()
 
 
 @pytest.mark.parametrize("user", [CONSUMER, SCHAUMBETT], ids=lambda u: u.name)
@@ -483,8 +464,7 @@ async def test_batch_fetch_through_the_import_gets_every_memo(server: Server, us
     await gate.nc.close()
     conn = await connect(server, user)
     js = conn.nc.jetstream(prefix=user.api_prefix, timeout=2)
-    durable = TOPOLOGY.ypka.durable if user is CONSUMER else TOPOLOGY.schaumbett.durable
-    sub = await js.pull_subscribe_bind(durable=durable, stream="SEESAW_MEMOS")
+    sub = await js.pull_subscribe_bind(durable=_durable(user), stream="SEESAW_MEMOS")
     msgs = await sub.fetch(3, timeout=2)
     assert len(msgs) == 3
     for m in msgs:

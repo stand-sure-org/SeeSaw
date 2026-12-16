@@ -188,6 +188,30 @@ def test_actionable_maps_back_to_noul_shape(
     assert a["confidence"] == pytest.approx(0.8)
 
 
+def edited(edit: Callable[[dict[str, Any]], None]) -> Reply:
+    """A valid ``answering(TOPS)`` reply, changed by ``edit`` before it is sent."""
+    base = answering(TOPS)
+
+    def reply(body: dict[str, Any]) -> tuple[int, bytes]:
+        _, raw = base(body)
+        doc = json.loads(raw)
+        edit(doc)
+        return 200, json.dumps(doc).encode()
+
+    return reply
+
+
+def test_actionable_is_normalised_over_its_two_options(
+    server: Callable[[Reply], FakeJulia],
+) -> None:
+    def unnormalised(doc: dict[str, Any]) -> None:
+        doc["answers"]["actionable"]["probabilities"] = {"action_needed": 0.3, "no_action": 0.2}
+
+    a = JuliaAnswerer(server(edited(unnormalised)).url).answer(state(), QUESTIONS)["actionable"]
+    assert a["probabilities"]["yes"] == pytest.approx(0.6)
+    assert a["confidence"] == pytest.approx(0.6)
+
+
 def test_both_orders_asks_reversed_copies_and_averages(
     server: Callable[[Reply], FakeJulia],
 ) -> None:
@@ -295,6 +319,39 @@ def free_port() -> int:
 def test_connection_refused_raises() -> None:
     with pytest.raises(JuliaError):
         JuliaAnswerer(f"http://127.0.0.1:{free_port()}").answer(state(), QUESTIONS)
+
+
+def _nan_label(doc: dict[str, Any]) -> None:
+    doc["answers"]["label"]["probabilities"]["error_output"] = float("nan")
+
+
+def _zero_actionable(doc: dict[str, Any]) -> None:
+    doc["answers"]["actionable"]["probabilities"] = {"action_needed": 0.0, "no_action": 0.0}
+
+
+@pytest.mark.parametrize("edit", [_nan_label, _zero_actionable], ids=["nan", "zero-sum"])
+def test_unusable_probabilities_raise(
+    server: Callable[[Reply], FakeJulia], edit: Callable[[dict[str, Any]], None]
+) -> None:
+    with pytest.raises(JuliaError):
+        JuliaAnswerer(server(edited(edit)).url).answer(state(), QUESTIONS)
+
+
+@pytest.mark.parametrize(
+    "usage", [[1], {"input_tokens": "n/a"}, {"input_tokens": True}, None], ids=repr
+)
+def test_malformed_usage_counts_zero_tokens(
+    server: Callable[[Reply], FakeJulia], usage: Any
+) -> None:
+    """Usage is telemetry: a bad value must not fail the answer."""
+
+    def bad_usage(doc: dict[str, Any]) -> None:
+        doc["usage"] = usage
+
+    julia = JuliaAnswerer(server(edited(bad_usage)).url)
+    julia.answer(state(), QUESTIONS)
+    assert julia.last_call is not None
+    assert julia.last_call.input_tokens == 0
 
 
 @pytest.mark.parametrize(

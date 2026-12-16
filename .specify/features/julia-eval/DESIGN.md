@@ -2,7 +2,7 @@
 
 **Version:** 0.3 (J1.1 review)
 **Date:** 2026-12-16
-**Changes:** v0.3: loopback-only URL and `last_flips` (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Changes:** v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -55,8 +55,12 @@ swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
   else is a `ValueError`, so captured titles, URLs and text never leave the machine
   (local-first; PR #66 review). `last_flips` records, per question with both orders,
   whether the reversed order picked differently (the Q8 flip rate).
-- Errors (connection, timeout, HTTP error, bad JSON, missing answer) raise `JuliaError`;
-  J1 records the failure on the sample. (The live gate would need a fallback; out of scope.)
+- Errors (connection, timeout, HTTP error, bad JSON, missing answer, non-finite or
+  all-zero probabilities) raise `JuliaError`; J1 records the failure on the sample. (The
+  live gate would need a fallback; out of scope.) A malformed `usage` counts as 0 tokens,
+  since it is telemetry. The one `ValueError` is a `score` question, a programmer error (J1
+  asks none). `actionable` is normalised over its two options, since the server's
+  probabilities need not sum to 1.
 
 ## 3. Collector (`seesaw j1 collect`)
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
@@ -134,7 +135,11 @@ class JuliaAnswerer:
             else:
                 confidence = _number(answers[name].get("confidence"), name)
             if q["type"] == "noul":
-                yes = mean[NOUL_OPTIONS[0]]
+                # Normalise over the two options: the server's probabilities need not sum to 1.
+                total = mean[NOUL_OPTIONS[0]] + mean[NOUL_OPTIONS[1]]
+                if total <= 0:
+                    raise JuliaError(f"{name}: both options have zero probability")
+                yes = mean[NOUL_OPTIONS[0]] / total
                 out[name] = {
                     "choice": None,
                     "probabilities": {"yes": yes, "no": 1 - yes},
@@ -167,10 +172,12 @@ class JuliaAnswerer:
             raise JuliaError("reply is not JSON") from exc
         if not isinstance(reply, dict):
             raise JuliaError("reply is not an object")
-        usage = reply.get("usage") or {}
+        # Usage is telemetry: a malformed value counts as zero rather than failing the answer.
+        usage = reply.get("usage")
+        tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
         self.last_call = CallStats(
             elapsed_ms=elapsed_ms,
-            input_tokens=int(usage.get("input_tokens") or 0),
+            input_tokens=tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else 0,
             model=str(reply.get("model") or ""),
         )
         return reply
@@ -208,6 +215,6 @@ def _probabilities(answer: Any, options: tuple[str, ...], key: str) -> dict[str,
 
 
 def _number(value: Any, key: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise JuliaError(f"{key}: expected a number, got {value!r}")
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise JuliaError(f"{key}: expected a finite number, got {value!r}")
     return float(value)

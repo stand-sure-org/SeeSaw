@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.1 (draft, before red team)
+**Version:** 0.2 (draft, before red team)
 **Date:** 2026-12-16
-**Changes:** First draft.
+**Changes:** v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -29,15 +29,28 @@ swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
   renders `GateState` (section 5), POSTs `{"state": ..., "questions": ...}` to
   `{url}/v1/systemone`, maps the reply to `Answer`:
   - `choice`: `choice`, `probabilities`, `confidence` as returned.
-  - `noul`: the reply carries one number `noul` (probed 2026-12-16: `{"type": "noul",
-    "noul": 0.0158}`); taken as P(yes): `choice` = `"yes"` if >= 0.5 else `"no"`,
-    `probabilities = {"yes": p, "no": 1 - p}`, `confidence = max(p, 1 - p)`. The
-    meaning of `noul` (P(true)?) is confirmed in a test against the server before use.
+  - `noul`: the reply carries one number, `{"type": "noul", "noul": p}`. **Probe
+    2026-12-16** (Julia-1 Q8_0, Homebrew llama.cpp 1.1.1, 6 hand-written states, 3 clearly
+    actionable, 3 clearly not): **without `criteria`, `noul` is meaningless** (a failing test
+    0.015, a crash loop 0.003, a Wikipedia page 0.61). With `criteria: {"true": ...,
+    "false": ...}` it follows the `true` text (swapping the texts flips a crash loop from
+    0.997 to 0.008), so p = P(true), but 2 of 6 were still wrong in each orientation
+    (Wikipedia 0.998 "must act"). So `actionable` is asked as a **`choice` between
+    `action_needed` and `no_action`** with criteria text, mapped to `{"yes", "no"}`; it is
+    scored, but the go/no-go does not rest on it (section 6.2).
+  - **Option order matters.** The same `choice` with its two options swapped changed the
+    answer on 3 of 6 states (a passing test run: `no_action` 0.98 -> `action_needed` 0.97).
+    Mitigation, to be measured in J1.1 on the synthetic set (**Q8**): ask each `choice`
+    question in two orders (as given, and reversed) in one request (two question keys) and
+    average the probabilities. Cost: about 2x input tokens (latency measured, ~8-25 ms per
+    call warm). J1.1 reports single-order vs averaged accuracy and the flip rate.
 - Questions are converted from our `Question` (options tuple) to the server's
   `criteria` mapping (option -> description or null); descriptions come from a
   `CRITERIA` table in `julia.py` (section 5).
-- Records `elapsed_ms` per call and `usage.input_tokens` (exposed for the report, not in
-  `Answer`).
+- Records `elapsed_ms` per call, `usage.input_tokens` and the reply's `model` (exposed for
+  the report, not in `Answer`). Each label record also stores the prompt hash (section 5),
+  the `model` string and `llama-server --version`, read once per `label` session, so a
+  `brew upgrade llama.cpp` mid-run shows up as two result groups.
 - Errors (connection, timeout, HTTP error, bad JSON, missing answer) raise `JuliaError`;
   J1 records the failure on the sample. (The live gate would need a fallback; out of scope.)
 
@@ -49,8 +62,9 @@ swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
   password from env (`fnox exec`), never argv (**Q5**: the gate user is unrestricted in the
   SEESAW account; a dedicated read-only user is cleaner but needs a provision change and a
   new secret; proposed: reuse the gate user, local-only, owner-run).
-- Runs until SIGINT/SIGTERM; prints a one-line tally every 60 s (kept, skipped by cap,
-  skipped by type). Stores the last stream seq in `collect.state.json`; on restart within
+- Runs until SIGINT/SIGTERM; prints a one-line tally every 60 s to stdout (UI output of an
+  owner-run tool, like `seesaw peek`; not a log event; failures go through
+  `seesaw.log.EVENTS`). Stores the last stream seq in `collect.state.json`; on restart within
   the 1 h retention it resumes from there.
 
 ### 3.2 Gate state and sampling
@@ -62,16 +76,24 @@ swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
   first event per app has `window_changed = true`.
 - Skipped: `visual` events (never dropped or aggregated, so nothing to judge), events with
   no text and no title (nothing to show), private-window events (should not exist; counted).
-- **Q1 sampling:** at most `--cap 8` samples per `(bundle_id, UTC hour)`, of which at most
-  half are heuristic `drop`s, so repeats and no-change events (the bulk of the stream)
-  cannot crowd out the rest. Within the cap: first come, first kept. Stops at
-  `--target 300` samples (>= 200 needed; headroom for skips).
+- **Q1 sampling: stratified reservoir.** Stratum = `(bundle_id, UTC hour, heuristic keep or
+  drop)`. Each stratum keeps a uniform random reservoir of `--per-stratum 4` events
+  (Algorithm R, seeded) and counts every event it sees (`N`). When the hour ends (or on
+  shutdown, for the partial hour) the reservoir is written with `N` and `n` on each sample, so
+  every sample carries weight `N / n`. Why: drops (repeats, no-change) are the bulk of the
+  stream and would crowd out the rest; first-come caps would oversample the start of each
+  hour; and stratifying on the heuristic's decision is only fair to the comparison if the
+  report can weight back to the real stream. The report shows both the sample accuracy
+  (the labelled set as is) and the stream-weighted estimate. Stops at `--target 300`
+  samples (>= 200 needed; headroom for skips). Strata counts also go to
+  `collect.state.json`.
 - The previous event of the same `(bundle_id, pid)` is stored with each sample (title, url,
   text truncated to 1 KiB) for display (O3), whether or not it was sampled.
 
 ### 3.3 Sample record (one JSON line)
 `{id, seq, ts_ms, family, event (RawEvent JSON), prev (or null), state_flags, heuristic
-(answers), heuristic_decision ("drop:duplicate" | "drop:low_info" | "hold" | "publish")}`.
+(answers), heuristic_decision ("drop:duplicate" | "drop:low_info" | "hold" | "publish"),
+stratum, stratum_n_seen, stratum_n_sampled}`.
 `family` uses the labelled-set families (terminal, browser, ide, document, chat, other) from
 the adapter id and bundle tables.
 
@@ -131,17 +153,29 @@ drop loses context, a wrong keep adds noise, so both are shown). Julia latency p
 and input tokens p50/p95. Paired comparison per question: McNemar exact test on the
 discordant pairs. No event text, titles or URLs in the report: only counts.
 
-### 6.2 Go/no-go (Q4, proposed)
+### 6.2 Go/no-go (Q4, proposed; the power numbers below are for the owner's choice)
 Go if, against the heuristic, Julia is **better on `label` accuracy by >= 5 points with
 McNemar p < 0.05**, **not worse on drop precision or drop recall by more than 2 points**, and
 **p95 latency <= 50 ms** on this machine. Otherwise no-go; a near miss is recorded as
 "re-evaluate with a newer model" (Julia-2, other `/v1/systemone` models) against the same
-set.
+set. `actionable` is reported, not gated (section 2 probe).
+
+Power at n = 200: a 5-point gap is 10 more events right for Julia than for the heuristic.
+McNemar's exact test only sees discordant pairs (one right, the other wrong). With 30
+discordant pairs, a 20/10 split gives p ~ 0.10; p < 0.05 needs about 21/9 at 30 or
+27/13 at 40 (gaps of 12 and 14 events: 6-7 points at n = 200). So **at n = 200 only a gap
+of about 6-7 points or more can pass**; a real 5-point gain needs n ~ 400. The owner chooses: label more, or
+accept "label better by >= 5 points, p < 0.10" as the bar.
 
 ### 6.3 Anchoring check (Q7)
 Owner agreement with each answerer is split by pre-fill source. If agreement with X is much
-higher when X pre-filled, the bias is real; the report states it and the go/no-go uses the
-"source pre-filled the other one" half as the conservative estimate.
+higher when X pre-filled, the bias is real. Halving the set to the "other source
+pre-filled" half would leave about 100 samples, too few for section 6.2, so the owner
+chooses (**Q7**):
+- (a) the split is diagnostic only; if bias shows, label more rather than halve; or
+- (b) a **control arm**: a random 15-20 % of samples are shown with no pre-fill (blank
+  answers), and accuracy on that arm is the unbiased check. This extends O1, so it is the
+  owner's call.
 
 ## 7. Files, privacy, retention (Q6)
 

@@ -1,8 +1,8 @@
 # Decision: J1, Julia 1 vs the heuristic gate on owner-labelled captures
 
-**Version:** 0.1 (draft, before red team)
+**Version:** 0.2 (draft, before red team)
 **Date:** 2026-12-16
-**Changes:** First draft. Records owner decisions from 2026-12-16; open questions Q1-Q7.
+**Changes:** v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q7.
 
 ## Use case
 
@@ -44,8 +44,11 @@ go/no-go note), purge. Out: wiring Julia into the live gate and the sidecar Laun
 - **Q2** What the owner labels for `disposition`: keep/drop, not publish/aggregate (DESIGN 4.1).
 - **Q3** How the event is rendered as Julia's `state`, and whether the prompt (criteria text)
   may be tuned, and on which data (DESIGN 5).
-- **Q4** Go/no-go thresholds (DESIGN 6.2).
+- **Q4** Go/no-go thresholds (DESIGN 6.2). At n = 200, McNemar p < 0.05 needs a gap of about
+  6-7 points; a real 5-point gain needs n ~ 400. Label more, or accept p < 0.10?
 - **Q5** Which NATS user the collector uses (DESIGN 3.1).
 - **Q6** Where samples live, and how long (DESIGN 7).
-- **Q7** Anchoring: blind pre-fill still biases toward whichever answer is shown. Is the
-  bias check in DESIGN 6.3 enough?
+- **Q7** Anchoring: blind pre-fill still biases toward whichever answer is shown. Diagnostic
+  split only, or a 15-20 % no-pre-fill control arm (extends O1)? (DESIGN 6.3)
+- **Q8** Julia's answers change with option order (probe, DESIGN 2). Average two orders per
+  question (about 2x tokens), if J1.1 shows it helps on the synthetic set?

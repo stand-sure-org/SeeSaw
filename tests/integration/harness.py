@@ -218,6 +218,27 @@ async def consumer_flow(server: Server, user: User) -> None:
         raise FlowError(f"violations={conn.violations()}")
 
 
+async def schaumbett_flow(server: Server, user: User) -> None:
+    """Schaumbett: bind to its own durable on the memo stream, fetch + ack, KV get (no crops)."""
+    conn = await connect(server, user)
+    try:
+        js = conn.nc.jetstream(prefix=user.api_prefix, timeout=1.5)
+        sub = await js.pull_subscribe_bind(durable="schaumbett", stream="SEESAW_MEMOS")
+        msgs = await sub.fetch(1, timeout=1.5)
+        assert MEMO_ID.encode() in msgs[0].data
+        await msgs[0].ack_sync(timeout=1.5)
+        kv = await js.key_value("ax_contexts")
+        assert (await kv.get(MEMO_ID)).value == b'{"payload":1}'
+        await conn.nc.flush(timeout=1)
+        await asyncio.sleep(0.05)  # a core-publish denial arrives as an async -ERR
+    except Exception as e:
+        raise FlowError(f"{type(e).__name__}: {e}; violations={conn.violations()}") from e
+    finally:
+        await conn.nc.close()
+    if conn.violations():
+        raise FlowError(f"violations={conn.violations()}")
+
+
 async def capture_flow(server: Server, user: User) -> None:
     """capture: JetStream publish of a raw event (acked), crop put, own heartbeat."""
     conn = await connect(server, user)

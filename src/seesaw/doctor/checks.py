@@ -8,6 +8,8 @@ Sources, one per fact:
 - the bundle: found through the installed capture plist's program (never searched for), its
   ``Info.plist``, and ``codesign`` (``CodeSigning``);
 - signing prerequisites (S1): the keychain, only when ``SEESAW_SIGN_IDENTITY`` is set;
+- the second opinion: the mode and URL in the installed gate plist, read as the gate would;
+  when not ``off``, the sidecar's plist, model file and model list (``Sidecar``);
 - credentials: the environment, else ``fnox get`` as the LaunchAgent runs it (from ``/``);
   never shown;
 - NATS: a login as ``seesaw-capture`` (connect and close, nothing else) and as
@@ -42,16 +44,21 @@ from seesaw.doctor.ports import (
     Launchd,
     SecretSource,
     SecureInputProbe,
+    Sidecar,
     Signature,
 )
 from seesaw.doctor.report import Check, Report, Status
 from seesaw.fnox import PasswordUnavailable
+from seesaw.gate.config import SecondOpinionConfig
 from seesaw.nats.accounts import CAPTURE, GATE, User
 from seesaw.nats.topology import HEALTH_CAPTURE, HEALTH_GATE
 from seesaw.settings import ConfigError
+from seesaw.sidecar.model import SidecarError
+from seesaw.sidecar.serve import check_llama_server
 
 GATE_LABEL = "com.standsure.seesaw.gate"
 CAPTURE_LABEL = "com.standsure.seesaw.capture"
+SIDECAR_LABEL = "com.standsure.seesaw.sidecar"
 BUNDLE_ID = "com.standsure.seesaw.capture"
 RELAXING_ENTITLEMENTS = (
     "com.apple.security.cs.allow-unsigned-executable-memory",
@@ -80,6 +87,7 @@ class DoctorDeps:
     launchd: Launchd
     keychain: Keychain
     secure_input: SecureInputProbe
+    sidecar: Sidecar
     connect: BusConnector
     secret: SecretSource
     scrubber: Callable[[], object]
@@ -111,8 +119,8 @@ class _Doctor:
         self.scrubber()
         gate_plist = self.agent(GATE_LABEL, capture=False)
         capture_plist = self.agent(CAPTURE_LABEL, capture=True)
-        del gate_plist
         self.e1(capture_plist)
+        self.second_opinion(gate_plist)
         self.bundle(capture_plist)
         self.signing_prereqs()
         passwords = {u.name: self.credentials(u) for u in (GATE, CAPTURE)}
@@ -260,6 +268,85 @@ class _Doctor:
                 "capture KeepAlive must be {Crashed: true} only, with RunAtLoad (a config "
                 "error must never restart in a loop)",
             )
+
+    # --- the second opinion (julia-eval DESIGN 9.3.1) ------------------------------------------
+
+    def second_opinion(self, gate_plist: dict[str, Any] | None) -> None:
+        name = "second_opinion.mode"
+        if gate_plist is None:
+            self.add(name, Status.INFO, "no gate plist")
+            return
+        env = gate_plist.get("EnvironmentVariables") or {}
+        try:
+            config = SecondOpinionConfig.from_env(env)
+        except ConfigError as exc:
+            self.add(name, Status.FAIL, f"{exc} (the gate would exit 2)")
+            return
+        path, plist, problem = self.plist(SIDECAR_LABEL)
+        if config is None:
+            if os.path.lexists(path):
+                self.add(
+                    name,
+                    Status.WARN,
+                    f"off, but the sidecar is installed: run {INSTALL} --load (to use it) or "
+                    f"{INSTALL} --load --no-second-opinion (to remove it)",
+                )
+            else:
+                self.add(name, Status.INFO, "off: the gate asks no model")
+            return
+        self.add(name, Status.OK, f"{config.mode}: the gate asks the sidecar about unsure labels")
+        self.sidecar_agent(plist, problem)
+        locked = self.sidecar_model()
+        self.sidecar_server(config.url, locked)
+
+    def sidecar_agent(self, plist: dict[str, Any] | None, problem: str) -> None:
+        name = "launchd.sidecar"
+        if plist is None:
+            self.add(name, Status.FAIL, problem)
+            return
+        args = [str(a) for a in plist.get("ProgramArguments") or []]
+        if args[1:4] != ["sidecar", "run", "--llama-server"] or len(args) != 5:
+            self.add(name, Status.FAIL, "ProgramArguments must be `seesaw sidecar run ...`")
+            return
+        try:
+            check_llama_server(args[4])
+        except SidecarError as exc:  # the likely reason it is not running, so it goes first
+            self.add(name, Status.FAIL, str(exc))
+            return
+        try:
+            state = self.deps.launchd.state(SIDECAR_LABEL)
+        except Exception as exc:
+            self.add(name, Status.FAIL, f"launchctl print failed ({type(exc).__name__})")
+            return
+        self.agent_state(name, SIDECAR_LABEL, state, capture=False)
+
+    def sidecar_model(self) -> str | None:
+        name = "sidecar.model"
+        try:
+            alias = self.deps.sidecar.locked_model()
+        except Exception as exc:
+            why = str(exc) if isinstance(exc, SidecarError) else type(exc).__name__
+            self.add(name, Status.FAIL, f"{why} (the sidecar does not start; run {INSTALL} --load)")
+            return None
+        self.add(name, Status.OK, f"{alias}: the file matches its locked sha256")
+        return alias
+
+    def sidecar_server(self, url: str, locked: str | None) -> None:
+        name = "sidecar.server"
+        try:
+            served = self.deps.sidecar.served_model(url)
+        except Exception as exc:
+            why = str(exc) if isinstance(exc, SidecarError) else type(exc).__name__
+            self.add(name, Status.FAIL, f"no answer on the gate's URL: {why}")
+            return
+        if locked is not None and served != locked:
+            self.add(
+                name,
+                Status.FAIL,
+                f"serving {served}, not the installed {locked}: run {INSTALL} --load",
+            )
+            return
+        self.add(name, Status.OK, f"answering as {served}")
 
     # --- the bundle -----------------------------------------------------------------------
 

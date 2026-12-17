@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.9 (S2b built)
+**Version:** 0.10 (S3 built)
 **Date:** 2026-12-17
-**Changes:** v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Changes:** v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -280,6 +280,61 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   `second_opinion.method` in `on`), so a swap or a new revision shows up in the data.
 - **Swap check:** `labelled_eval.py --model URL` (renamed from `--julia`) before switching;
   the `CRITERIA` text was written for Julia and may need retuning.
+
+#### 9.3.1 The sidecar as built (S3, 2026-12-17)
+- There is no `seesaw install` command: installing is `scripts/seesaw-agents.sh install`, which
+  the owner runs. "`seesaw install`" in this document means that script.
+- **Default model** (`seesaw.sidecar.model.DEFAULT`): `ggml-org/Julia-1-GGUF`, file
+  `Julia-1-Q8_0.gguf` (168,166,400 bytes), commit `28ada03933a77bd332c197dc86fc2cb24e43b8f9`,
+  sha256 `ff6cbbe856f1810a8b171528ea908d3b43b5742e73f0698689467559078f347d`.
+- **`seesaw sidecar fetch`** (run by the script from the gate's venv) installs into
+  `~/Library/Application Support/SeeSaw/models/` (dir 700, files 600): the file as
+  `<name>-<commit12>.gguf`, and `sidecar.lock.json` (repo, file, commit, sha256, size).
+  - Which model: `SEESAW_SIDECAR_HF_REPO` / `SEESAW_SIDECAR_HF_FILE`, else the lock's, else the
+    default. So a plain re-install keeps a swapped model; to go back, set the repo to the
+    default's. A repo other than the default needs its file named too.
+  - The default always follows the pin in the source. Another model's commit and sha256 are
+    asked from the Hugging Face API once, **before** the download, then kept by the lock. To
+    move it to its repo's latest commit, delete the lock file and install with both variables.
+  - The download goes to a `.part` file beside its destination, stops at the expected size, and
+    is renamed into place only when size and sha256 match; the lock is written after that. https
+    only, on every redirect. Nothing is downloaded when the file already matches. An earlier
+    model's file is left on disk.
+  - A damaged lock is an error, not a missing one: the default would replace the owner's choice.
+- **`seesaw sidecar run`** (the LaunchAgent's program) reads only the lock, never the two
+  variables. It checks the sha256 (about 0.3 s), then `exec`s `llama-server -m <file> --alias
+  <repo>@<commit12> -b 2048 -ub 2048 --host 127.0.0.1 --port 8731 --cors-origins localhost -lv 1
+  --no-slots --no-ui --offline`, without any inherited `LLAMA_*` or `HF_*` variable (each option
+  can also come from `LLAMA_ARG_*`). On a mismatch it exits 1 without starting the server.
+  - **Privacy flags, checked on 1.1.1:** by default every web page may call the server, and
+    `/slots` is on. With these flags a foreign origin gets 403 and `/slots` 501. At log
+    level 2 the warning for a malformed request quotes a piece of it; level 1 does not, and
+    still shows a failed start (e.g. the port is taken).
+  - **Limit:** the server refuses (500) an input above 2048 tokens. 4,000 characters of dense or
+    non-Latin text can exceed that; the event then keeps the rules' answer alone and counts as
+    `second_opinion_error`. Raise `-b`/`-ub` if the shadow log shows it matters.
+- **LaunchAgent** `com.standsure.seesaw.sidecar`: no fnox, no environment, RunAtLoad,
+  `KeepAlive {Crashed: true}`, so a wrong hash, a missing `llama-server` or a taken port stays
+  stopped instead of restarting every 10 s. `llama-server` is an absolute path in the plist
+  (`--llama-server`, default `/opt/homebrew/bin/llama-server`; launchd's PATH has no Homebrew).
+  - **To check before `on`:** `ProcessType Background` lets macOS throttle the server, and the
+    8.8 ms p50 (9.5) was measured from a terminal. Compare it with `ms` in the shadow log; if it
+    is much higher, try `ProcessType Standard`.
+- **The script** installs the sidecar by default (Q9), before the gate, and gives the gate's plist
+  `SEESAW_GATE_SECOND_OPINION=shadow`. As before, nothing is loaded without `--load`.
+  - `--no-second-opinion` installs no sidecar, leaves the mode unset (`off`), and stops and
+    removes an earlier sidecar. While one is loaded that needs `--load`, else exit 2 with
+    nothing changed: the loaded gate would keep asking it.
+  - A failed fetch does not stop the install, which may already have stopped the gate. The rest
+    is installed and the script exits 1. The mode is `off` if no sidecar was installed before;
+    otherwise the sidecar keeps its model. A first install without `llama-server` ends the same
+    way (no download, `off`, exit 1); with a sidecar installed it is only a warning.
+  - `uninstall` and `status` cover the third agent; `uninstall` keeps the model.
+- **`doctor`** reads the mode and URL from the installed gate plist, as the gate would
+  (`second_opinion.mode`). When the mode is not `off`: `launchd.sidecar` (loaded and running; a
+  missing `llama-server` is named first), `sidecar.model` (the file matches its lock) and
+  `sidecar.server` (`GET /v1/models` on the gate's URL gives the locked alias). `off` with a
+  sidecar still installed is a WARN.
 
 ### 9.4 Shadow log
 - `seesaw.gate.second_log.OpinionLog`: one JSON line per question asked, in

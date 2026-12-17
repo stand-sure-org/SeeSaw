@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  SeeSaw sidecar LaunchAgent: TEMPLATE ONLY (julia-eval DESIGN 9.3.1). The local model behind
+  the gate's optional second opinion. scripts/seesaw-agents.sh install fills it in, unless
+  told to leave the second opinion out.
+
+  Placeholders:
+    @SEESAW@        absolute path of the seesaw console script (the install script's venv)
+    @LLAMA_SERVER@  absolute path of llama-server (launchd's PATH has no Homebrew)
+    @LOG_DIR@       directory for the log (e.g. ~/Library/Logs/SeeSaw, expanded)
+
+  The program checks the model file's sha256, then becomes llama-server on 127.0.0.1:8731.
+  It needs no secret and no TCC grant.
+
+  KeepAlive restarts it only after a crash: a wrong hash, a missing llama-server or a taken
+  port exits non-zero and stays stopped, and seesaw doctor says why. The log file is not
+  rotated; llama-server writes errors only.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.standsure.seesaw.sidecar</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@SEESAW@</string>
+    <string>sidecar</string>
+    <string>run</string>
+    <string>--llama-server</string>
+    <string>@LLAMA_SERVER@</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>/</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>Crashed</key>
+    <true/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>@LOG_DIR@/sidecar.stderr.log</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_DIR@/sidecar.stderr.log</string>
+</dict>
+</plist>

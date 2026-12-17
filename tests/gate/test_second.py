@@ -1,0 +1,276 @@
+"""SecondOpinionAnswerer: rules first, a model's label on the side (julia-eval DESIGN 9)."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any
+
+import pytest
+from gate_fakes import event
+
+from seesaw.gate.heuristic import HeuristicAnswerer
+from seesaw.gate.julia import CallStats, JuliaError
+from seesaw.gate.questions import LABELS, QUESTIONS, Answer, GateState, Question
+from seesaw.gate.second import QUEUE_MAX, SecondOpinionAnswerer
+
+WAIT_S = 5.0
+"""Generous: only a broken worker ever waits this long."""
+
+
+def unsure(n: int = 1) -> GateState:
+    """Plain words in an unknown app: the rules say ``prose`` at 0.6."""
+    ev = event(
+        n, bundle_id="com.example.notes", app="Notes", adapter="base", title="Plan", document=None,
+        url=None, text="some plain words about the plan for next week",
+    )  # fmt: skip
+    return GateState(ev, duplicate=False, window_changed=True, text_changed=True)
+
+
+def sure() -> GateState:
+    ev = event(
+        1, bundle_id="com.mitchellh.ghostty", app="Ghostty", adapter="terminal", title="zsh",
+        document=None, url=None, text="Traceback (most recent call last): boom",
+    )  # fmt: skip
+    return GateState(ev, duplicate=False, window_changed=True, text_changed=True)
+
+
+class FakeModel:
+    """Answers ``label``; with ``hold``, not before ``release`` is set."""
+
+    method = "fake"
+
+    def __init__(self, label: str = "code", *, hold: bool = False) -> None:
+        self.label = label
+        self.error: Exception | None = None
+        self.release = threading.Event()
+        if not hold:
+            self.release.set()
+        self.started = threading.Event()
+        self.asked: list[tuple[GateState, Mapping[str, Question]]] = []
+        self.last_call: CallStats | None = None
+
+    def answer(self, state: GateState, questions: Mapping[str, Question]) -> Mapping[str, Answer]:
+        self.asked.append((state, questions))
+        self.started.set()
+        self.release.wait(WAIT_S)
+        if self.error is not None:
+            raise self.error
+        self.last_call = CallStats(elapsed_ms=7.4, input_tokens=100, model="repo/model@abc")
+        rest = 0.3 / (len(LABELS) - 1)
+        probs = {o: 0.7 if o == self.label else rest for o in LABELS}
+        return {"label": {"choice": self.label, "probabilities": probs, "confidence": 0.7}}
+
+
+Make = Callable[..., SecondOpinionAnswerer]
+
+
+@pytest.fixture
+def make() -> Iterator[Make]:
+    made: list[tuple[SecondOpinionAnswerer, FakeModel]] = []
+
+    def build(model: FakeModel, **kw: Any) -> SecondOpinionAnswerer:
+        answerer = SecondOpinionAnswerer(HeuristicAnswerer(), model, **kw)
+        made.append((answerer, model))
+        return answerer
+
+    yield build
+    for answerer, model in made:
+        model.release.set()
+        answerer.close()
+
+
+def eventually(check: Callable[[], bool]) -> None:
+    end = time.monotonic() + WAIT_S
+    while not check():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.002)
+
+
+def counts(answerer: SecondOpinionAnswerer) -> dict[str, int]:
+    prefix = "second_opinion_"
+    return {k.removeprefix(prefix): v for k, v in answerer.counters().items() if v}
+
+
+# --- trigger -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+def test_the_rules_answer_is_returned_unchanged(make: Make, mode: str) -> None:
+    second = make(FakeModel("code"), mode=mode, deadline_s=WAIT_S)
+    assert second.answer(unsure(), QUESTIONS) == HeuristicAnswerer().answer(unsure(), QUESTIONS)
+    assert second.method == "heuristic-v1"
+
+
+def test_only_the_label_is_asked(make: Make) -> None:
+    model = FakeModel()
+    second = make(model, mode="on", deadline_s=WAIT_S)
+    state = unsure()
+    second.answer(state, QUESTIONS)
+    assert model.asked == [(state, {"label": QUESTIONS["label"]})]
+
+
+def test_a_confident_label_is_not_asked(make: Make) -> None:
+    model = FakeModel()
+    second = make(model, mode="on", deadline_s=WAIT_S)
+    second.answer(sure(), QUESTIONS)
+    assert (model.asked, second.last_opinion, counts(second)) == ([], None, {})
+
+
+@pytest.mark.parametrize(("below", "asked"), [(0.6, 0), (0.61, 1)])
+def test_the_threshold_is_exclusive(make: Make, below: float, asked: int) -> None:
+    model = FakeModel()
+    second = make(model, mode="on", below=below, deadline_s=WAIT_S)
+    second.answer(unsure(), QUESTIONS)
+    assert len(model.asked) == asked
+
+
+def test_an_event_the_rules_drop_is_not_asked(make: Make) -> None:
+    """It gets no memo, so a second label has nowhere to go."""
+    model = FakeModel()
+    second = make(model, mode="on", deadline_s=WAIT_S)
+    state = unsure()
+    repeat = GateState(state.event, duplicate=True, window_changed=False, text_changed=False)
+    answers = second.answer(repeat, QUESTIONS)
+    assert answers["disposition"]["choice"] == "drop"
+    assert answers["label"]["confidence"] < 0.7  # only the drop kept it from being asked
+    assert model.asked == []
+
+
+# --- shadow ------------------------------------------------------------------------------
+
+
+def test_shadow_returns_before_the_model_does(make: Make) -> None:
+    model = FakeModel("code", hold=True)
+    second = make(model, mode="shadow")
+    second.answer(unsure(), QUESTIONS)  # would wait for WAIT_S if it waited at all
+    assert not model.release.is_set()
+    assert second.last_opinion is None
+    assert counts(second) == {"asked": 1}
+    model.release.set()
+    eventually(lambda: counts(second) == {"asked": 1, "differed": 1})
+    assert second.last_opinion is None  # shadow never hands the opinion to the gate
+
+
+def test_an_agreeing_label_does_not_count_as_differed(make: Make) -> None:
+    second = make(FakeModel("prose"), mode="on", deadline_s=WAIT_S)
+    second.answer(unsure(), QUESTIONS)
+    assert counts(second) == {"asked": 1}
+
+
+def test_shadow_drops_what_a_full_queue_cannot_take(make: Make) -> None:
+    model = FakeModel("prose", hold=True)
+    second = make(model, mode="shadow")
+    second.answer(unsure(), QUESTIONS)
+    assert model.started.wait(WAIT_S)  # in the model's hands, no longer queued
+    for n in range(QUEUE_MAX + 2):
+        second.answer(unsure(n + 2), QUESTIONS)
+    assert counts(second) == {"asked": QUEUE_MAX + 1, "dropped": 2}
+    model.release.set()
+    eventually(lambda: len(model.asked) == QUEUE_MAX + 1)
+
+
+# --- on ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("label", ["code", "prose"])
+def test_on_hands_over_the_opinion_even_when_it_agrees(make: Make, label: str) -> None:
+    second = make(FakeModel(label), mode="on", deadline_s=WAIT_S)
+    second.answer(unsure(), QUESTIONS)
+    opinion = second.last_opinion
+    assert opinion is not None
+    assert opinion.answer["choice"] == label
+    assert (opinion.method, opinion.elapsed_ms) == ("repo/model@abc", 7.4)
+
+
+def test_an_opinion_never_outlives_its_event(make: Make) -> None:
+    second = make(FakeModel(), mode="on", deadline_s=WAIT_S)
+    second.answer(unsure(), QUESTIONS)
+    assert second.last_opinion is not None
+    second.answer(sure(), QUESTIONS)
+    assert second.last_opinion is None
+
+
+def test_on_stops_waiting_at_the_deadline(make: Make) -> None:
+    model = FakeModel("code", hold=True)
+    second = make(model, mode="on", deadline_s=0.03)
+    started = time.monotonic()
+    answers = second.answer(unsure(), QUESTIONS)
+    elapsed = time.monotonic() - started
+    assert 0.03 <= elapsed < WAIT_S / 2
+    assert answers["label"]["choice"] == "prose"
+    assert second.last_opinion is None
+    assert counts(second) == {"asked": 1, "error": 1}
+
+
+def test_a_late_answer_is_not_given_to_the_next_event(make: Make) -> None:
+    model = FakeModel("code", hold=True)
+    second = make(model, mode="on", deadline_s=0.03)
+    second.answer(unsure(1), QUESTIONS)
+    # The worker is still busy with event 1: event 2 is not asked.
+    second.answer(unsure(2), QUESTIONS)
+    assert len(model.asked) == 1
+    assert counts(second) == {"asked": 1, "error": 1, "dropped": 1}
+    model.release.set()
+    eventually(lambda: second.idle)
+    assert second.last_opinion is None
+    assert counts(second) == {
+        "asked": 1,
+        "error": 1,
+        "dropped": 1,
+    }  # the late answer is not counted again
+    model.label = "web_page"
+    for _ in range(100):  # a loaded machine may miss 30 ms; the answer must still be its own
+        second.answer(unsure(3), QUESTIONS)
+        if second.last_opinion is not None:
+            break
+        eventually(lambda: second.idle)
+    assert second.last_opinion is not None
+    assert second.last_opinion.answer["choice"] == "web_page"
+
+
+# --- failures ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+@pytest.mark.parametrize("error", [JuliaError("down"), RuntimeError("bug")], ids=repr)
+def test_a_failing_model_costs_a_counter_only(make: Make, mode: str, error: Exception) -> None:
+    model = FakeModel()
+    model.error = error
+    second = make(model, mode=mode, deadline_s=WAIT_S)
+    answers = second.answer(unsure(), QUESTIONS)
+    assert answers["label"]["choice"] == "prose"
+    assert second.last_opinion is None
+    eventually(lambda: counts(second) == {"asked": 1, "error": 1})
+    model.error = None  # and the worker is still alive
+    eventually(lambda: second.idle)
+    second.answer(unsure(2), QUESTIONS)
+    eventually(lambda: counts(second) == {"asked": 2, "differed": 1, "error": 1})
+
+
+# --- close -------------------------------------------------------------------------------
+
+
+def test_close_discards_the_queue_and_does_not_wait_for_the_model(make: Make) -> None:
+    model = FakeModel(hold=True)
+    second = make(model, mode="shadow")
+    second.answer(unsure(1), QUESTIONS)
+    assert model.started.wait(WAIT_S)
+    for n in range(QUEUE_MAX):  # full: close must still get its stop signal in
+        second.answer(unsure(n + 2), QUESTIONS)
+    started = time.monotonic()
+    second.close()
+    second.close()  # twice is fine
+    assert time.monotonic() - started < WAIT_S / 2
+    model.release.set()
+    eventually(lambda: not second.running)
+    assert len(model.asked) == 1
+
+
+def test_after_close_the_rules_still_answer(make: Make) -> None:
+    model = FakeModel()
+    second = make(model, mode="on", deadline_s=WAIT_S)
+    second.close()
+    assert second.answer(unsure(), QUESTIONS)["label"]["choice"] == "prose"
+    assert (model.asked, counts(second)) == ([], {})

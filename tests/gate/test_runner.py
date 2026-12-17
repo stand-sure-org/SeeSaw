@@ -313,3 +313,19 @@ async def test_abandon_held_naks_without_delay_and_counts_failures():
     assert rig.journal.ops(ulid(1)) == ["nak:0"]
     assert rig.gate.counters["settle_error"] == 1
     assert rig.gate.counters["abandoned"] == 2
+
+
+async def test_extra_counters_join_the_heartbeat_counters():
+    """The second opinion counts on its own (julia-eval DESIGN 9.5); doctor reads one map."""
+    rig = Rig([])
+    runner = GateRunner(
+        gate=rig.gate,
+        source=rig.source,
+        health=rig.health,
+        clock=rig.clock,
+        config=LoopConfig(tick_interval_s=0.25, heartbeat_interval_s=30.0, fetch_batch=16),
+        version="0.1.0",
+        extra_counters=lambda: {"second_opinion_asked": 2},
+    )
+    rig.gate.counters["published"] = 1
+    assert runner.snapshot("running")["counters"] == {"published": 1, "second_opinion_asked": 2}

@@ -42,7 +42,7 @@ Julia in.
 
 ## Synthetic-set screen (J1.1, 2026-12-16)
 
-`uv run python tests/gate/labelled_eval.py --julia http://127.0.0.1:<port>` against
+`uv run python tests/gate/labelled_eval.py --julia http://127.0.0.1:<port>` (the flag is now `--model`) against
 `ggml-org/Julia-1-GGUF` on `llama-server` 1.1.1 (build 12977), 68 synthetic events
 (65 aggregate, 3 drop). The synthetic set flatters the heuristic (its rules were written
 beside it), so these are upper bounds for the heuristic, but Julia gets no such help and

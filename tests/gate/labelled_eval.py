@@ -1,8 +1,9 @@
 """Score the heuristic answerer against the labelled set and render the committed report.
 
     uv run python tests/gate/labelled_eval.py   # rewrites tests/gate/labelled/REPORT.md
-    uv run python tests/gate/labelled_eval.py --julia http://127.0.0.1:8731
-        # J1.1: prints heuristic vs Julia 1 (one order, both orders); writes nothing
+    uv run python tests/gate/labelled_eval.py --model http://127.0.0.1:8731
+        # prints the rules vs the model served there (one order, both orders); writes nothing.
+        # Run it before swapping the second opinion's model (julia-eval DESIGN 9.3).
 
 The set is synthetic (written for G2), labelled by what a person would call each event.
 Each event is scored as first seen (no duplicate, window and text changed), so the
@@ -179,7 +180,7 @@ class _Timed:
 
 
 def compare(url: str) -> str:
-    """J1.1: the synthetic set scored by the heuristic and by Julia in one and two orders."""
+    """The synthetic set scored by the rules and by the model at ``url``, in one and two orders."""
     lines = [
         "| Answerer | Label | Disposition | Keep/drop | Wrong drops | Actionable "
         "| Latency ms p50 / p95 |",
@@ -190,7 +191,10 @@ def compare(url: str) -> str:
     for both in (False, True):
         timed = _Timed(JuliaAnswerer(url, both_orders=both))
         scored = score(timed)
-        name = f"julia-1 ({'both orders' if both else 'one order'})"
+        assert timed.julia.last_call is not None
+        name = (
+            f"{timed.julia.last_call.model or 'model'} ({'both orders' if both else 'one order'})"
+        )
         lines.append(_summary(name, scored, timed.latency_ms))
         if both:
             flips = _flip_line(timed.flips, len(scored))
@@ -198,17 +202,17 @@ def compare(url: str) -> str:
 
 
 def _flip_line(flips: Counter[str], total: int) -> str:
-    """Q8: how often reversing the option order changes Julia's pick."""
+    """Q8: how often reversing the option order changes the model's pick."""
     parts = [f"{q} {_pct(flips[q], total)}" for q in QUESTIONS]
     return "Order flips (reversed order picks differently): " + ", ".join(parts)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--julia", metavar="URL", help="compare with Julia 1 at URL")
+    parser.add_argument("--model", metavar="URL", help="compare with the model served at URL")
     args = parser.parse_args()
-    if args.julia:
-        print(compare(args.julia))
+    if args.model:
+        print(compare(args.model))
     else:
         REPORT.write_text(report(score()))
         print(f"wrote {REPORT}")

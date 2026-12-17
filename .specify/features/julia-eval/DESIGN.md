@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.6 (second opinion; PR #68 review)
+**Version:** 0.7 (S1 built)
 **Date:** 2026-12-17
-**Changes:** v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Changes:** v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -53,7 +53,9 @@ swap-in if J1 says go. CLI: `seesaw j1 collect|label|report|purge`. Stdlib only
   `brew upgrade llama.cpp` mid-run shows up as two result groups.
 - The URL must be http(s) on a loopback host (`127.0.0.1`, `::1`, `localhost`); anything
   else is a `ValueError`, so captured titles, URLs and text never leave the machine
-  (local-first; PR #66 review). `last_flips` records, per question with both orders,
+  (local-first; PR #66 review). The client uses no proxy: `urllib` otherwise honours
+  `http_proxy` and the macOS proxy settings even for 127.0.0.1, and sent the text there (S1).
+  `last_flips` records, per question with both orders,
   whether the reversed order picked differently (the Q8 flip rate).
 - Errors (connection, timeout, HTTP error, bad JSON, missing answer, probabilities non-finite,
   outside [0, 1] or all zero) raise `JuliaError`; J1 records the failure on the sample. (The
@@ -220,8 +222,9 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   `HeuristicAnswerer`, `second` a `JuliaAnswerer` (any `/v1/systemone` model) with
   `both_orders=True`, asked the `label` question alone.
 - **Trigger:** the primary's `label` confidence is below `below` (default 0.7: today that is
-  `other` 0.5, `prose` 0.6, `code` from text alone 0.65). Nothing else is ever asked
-  (15 of 68 synthetic events).
+  `other` 0.5, `prose` 0.6, `code` from text alone 0.65), and the rules do not drop the
+  event: a dropped event gets no memo, so a second label has nowhere to go. Nothing else is
+  ever asked (15 of 68 synthetic events; 2 more are unsure but dropped).
 - **No winner (Q10, O10).** The primary label stays `classification` everywhere, so a
   consumer that ignores the new fields sees exactly today's memo. When the model's label
   differs, it is carried alongside (9.2). `actionable` is still derived from the primary.
@@ -282,18 +285,23 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
 - **`shadow` never delays the gate.** `decide` returns the rules' answer at once and puts the
   state and the rules' label on a bounded in-memory queue (32). One worker thread asks the
   model (2 s timeout) and writes the log line. A full queue drops the new item and counts
-  `second_opinion_dropped`; items left at shutdown are discarded. The longer timeout is
+  `second_opinion_dropped`; items left at shutdown are discarded, and the stop does not wait
+  for a call in flight. The longer timeout is
   deliberate: the log records the true latency, so a slow model is measured, not just
   reported as failed.
 - **`on` waits, up to a deadline:** `SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS`, default 40
   (NFR-P8). It bounds the whole call; `urllib`'s timeout is per socket operation, so the
   gate waits on the worker's result instead. If the worker is still busy with an earlier
-  call, the event is not asked, which counts as an error. Julia 1, label alone in both orders:
+  call, the event is not asked, and that counts as `second_opinion_dropped`. `check_timing`
+  counts the deadline against `ack_wait` (`on` only). Julia 1, label alone in both orders:
   p50 8.8 ms, max 10.7 ms (68 synthetic events). A model slower than the deadline (Lev,
   Kev-4B, OpenJev) is only usable in `shadow` unless the owner raises it.
 - On a timeout or `JuliaError` the rules' answer stands alone, `second_opinion_error` counts in
   the gate heartbeat, and the log records the failure.
-- Only triggered events are ever asked (15 of 68 synthetic events).
+- Heartbeat counters: `second_opinion_asked`, `second_opinion_differed`,
+  `second_opinion_error`, `second_opinion_dropped`. Until S2 and S2b land, they are all the
+  second opinion produces: `on` waits for an answer (`last_opinion`) that no memo carries yet,
+  so `shadow` is the mode to run.
 
 ### 9.6 Deciding `shadow` -> `on` (replaces sections 3-4)
 - The question is whether a second label helps the consumer, not which label is "true".

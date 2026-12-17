@@ -91,14 +91,13 @@ class JuliaAnswerer:
     """Implements the gate's ``Answerer`` port against a ``/v1/systemone`` server."""
 
     def __init__(self, url: str, *, timeout_s: float = 2.0, both_orders: bool = False) -> None:
-        if not url.startswith(("http://", "https://")):
-            raise ValueError(f"julia url must be http(s): {url!r}")
-        if not _is_loopback(urllib.parse.urlsplit(url).hostname):
-            # Event text (titles, URLs, captured text) must not leave the machine.
-            raise ValueError(f"julia url must be a loopback host: {url!r}")
+        check_url(url)
         self._endpoint = url.rstrip("/") + "/v1/systemone"
         self._timeout_s = timeout_s
         self._both_orders = both_orders
+        # urllib honours http_proxy and the system proxy even for 127.0.0.1, which would send
+        # event text to the proxy: use none.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self.last_call: CallStats | None = None
         # Per question, with both orders: did the reversed order pick a different option?
         self.last_flips: dict[str, bool] = {}
@@ -156,12 +155,12 @@ class JuliaAnswerer:
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         data = json.dumps(body, ensure_ascii=False).encode()
-        req = urllib.request.Request(  # noqa: S310 (scheme checked in __init__)
+        req = urllib.request.Request(  # noqa: S310 (scheme checked by check_url)
             self._endpoint, data, {"Content-Type": "application/json"}, method="POST"
         )
         start = time.perf_counter()
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:  # noqa: S310 (as above)
+            with self._opener.open(req, timeout=self._timeout_s) as resp:
                 raw = resp.read()
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise JuliaError(f"request failed: {exc}") from exc
@@ -181,6 +180,21 @@ class JuliaAnswerer:
             model=str(reply.get("model") or ""),
         )
         return reply
+
+
+def check_url(url: str) -> None:
+    """Raise ``ValueError`` unless ``url`` is http(s) on a loopback host: event text (titles,
+    URLs, captured text) must not leave the machine. The message never repeats the URL, which
+    may hold a password."""
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("must be an http(s) URL")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host, _ = parts.hostname, parts.port  # a bad port raises here
+    except ValueError:
+        raise ValueError("is not a valid URL") from None
+    if not _is_loopback(host):
+        raise ValueError("must name a loopback host")
 
 
 def _is_loopback(host: str | None) -> bool:

@@ -1119,17 +1119,18 @@ The gate asks three questions per event: `disposition` (choice: `publish|aggrega
 - **Config** (`config.py`) comes from the environment only, checked before anything connects; a bad value exits 2 and the message names the variable, never its value.
   - `SEESAW_NATS_URL` (default `nats://127.0.0.1:4222`, or `--url`) and `SEESAW_NATS_GATE_PASSWORD` (from `fnox exec`; `repr=False`).
   - `SEESAW_GATE_TICK_S` 0.25 (0.01-1), `SEESAW_GATE_HEARTBEAT_S` 30, `SEESAW_GATE_FETCH_BATCH` 16 (at most `max_ack_pending`), `SEESAW_GATE_SHUTDOWN_S` 10 (max 15), `SEESAW_GATE_REQUEST_TIMEOUT_S` 5 (0.1-5).
-  - `check_timing` requires max(window, park) + tick + 4 x `request_timeout_s` + 1 s <= `ack_wait`. Otherwise a held event would be redelivered while still held.
+  - `SEESAW_GATE_SECOND_OPINION` (`off`, the default; `shadow`; `on`), with `SEESAW_GATE_SECOND_OPINION_URL` (loopback only, `http://127.0.0.1:8731`) and `SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS` 40 (1-500): a model's label on the side; see julia-eval DESIGN 9.
+  - `check_timing` requires max(window, park) + tick + 4 x `request_timeout_s` + the second opinion's timeout (`on` only) + 1 s <= `ack_wait`. Otherwise a held event would be redelivered while still held.
     - The 4 x term is one `handle`'s blocking requests: KV get, KV create, memo publish, ack (review round 1). The defaults give 6 + 0.25 + 20 + 1 = 27.25 s against the 30 s `ack_wait`, so the request timeout is capped at 5 s.
     - Not covered: a `visual` event's crop read (a few direct gets) and the acks inside a large release. While NATS answers these take milliseconds. Under a full stall the held events could still outlive `ack_wait`; they are then redelivered (`held_redelivered`), not lost.
   - The initial connect fails fast (2 attempts; launchd restarts the gate). Once connected, reconnects are unlimited, since a NATS restart took 68 s in 9.5. NATS errors are logged by exception type only.
-- **Heartbeat** on `seesaw.ops.v1.health.gate` (core NATS; every 30 s, plus one at start and one at stop). It holds metadata only: `proc`, `status` (`running`/`stopping`), `version`, `ts_ms`, `uptime_s`, `handled`, `held`, `reconnects`, `counters` (the gate's and the loop's: `fetch_error`, `heartbeat_error`) and `handle_ms`.
+- **Heartbeat** on `seesaw.ops.v1.health.gate` (core NATS; every 30 s, plus one at start and one at stop). It holds metadata only: `proc`, `status` (`running`/`stopping`), `version`, `ts_ms`, `uptime_s`, `handled`, `held`, `reconnects`, `counters` (the gate's, the loop's: `fetch_error`, `heartbeat_error`, and the second opinion's: `second_opinion_*`) and `handle_ms`.
   - `handle_ms` is a cumulative histogram of whole-`handle` latency: `le_5`, `le_25`, `le_100`, `le_250`, `le_1000`, `gt_1000`.
   - Per-event model `decision_ms` stays in each payload. A separate decide-latency histogram is deferred.
 - **LaunchAgent** `packaging/launchd/com.standsure.seesaw.gate.plist.template` is a template only; K9 installs it.
   - `fnox exec -- seesaw gate`; no secret in the plist.
   - `KeepAlive {SuccessfulExit: false}` restarts it only after a failure; `ThrottleInterval` is 10 s and `ExitTimeOut` 30 s.
-  - Logs go to `@LOG_DIR@/gate.log` as one JSON line per event. The structured events are 3001-3026.
+  - Logs go to `@LOG_DIR@/gate.log` as one JSON line per event. The structured events are 3001-3027.
 - **End to end** (`tests/integration/test_gate_e2e.py`, ephemeral nats-server). Raw events are published as `seesaw-capture`, and memos and payloads are read back as `seesaw-consumer`. The expected output is an oracle: the same raw docs through the in-memory gate with the same `ModelConfig`.
   - The timing is scaled: `ack_wait` 6 s, window 1 s, park 2 s, tick 50 ms, request timeout 0.5 s, raw `max_age` 20 s, memo `duplicate_window` 20 s. A test asserts `check_timing` and the ordering: ack_wait < old memo window (7 s) < downtime (8 s) < raw max_age <= memo duplicate_window.
   - **100 raw events**: 35 single-window events, 4 bursts of 5, 20 duplicates, 19 low-information events, 1 private window, and 5 crops related to text events. They give the oracle's 44 memos and payloads: `visual_only` with `has_crop`, and `related_id` resolved to T in both the memo and `lineage`.

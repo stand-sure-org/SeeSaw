@@ -1,16 +1,16 @@
 # Plan: J1 labelling and evaluation
 
-**Version:** 0.5 (PR #68 review)
+**Version:** 0.6 (S1 done)
 **Date:** 2026-12-17
-**Changes:** v0.5: PR #68 review: S1 gains the off-path worker and deadline (3 to 5), S3 the pinned download (3 to 5), S2b the contract rules; total 17. v0.4: Q9-Q12 answered (DECISION O11); S2b adds the additive `/1` fields for `on`; total 13. v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
+**Changes:** v0.6: S1 done. v0.5: PR #68 review: S1 gains the off-path worker and deadline (3 to 5), S3 the pinned download (3 to 5), S2b the contract rules; total 17. v0.4: Q9-Q12 answered (DECISION O11); S2b adds the additive `/1` fields for `on`; total 13. v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
 
 **Status (2026-12-16):** J1.1 done (PR #66). Sibling screen done (DECISION v0.6): no model
-replaces the rules. J1.3-J1.7 superseded. Next: S1.
+replaces the rules. J1.3-J1.7 superseded. S1 done (2026-12-17). Next: S2.
 
 | # | Increment | Pts | Owner | Done when |
 |---|---|---:|---|---|
 | S1 | `SecondOpinionAnswerer` (trigger, modes; no winner) + worker with bounded queue and deadline + gate env config + heartbeat counters; `--julia` renamed `--model` | 5 | - | Unit tests with a fake model; mutation-checked; gate runs unchanged with the mode unset or `off`. With a model that blocks: `shadow` returns before the model does, `on` returns at the deadline without a second label and counts the error. Bad mode or non-loopback URL exits 2; `off` ignores both |
-| S2 | Shadow log (dir 700, files 600, daily, prune) | 2 | - | Tests on a temp dir; no captured text in the log |
+| S2 | Shadow log (dir 700, files 600, daily, prune) | 2 | - | Tests on a temp dir; no captured text in the log; an event decided again after a failed store is asked twice, so lines are marked or deduplicated by raw id |
 | S2b | `on` mode: additive `/1` fields (`alt_classification` on the memo, `second_opinion` on the payload), producer and open schemas regenerated; consumers told (ypka, Schaumbett) | 2 | - | Contract tests: a consumer ignoring the fields sees today's memo; `alt_classification: "brand_new"` passes the open schema and fails the producer's; `policy.alt_label` gives `other` for it and `None` when absent; `second_opinion` present when the labels agree |
 | S3 | Sidecar LaunchAgent (`llama-server -m`, pinned download, alias with the revision) in `seesaw install`, which also sets the gate's mode to `shadow`; `doctor` checks it when mode is not `off` | 5 | **[OWNER]** loads it | `doctor` green with `shadow`; a file with the wrong sha256 turns `doctor` red and the sidecar does not start |
 | S4 | `seesaw second-opinion review` (disagreements only) + McNemar summary | 3 | **[OWNER]** reviews | Owner flips to `on`, or keeps `shadow`/`off` |

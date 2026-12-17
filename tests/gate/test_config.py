@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+from seesaw.gate.app import serve
 from seesaw.gate.config import (
     HANDLE_BLOCKING_CALLS,
     HOLD_MARGIN_MS,
@@ -127,3 +128,92 @@ def test_the_gate_checks_the_url_from_the_environment_and_names_it() -> None:
 def test_a_bad_gate_url_argument_names_the_argument() -> None:
     with pytest.raises(ConfigError, match=r"^--url"):
         GateConfig.from_env({"SEESAW_NATS_GATE_PASSWORD": "pw"}, url="http://example.com")
+
+
+# --- second opinion (julia-eval DESIGN 9.2) --------------------------------------------------
+
+MODE = "SEESAW_GATE_SECOND_OPINION"
+SECOND_URL = "SEESAW_GATE_SECOND_OPINION_URL"
+SECOND_TIMEOUT = "SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS"
+
+
+@pytest.mark.parametrize("extra", [{}, {MODE: ""}, {MODE: "off"}], ids=["unset", "empty", "off"])
+def test_second_opinion_is_off_unless_set(extra: dict[str, str]) -> None:
+    assert GateConfig.from_env(_env(**extra)).second_opinion is None
+
+
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+def test_second_opinion_defaults(mode: str) -> None:
+    second = GateConfig.from_env(_env(**{MODE: mode})).second_opinion
+    assert second is not None
+    assert (second.mode, second.url, second.timeout_ms) == (mode, "http://127.0.0.1:8731", 40)
+
+
+def test_second_opinion_overrides() -> None:
+    env = _env(**{MODE: "on", SECOND_URL: "http://localhost:9000", SECOND_TIMEOUT: "75"})
+    second = GateConfig.from_env(env).second_opinion
+    assert second is not None
+    assert (second.url, second.timeout_ms) == ("http://localhost:9000", 75)
+
+
+@pytest.mark.parametrize(
+    ("var", "value"),
+    [
+        (MODE, "bogus"),
+        (MODE, "ON"),
+        (SECOND_URL, "http://10.0.0.1:8731"),
+        (SECOND_URL, "http://127.0.0.1.example.com"),
+        (SECOND_URL, "file:///etc/passwd"),
+        (SECOND_URL, "http://127.0.0.1:notaport"),
+        (SECOND_TIMEOUT, "0"),
+        (SECOND_TIMEOUT, "501"),
+        (SECOND_TIMEOUT, "fast"),
+    ],
+)
+def test_bad_second_opinion_values_name_the_variable(var: str, value: str) -> None:
+    with pytest.raises(ConfigError, match=rf"^{var}\b"):
+        GateConfig.from_env(_env(**{MODE: "shadow", var: value}))
+
+
+def test_only_on_makes_the_gate_wait_for_the_model() -> None:
+    def wait_ms(mode: str) -> int:
+        second = GateConfig.from_env(_env(**{MODE: mode, SECOND_TIMEOUT: "75"})).second_opinion
+        assert second is not None
+        return second.decide_wait_ms
+
+    assert (wait_ms("shadow"), wait_ms("on")) == (0, 75)
+
+
+def test_the_wait_for_the_model_counts_against_ack_wait() -> None:
+    """It blocks inside ``handle``, so it can delay the tick that releases a held event."""
+    window = 30_000 - 250 - HANDLE_BLOCKING_CALLS * 5000 - HOLD_MARGIN_MS - 200  # longest: 29.8 s
+    model = ModelConfig(window_ms=window)
+    assert TOPOLOGY.gate.ack_wait_s == 30
+    check_timing(0.25, 5.0, TOPOLOGY, model)
+    check_timing(0.25, 5.0, TOPOLOGY, model, decide_wait_ms=200)
+    with pytest.raises(ConfigError, match="ack_wait"):
+        check_timing(0.25, 5.0, TOPOLOGY, model, decide_wait_ms=201)
+
+
+async def test_serve_checks_the_timing_with_the_wait_before_connecting() -> None:
+    window = 30_000 - 250 - HANDLE_BLOCKING_CALLS * 5000 - HOLD_MARGIN_MS - 200
+    env = _env(**{MODE: "on", SECOND_TIMEOUT: "500", "SEESAW_NATS_URL": "nats://127.0.0.1:1"})
+    with pytest.raises(ConfigError, match="ack_wait"):
+        await serve(
+            GateConfig.from_env(env),
+            model_config=ModelConfig(window_ms=window),
+            install_signals=False,
+        )
+
+
+def test_off_ignores_the_other_second_opinion_settings() -> None:
+    """``off`` must always work, whatever else is set."""
+    env = _env(**{MODE: "off", SECOND_URL: "nonsense", SECOND_TIMEOUT: "nonsense"})
+    assert GateConfig.from_env(env).second_opinion is None
+
+
+def test_a_password_in_the_second_opinion_url_is_not_echoed() -> None:
+    secret = secrets.token_urlsafe(12)
+    with pytest.raises(ConfigError) as err:
+        GateConfig.from_env(_env(**{MODE: "on", SECOND_URL: f"http://u:{secret}@10.0.0.1"}))
+    assert secret not in str(err.value)

@@ -1,8 +1,8 @@
 # Decision: J1, Julia 1 vs the heuristic gate on owner-labelled captures
 
-**Version:** 0.7 (owner answers Q9-Q12; two labels)
-**Date:** 2026-12-16
-**Changes:** v0.7: O10 (accuracy is judged from the consumer's side; under-dropping is fine; two labels instead of a winner) and O11 (Q9-Q12 answered). v0.6: sibling models screened (Laya, Lev, OpenJev, Kev-4B); owner decision O9: the heuristic stays primary, a swappable model gives an optional second opinion (default Julia 1), with a config switch; labelling (J1.3-J1.6) replaced by the second-opinion increments (PLAN v0.3). v0.5: Julia 1 screened on the synthetic set (results below, table as printed by `--julia`, with keep/drop and order flips); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
+**Version:** 0.8 (questions closed)
+**Date:** 2026-12-17
+**Changes:** v0.8: Q9-Q12 written out, every question given a status (PR #68 review). v0.7: O10 (accuracy is judged from the consumer's side; under-dropping is fine; two labels instead of a winner) and O11 (Q9-Q12 answered). v0.6: sibling models screened (Laya, Lev, OpenJev, Kev-4B); owner decision O9: the heuristic stays primary, a swappable model gives an optional second opinion (default Julia 1), with a config switch; labelling (J1.3-J1.6) replaced by the second-opinion increments (PLAN v0.3). v0.5: Julia 1 screened on the synthetic set (results below, table as printed by `--julia`, with keep/drop and order flips); J1.3+ on hold for the owner's choice. v0.4: O7 accepted; O8 keep/drop with wrong drops gated. v0.3: owner answers O5-O7. v0.2: Q4 power note, Q7 options, Q8 option order. v0.1: first draft. Records owner decisions from 2026-12-16; open questions Q1-Q8.
 
 
 ## Use case
@@ -98,17 +98,21 @@ In (v0.6): Julia answerer (HTTP client, done), synthetic-set harness (done), sec
 the live gate (DESIGN 9): config, shadow log, sidecar LaunchAgent. Out: the labelling
 collector and UI (J1.3-J1.4; superseded by shadow mode plus reviewing disagreements only).
 
-## Open questions (proposed answers in DESIGN; owner and red team to confirm)
+## Questions (all closed)
 
-- **Q1** Sampling: stratified reservoir per (app, hour, heuristic keep/drop), 4 per stratum, weighted back to the stream (DESIGN 3.2).
-- **Q2** What the owner labels for `disposition`: keep/drop, not publish/aggregate (DESIGN 4.1).
-- **Q3** How the event is rendered as Julia's `state`, and whether the prompt (criteria text)
-  may be tuned, and on which data (DESIGN 5).
-- **Q4** Go/no-go thresholds (DESIGN 6.2). At n = 200, McNemar p < 0.05 needs a gap of about
-  6-7 points; a real 5-point gain needs n ~ 400. Label more, or accept p < 0.10?
-- **Q5** Which NATS user the collector uses (DESIGN 3.1).
-- **Q6** Where samples live, and how long (DESIGN 7).
-- **Q7** Anchoring: blind pre-fill still biases toward whichever answer is shown. Diagnostic
-  split only, or a 15-20 % no-pre-fill control arm (extends O1)? (DESIGN 6.3)
-- **Q8** Julia's answers change with option order (probe, DESIGN 2). Average two orders per
-  question (about 2x tokens), if J1.1 shows it helps on the synthetic set?
+- **Q1** How events are sampled for labelling. *Moot: collector superseded (O9).*
+- **Q2** What the owner labels for `disposition`. *Answered: O8, keep/drop.*
+- **Q3** How the event is rendered as Julia's `state`, and whether the prompt may be tuned.
+  *Closed in J1.1/J1.2: DESIGN 5 as built; tuned on the synthetic set only, no variant came close.*
+- **Q4** Go/no-go thresholds. *Answered: O7.*
+- **Q5** Which NATS user the collector uses. *Moot: collector superseded (O9).*
+- **Q6** Where samples live, and how long. *Answered: O5; moot since O9 (no samples are collected).*
+- **Q7** A control arm against pre-fill anchoring? *Answered: O6, none; moot since O9.*
+- **Q8** Average two option orders per question? *Closed by the screen: yes. Julia's label goes from
+  22/68 to 27/68 and wrong drops from 10 to 3, so the second opinion asks both orders (DESIGN 9.1).*
+- **Q9** Default mode once the sidecar is installed, `shadow` or `on`? *Answered: O11, `shadow`.*
+- **Q10** When the rules and the model disagree, which label wins? *Answered: O10/O11, neither; both
+  are carried.*
+- **Q11** Reviewing disagreements needs the text, which expires with the payload: review within
+  the TTL, or store the text of disagreements? *Answered: O11, within the TTL, best effort.*
+- **Q12** How long is the shadow log kept? *Answered: O11, 30 days.*

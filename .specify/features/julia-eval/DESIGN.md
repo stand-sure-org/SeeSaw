@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.5 (second opinion; owner answers)
-**Date:** 2026-12-16
-**Changes:** v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Version:** 0.6 (second opinion; PR #68 review)
+**Date:** 2026-12-17
+**Changes:** v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -208,7 +208,7 @@ resume, blindness: the source never appears in output); the report on fixed labe
 against a real `llama-server` confirms the noul meaning and the probe response shape.
 Integration: the collector against the ephemeral nats-server harness.
 
-## 9. Second opinion (O9-O11; v0.5)
+## 9. Second opinion (O9-O11; v0.6)
 
 The heuristic stays the gate. A `/v1/systemone` model is asked only where the rules are
 unsure, and only ever on the label. Accuracy is judged from the consumer's side (O10):
@@ -217,7 +217,8 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
 ### 9.1 Shape
 - `SecondOpinionAnswerer(primary, second, *, mode, below)` implements `Answerer`;
   `DispositionModel` is unchanged apart from carrying the second label. `primary` is
-  `HeuristicAnswerer`, `second` a `JuliaAnswerer` (any `/v1/systemone` model).
+  `HeuristicAnswerer`, `second` a `JuliaAnswerer` (any `/v1/systemone` model) with
+  `both_orders=True`, asked the `label` question alone.
 - **Trigger:** the primary's `label` confidence is below `below` (default 0.7: today that is
   `other` 0.5, `prose` 0.6, `code` from text alone 0.65). Nothing else is ever asked
   (15 of 68 synthetic events).
@@ -228,25 +229,45 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   would turn every correct drop into a publish.
 
 ### 9.2 Modes (`SEESAW_GATE_SECOND_OPINION`) and what consumers see
-- `off`: never called (the value when no sidecar is configured).
-- `shadow` (**default** once the sidecar is installed, Q9): asked on trigger, logged (9.4);
-  memos and payloads unchanged.
-- `on`: as `shadow`, and a differing model label is published, additive within `/1`
-  (DESIGN capture-gate 7.4, AC6.3; consumers already ignore unknown fields):
-  - memo: `alt_classification` (a `Label`, present only when it differs from
-    `classification`);
-  - payload: `second_opinion: {label, confidence, method, scores, decision_ms}`, `method`
-    being the reply's `model` string.
-  Consumers (ypka, Schaumbett) are told before `on` ships; the open consumer schemas are
+- `off`: never called. **An unset variable means `off`**: the gate reads only its
+  environment and cannot tell whether a sidecar is installed.
+- `shadow` (the installed default, Q9): `seesaw install` writes
+  `SEESAW_GATE_SECOND_OPINION=shadow` into the gate's LaunchAgent when it installs the
+  sidecar (S3). Asked on trigger, off the gate path (9.5), logged (9.4); memos and payloads
+  unchanged.
+- `on`: as `shadow`, but the gate waits for the answer (9.5) and publishes it, additive
+  within `/1` (DESIGN capture-gate 7.4, AC6.3; consumers already ignore unknown fields):
+  - memo: `alt_classification`, present only when it differs from `classification`;
+  - payload: `second_opinion: {label, confidence, method, scores, decision_ms}`, present
+    whenever the model answered, **including when the labels agree**; absent when it was not
+    asked or failed. `method` is the reply's `model` string.
+- **Contract rules for both.** Absent, never null. `alt_classification` and
+  `second_opinion.label` use the same extensible enum as `classification` in the open
+  schemas (`anyOf: [{enum}, {type: string}]`) and the closed `Label` in the producer schema.
+  The reference policy gains `alt_label(memo)`: `normalise("classification", ...)`, or
+  `None` when the field is absent. (A swapped model cannot invent a label, since the client
+  only picks from the options it sent; the rule is for labels added to `Label` later.)
+- Consumers (ypka, Schaumbett) are told before `on` ships; the open consumer schemas are
   regenerated with `uv run python -m seesaw.contracts contracts`.
+- **Bad values:** an unknown mode, or, when the mode is not `off`, a URL that is not http(s)
+  on loopback or a timeout out of range, is a `ConfigError`: exit 2 before connecting, as for
+  every other gate setting (`gate/config.py`). Falling back to `off` would hide the typo. With
+  `off` the other second-opinion settings are not read, so `off` always works.
 
 ### 9.3 Swapping the model
 - The model is whatever the sidecar serves; the gate only knows the URL
   (`SEESAW_GATE_SECOND_OPINION_URL`, loopback only, default `http://127.0.0.1:8731`).
-  The sidecar's repo is its own setting (`SEESAW_SIDECAR_HF_REPO`, default
-  `ggml-org/Julia-1-GGUF`).
-- The reply's `model` string is logged with every opinion (and is `second_opinion.method`
-  in `on`), so a swap shows up in the data.
+  The sidecar's model is its own setting: `SEESAW_SIDECAR_HF_REPO` (default
+  `ggml-org/Julia-1-GGUF`) and `SEESAW_SIDECAR_HF_FILE` (the GGUF in it).
+- **Pinned.** `llama-server -hf` has no revision option and follows the repo's latest push, so
+  the sidecar does not use it. `seesaw install` resolves the repo to a commit, downloads the
+  file at that commit, and records repo, file, commit and sha256 in a lock file beside it
+  (the shipped default has its commit and sha256 in the source; for another repo they are
+  recorded on first install). The sidecar starts as `llama-server -m <local file>` only if the
+  sha256 matches; `doctor` is red if it does not. Weights change only by re-running install.
+- The sidecar passes `--alias <repo>@<commit, 12 chars>`. `/v1/systemone` returns the alias as
+  the reply's `model` (checked 2026-12-17 on 1.1.1), which is logged with every opinion (and is
+  `second_opinion.method` in `on`), so a swap or a new revision shows up in the data.
 - **Swap check:** `labelled_eval.py --model URL` (renamed from `--julia`) before switching;
   the `CRITERIA` text was written for Julia and may need retuning.
 
@@ -258,10 +279,21 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
 - Retention 30 days, pruned at gate start-up (Q12).
 
 ### 9.5 Latency and failure
-- Timeout `SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS` (default 100). Julia 1 is 12-25 ms, inside
-  NFR-P8. On timeout or `JuliaError` the rules' answer stands alone, `second_opinion_error`
-  counts in the gate heartbeat, and the log records the failure.
-- The call is in `decide`, on the gate's path; only triggered events pay it.
+- **`shadow` never delays the gate.** `decide` returns the rules' answer at once and puts the
+  state and the rules' label on a bounded in-memory queue (32). One worker thread asks the
+  model (2 s timeout) and writes the log line. A full queue drops the new item and counts
+  `second_opinion_dropped`; items left at shutdown are discarded. The longer timeout is
+  deliberate: the log records the true latency, so a slow model is measured, not just
+  reported as failed.
+- **`on` waits, up to a deadline:** `SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS`, default 40
+  (NFR-P8). It bounds the whole call; `urllib`'s timeout is per socket operation, so the
+  gate waits on the worker's result instead. If the worker is still busy with an earlier
+  call, the event is not asked, which counts as an error. Julia 1, label alone in both orders:
+  p50 8.8 ms, max 10.7 ms (68 synthetic events). A model slower than the deadline (Lev,
+  Kev-4B, OpenJev) is only usable in `shadow` unless the owner raises it.
+- On a timeout or `JuliaError` the rules' answer stands alone, `second_opinion_error` counts in
+  the gate heartbeat, and the log records the failure.
+- Only triggered events are ever asked (15 of 68 synthetic events).
 
 ### 9.6 Deciding `shadow` -> `on` (replaces sections 3-4)
 - The question is whether a second label helps the consumer, not which label is "true".

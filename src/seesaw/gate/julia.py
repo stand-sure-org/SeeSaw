@@ -1,8 +1,7 @@
 """``JuliaAnswerer``: the gate's questions answered by Julia 1 over llama-server ``/v1/systemone``.
 
-PLAN J1 (julia-eval DESIGN 2 and 5). Stdlib HTTP only; the server is an owner-run sidecar:
-
-    llama-server -hf ggml-org/Julia-1-GGUF -b 2048 -ub 2048 --host 127.0.0.1 --port 8731
+PLAN J1 (julia-eval DESIGN 2 and 5). Stdlib HTTP only; the server is the sidecar
+LaunchAgent (``seesaw.sidecar``: ``llama-server`` with a pinned model file, loopback only).
 
 Probe findings (2026-12-16) that shape this module:
 - a ``noul`` question without criteria is meaningless, so ``noul`` questions are asked as a

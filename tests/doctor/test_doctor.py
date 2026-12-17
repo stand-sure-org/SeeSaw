@@ -24,6 +24,7 @@ from seesaw.fnox import PasswordUnavailable
 from seesaw.nats.accounts import CAPTURE, GATE
 from seesaw.nats.provision import Finding
 from seesaw.nats.topology import HEALTH_CAPTURE, HEALTH_GATE
+from seesaw.sidecar.model import SidecarError
 
 GATE_PW = "gate-" + secrets.token_hex(8)
 CAPTURE_PW = "cap-" + secrets.token_hex(8)
@@ -92,6 +93,28 @@ class FakeSecureInput:
 
     def state(self) -> SecureInputState:
         return self.value
+
+
+MODEL = "ggml-org/Julia-1-GGUF@28ada03933a7"
+
+
+@dataclass
+class FakeSidecar:
+    locked: str | Exception = MODEL
+    served: str | Exception = MODEL
+    asked: list[str] = field(default_factory=list)
+
+    def locked_model(self) -> str:
+        self.asked.append("file")
+        if isinstance(self.locked, Exception):
+            raise self.locked
+        return self.locked
+
+    def served_model(self, url: str) -> str:
+        self.asked.append(url)
+        if isinstance(self.served, Exception):
+            raise self.served
+        return self.served
 
 
 def capture_beat(**over: Any) -> dict[str, Any]:
@@ -167,6 +190,7 @@ class Rig:
     launchd: FakeLaunchd = field(default_factory=FakeLaunchd)
     keychain: FakeKeychain = field(default_factory=FakeKeychain)
     secure_input: FakeSecureInput = field(default_factory=FakeSecureInput)
+    sidecar: FakeSidecar = field(default_factory=FakeSidecar)
     connector: FakeConnector = field(default_factory=FakeConnector)
     env: dict[str, str] = field(default_factory=dict)
     fetched: list[tuple[str, str | None]] = field(default_factory=list)
@@ -204,6 +228,7 @@ class Rig:
             launchd=self.launchd,
             keychain=self.keychain,
             secure_input=self.secure_input,
+            sidecar=self.sidecar,
             connect=self.connector,
             secret=self.secret,
             scrubber=self.scrubber,
@@ -765,3 +790,127 @@ def test_a_bad_environment_heartbeat_is_named_even_without_a_config_file(rig: Ri
     check = by_name(rig.run())["config.env"]
     assert check.status is Status.FAIL
     assert "fast" not in check.detail
+
+
+# --- the second opinion (julia-eval DESIGN 9.3.1) ----------------------------------------------
+
+SIDECAR = "com.standsure.seesaw.sidecar"
+SIDECAR_CHECKS = ("launchd.sidecar", "sidecar.model", "sidecar.server")
+
+
+def shadow(rig: Rig, **env: str) -> Path:
+    """Installed with the sidecar; returns its llama-server."""
+    rig.install(autostart=True)
+    path = rig.agents / "com.standsure.seesaw.gate.plist"
+    doc = plistlib.loads(path.read_bytes())
+    doc["EnvironmentVariables"] = {"SEESAW_GATE_SECOND_OPINION": "shadow"} | env
+    path.write_bytes(plistlib.dumps(doc))
+    llama = rig.home / "llama-server"
+    llama.write_text("")
+    llama.chmod(0o755)
+    args = ["/x/seesaw", "sidecar", "run", "--llama-server", str(llama)]
+    rig.write_plist(SIDECAR, {"Label": SIDECAR, "ProgramArguments": args})
+    return llama
+
+
+def test_second_opinion_off_checks_no_sidecar(rig: Rig) -> None:
+    names = by_name(rig.run())
+    assert names["second_opinion.mode"].status is Status.INFO
+    assert not set(SIDECAR_CHECKS) & set(names)
+    assert rig.sidecar.asked == []
+
+
+def test_second_opinion_off_with_a_sidecar_left_over_is_a_warning(rig: Rig) -> None:
+    shadow(rig)
+    rig.install(autostart=True)  # the gate plist without a mode
+    report = rig.run()
+    assert by_name(report)["second_opinion.mode"].status is Status.WARN
+    assert report.exit_code == 0
+
+
+def test_shadow_with_a_healthy_sidecar_is_green(rig: Rig) -> None:
+    shadow(rig)
+    report = rig.run()
+    names = by_name(report)
+    for name in ("second_opinion.mode", *SIDECAR_CHECKS):
+        assert names[name].status is Status.OK, names[name]
+    assert MODEL in names["sidecar.model"].detail
+    assert report.exit_code == 0
+    assert rig.sidecar.asked == ["file", "http://127.0.0.1:8731"]
+
+
+def test_the_server_is_asked_where_the_gate_asks(rig: Rig) -> None:
+    shadow(rig, SEESAW_GATE_SECOND_OPINION_URL="http://127.0.0.1:9999")
+    rig.run()
+    assert rig.sidecar.asked[-1] == "http://127.0.0.1:9999"
+
+
+def test_a_mode_the_gate_would_refuse(rig: Rig) -> None:
+    shadow(rig, SEESAW_GATE_SECOND_OPINION="sometimes")
+    report = rig.run()
+    check = by_name(report)["second_opinion.mode"]
+    assert check.status is Status.FAIL
+    assert "sometimes" not in check.detail
+    assert report.exit_code == 1
+
+
+def test_a_model_file_with_the_wrong_hash_is_red(rig: Rig) -> None:
+    shadow(rig)
+    rig.sidecar.locked = SidecarError("x.gguf does not match its locked sha256")
+    rig.sidecar.served = SidecarError("ConnectionRefusedError")
+    rig.launchd.states[SIDECAR] = AgentState(True, "not running", None, 1, "1")
+    report = rig.run()
+    names = by_name(report)
+    assert [names[n].status for n in SIDECAR_CHECKS] == [Status.FAIL] * 3
+    assert "sha256" in names["sidecar.model"].detail
+    assert "last exit code 1" in names["launchd.sidecar"].detail
+    assert report.exit_code == 1
+
+
+def test_a_server_still_on_the_old_model_is_red(rig: Rig) -> None:
+    shadow(rig)
+    rig.sidecar.served = "someone/Old@000000000000"
+    check = by_name(rig.run())["sidecar.server"]
+    assert check.status is Status.FAIL
+    assert "someone/Old" in check.detail
+    assert "--load" in check.detail
+
+
+def test_shadow_without_an_installed_sidecar_is_red(rig: Rig) -> None:
+    shadow(rig)
+    (rig.agents / f"{SIDECAR}.plist").unlink()
+    check = by_name(rig.run())["launchd.sidecar"]
+    assert check.status is Status.FAIL
+    assert "missing" in check.detail
+
+
+def test_a_sidecar_that_is_not_loaded_is_red(rig: Rig) -> None:
+    shadow(rig)
+    rig.launchd.states[SIDECAR] = AgentState(False, None, None, None, None)
+    check = by_name(rig.run())["launchd.sidecar"]
+    assert check.status is Status.FAIL
+    assert "not loaded" in check.detail
+
+
+def test_a_missing_llama_server_is_the_named_reason(rig: Rig) -> None:
+    shadow(rig).unlink()
+    check = by_name(rig.run())["launchd.sidecar"]
+    assert check.status is Status.FAIL
+    assert "brew install llama.cpp" in check.detail
+
+
+def test_a_sidecar_plist_that_skips_the_hash_check_is_red(rig: Rig) -> None:
+    llama = shadow(rig)
+    args = [str(llama), "-m", "x.gguf", "--port", str(llama)]
+    rig.write_plist(SIDECAR, {"ProgramArguments": args})
+    assert by_name(rig.run())["launchd.sidecar"].status is Status.FAIL
+
+
+def test_an_unexpected_probe_error_shows_its_type_only(rig: Rig) -> None:
+    shadow(rig)
+    rig.sidecar.locked = RuntimeError("secret detail")
+    rig.sidecar.served = RuntimeError("secret detail")
+    report = rig.run()
+    assert "secret detail" not in everything(report)
+    assert by_name(report)["sidecar.model"].status is Status.FAIL
+    assert by_name(report)["sidecar.server"].status is Status.FAIL

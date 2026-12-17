@@ -2,7 +2,8 @@
 # Install, uninstall or show the SeeSaw LaunchAgents (PLAN K9b). The OWNER runs this.
 #
 #   scripts/seesaw-agents.sh install [--load] [--app PATH] [--enable-capture-autostart]
-#                                    [--fnox PATH] [--dry-run]
+#                                    [--no-second-opinion] [--fnox PATH]
+#                                    [--llama-server PATH] [--dry-run]
 #   scripts/seesaw-agents.sh uninstall [--dry-run]
 #   scripts/seesaw-agents.sh status
 #
@@ -13,6 +14,10 @@
 #      uv-managed Python 3.13 (`--managed-python`). A venv on any other interpreter (its
 #      pyvenv.cfg `home` outside `uv python dir`) is recreated with `--clear`; a loaded gate
 #      is booted out first, so without --load install refuses up front (exit 2).
+#      Then `seesaw sidecar fetch`: the pinned model for the gate's second opinion (168 MB,
+#      once; ~/Library/Application Support/SeeSaw/models). If that fails, the rest is still
+#      installed and the script exits 1: with no sidecar installed before, the second
+#      opinion stays off; an installed one keeps its model.
 #   3. With --app: replace ~/Applications/SeeSaw Capture.app with the signed capture bundle
 #      (scripts/build-capture-app.sh); without it, that bundle must already be there. TCC
 #      grants follow the signature, not the path or the hash. The replacement:
@@ -27,14 +32,19 @@
 #      A failure or a signal between the two renames puts "<dest>.old" back, and the next
 #      install recovers one left by a kill, so the destination always holds a whole app.
 #   4. capture.toml (mode 600, defaults, crops off) via `seesaw init-config`, only if missing.
-#   5. Both plists rendered from packaging/launchd/ into ~/Library/LaunchAgents. Capture has
-#      no RunAtLoad and no KeepAlive (E1 pending) unless --enable-capture-autostart.
+#   5. The plists (sidecar, gate, capture) rendered from packaging/launchd/ into
+#      ~/Library/LaunchAgents. Capture has no RunAtLoad and no KeepAlive (E1 pending) unless
+#      --enable-capture-autostart. The gate asks for second opinions (`shadow`) only if the
+#      sidecar is installed.
+#      --no-second-opinion installs no sidecar, and stops and removes an earlier one; since
+#      a loaded gate keeps asking until it is reloaded, that needs --load while the sidecar
+#      is loaded (exit 2, nothing changed).
 #   6. Only with --load: for each agent, `launchctl bootout` (if still loaded), then
 #      `bootstrap`. Without --load nothing is (re)loaded: a loaded agent keeps its old
 #      definition (and step 3b never runs: see its refusal).
 #
-# uninstall: bootout both agents and remove their plists. The app, the venv, capture.toml and
-# the logs stay (listed at the end).
+# uninstall: bootout the agents and remove their plists. The app, the venv, the model,
+# capture.toml and the logs stay (listed at the end).
 #
 # --dry-run prints every command that would change something, and changes nothing.
 # Tools come from PATH (launchctl, uv, ditto, codesign, mv), so tests can stub them.
@@ -43,6 +53,7 @@ shopt -u patsub_replacement 2>/dev/null || true # bash 5.2: & in a replacement s
 
 GATE_LABEL=com.standsure.seesaw.gate
 CAPTURE_LABEL=com.standsure.seesaw.capture
+SIDECAR_LABEL=com.standsure.seesaw.sidecar
 APP_NAME="SeeSaw Capture"
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -63,6 +74,9 @@ LOAD=0
 AUTOSTART=0
 APP_SRC=""
 FNOX=/opt/homebrew/bin/fnox
+LLAMA_SERVER=/opt/homebrew/bin/llama-server
+SECOND_OPINION=1
+FETCH_FAILED=0
 STAGING=""
 SWAPPING=0
 STOPPED=" " # labels booted out earlier in this install, space-separated
@@ -85,7 +99,7 @@ run() {
 }
 
 usage() {
-  sed -n '2,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -96,21 +110,26 @@ xml_safe() {
   esac
 }
 
-# render TEMPLATE OUT: substitute the placeholders; capture's AUTOSTART line becomes the
-# fragment (--enable-capture-autostart) or nothing.
+# render TEMPLATE OUT: substitute the placeholders; capture's AUTOSTART line and the gate's
+# SECOND_OPINION line each become their fragment or nothing.
 render() {
-  local template="$1" out="$2" fragment="" text
+  local template="$1" out="$2" autostart="" second="" text
   if [ "$AUTOSTART" = 1 ]; then
-    fragment="$LAUNCHD_SRC/capture-autostart.fragment.xml"
+    autostart="$LAUNCHD_SRC/capture-autostart.fragment.xml"
   fi
-  text=$(awk -v frag="$fragment" '
-    $0 == "@AUTOSTART@" {
+  if [ "$SECOND_OPINION" = 1 ]; then
+    second="$LAUNCHD_SRC/gate-second-opinion.fragment.xml"
+  fi
+  text=$(awk -v autostart="$autostart" -v second="$second" '
+    function insert(frag) {
       if (frag != "") { while ((getline line < frag) > 0) print line }
-      next
     }
+    $0 == "@AUTOSTART@" { insert(autostart); next }
+    $0 == "@SECOND_OPINION@" { insert(second); next }
     { print }' "$template")
   text=${text//@FNOX@/$FNOX}
   text=${text//@SEESAW@/$SEESAW}
+  text=${text//@LLAMA_SERVER@/$LLAMA_SERVER}
   text=${text//@LOG_DIR@/$LOG_DIR}
   text=${text//@CAPTURE_EXE@/$CAPTURE_EXE}
   if grep -Eq '@[A-Z_]+@' <<<"$text"; then
@@ -170,6 +189,26 @@ install_venv() {
   fi
   run uv pip install --python "$VENV/bin/python" --require-hashes -r "$req"
   run uv pip install --python "$VENV/bin/python" --no-deps --reinstall-package seesaw "$ROOT"
+}
+
+# The second opinion is optional: a failed download (offline, or a file that is not the pinned
+# one) must not stop the rest, least of all after install_venv stopped the gate.
+fetch_model() {
+  [ "$SECOND_OPINION" = 1 ] || return 0
+  if ! run "$SEESAW" sidecar fetch; then
+    FETCH_FAILED=1
+    [ -e "$AGENTS/$SIDECAR_LABEL.plist" ] || SECOND_OPINION=0
+  fi
+}
+
+# bootout (if loaded) and remove the plist.
+remove_agent() {
+  if is_loaded "$1"; then
+    run launchctl bootout "$DOMAIN/$1"
+  fi
+  if [ -e "$AGENTS/$1.plist" ]; then
+    run rm -f -- "$AGENTS/$1.plist"
+  fi
 }
 
 # The old app set aside during a swap; if the destination is missing, it goes back.
@@ -236,7 +275,8 @@ on_exit() {
 }
 
 # Replacing the app stops a loaded capture (step 3b), and recreating the venv stops a loaded
-# gate (step 2); only --load starts them again: refuse rather than leave one stopped.
+# gate (step 2); only --load starts them again: refuse rather than leave one stopped. Likewise
+# --no-second-opinion stops a loaded sidecar, and only --load tells the gate.
 # Checked first, so a refusal changes nothing.
 refuse_unsafe_stops() {
   if venv_needs_recreate; then
@@ -255,6 +295,12 @@ refuse_unsafe_stops() {
     echo "  first: launchctl bootout $DOMAIN/$GATE_LABEL" >&2
     exit 2
   fi
+  if [ "$SECOND_OPINION" = 0 ] && is_loaded "$SIDECAR_LABEL"; then
+    echo "seesaw-agents: the sidecar is loaded, and --no-second-opinion removes it; without --load" >&2
+    echo "  a loaded gate would keep asking it. Rerun with --load, or stop it first:" >&2
+    echo "  launchctl bootout $DOMAIN/$SIDECAR_LABEL" >&2
+    exit 2
+  fi
 }
 
 cmd_install() {
@@ -264,14 +310,21 @@ cmd_install() {
   trap 'exit 130' INT # make sure a signal goes through on_exit
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  for p in "$HOME" "$FNOX" "$APP_DEST"; do xml_safe "$p"; done
+  for p in "$HOME" "$FNOX" "$LLAMA_SERVER" "$APP_DEST"; do xml_safe "$p"; done
   case "$FNOX" in /*) ;; *) die "--fnox must be an absolute path" ;; esac
+  case "$LLAMA_SERVER" in /*) ;; *) die "--llama-server must be an absolute path" ;; esac
+  if [ "$SECOND_OPINION" = 1 ] && [ ! -x "$LLAMA_SERVER" ]; then
+    echo "seesaw-agents: warning: $LLAMA_SERVER is not executable (the sidecar needs it:" >&2
+    echo "  brew install llama.cpp, or pass --llama-server or --no-second-opinion)" >&2
+  fi
   [ -x "$FNOX" ] || echo "seesaw-agents: warning: $FNOX is not executable (the gate needs it)" >&2
 
   private_dir "$SUPPORT"
   private_dir "$LOG_DIR"
   run mkdir -p "$AGENTS"
+  local opted_out=$((1 - SECOND_OPINION))
   install_venv
+  fetch_model
   install_app
   if [ "$DRY_RUN" = 1 ]; then
     echo "would run: $(printf '%q' "$SEESAW") init-config   (creates capture.toml only if missing)"
@@ -279,7 +332,13 @@ cmd_install() {
     "$SEESAW" init-config
   fi
 
+  if [ "$SECOND_OPINION" = 1 ]; then # before the gate, which asks it
+    install_plist "$SIDECAR_LABEL" "$LAUNCHD_SRC/$SIDECAR_LABEL.plist.template" "$STAGING"
+  fi
   install_plist "$GATE_LABEL" "$LAUNCHD_SRC/$GATE_LABEL.plist.template" "$STAGING"
+  if [ "$opted_out" = 1 ]; then # after the gate, which no longer asks it
+    remove_agent "$SIDECAR_LABEL"
+  fi
   install_plist "$CAPTURE_LABEL" "$LAUNCHD_SRC/$CAPTURE_LABEL.plist.template" "$STAGING"
 
   echo
@@ -292,22 +351,26 @@ cmd_install() {
     echo "After E1 passes: $0 install --load --enable-capture-autostart"
   fi
   echo "Then: $SEESAW doctor"
+  if [ "$FETCH_FAILED" = 1 ]; then
+    echo "seesaw-agents: the model was not fetched (see above); everything else is installed." >&2
+    if [ "$SECOND_OPINION" = 0 ]; then
+      echo "  The gate's second opinion is off. Rerun install to try again." >&2
+    else
+      echo "  The sidecar keeps the model it had. Rerun install to try again." >&2
+    fi
+    exit 1
+  fi
 }
 
 cmd_uninstall() {
-  for label in "$CAPTURE_LABEL" "$GATE_LABEL"; do
-    if is_loaded "$label"; then
-      run launchctl bootout "$DOMAIN/$label"
-    fi
-    if [ -e "$AGENTS/$label.plist" ]; then
-      run rm -f -- "$AGENTS/$label.plist"
-    fi
+  for label in "$CAPTURE_LABEL" "$GATE_LABEL" "$SIDECAR_LABEL"; do
+    remove_agent "$label"
   done
-  echo "Kept: $APP_DEST, $VENV, $SUPPORT/capture.toml, $LOG_DIR"
+  echo "Kept: $APP_DEST, $VENV, $SUPPORT/models, $SUPPORT/capture.toml, $LOG_DIR"
 }
 
 cmd_status() {
-  for label in "$GATE_LABEL" "$CAPTURE_LABEL"; do
+  for label in "$GATE_LABEL" "$CAPTURE_LABEL" "$SIDECAR_LABEL"; do
     echo "== $label"
     if [ -e "$AGENTS/$label.plist" ]; then echo "plist: $AGENTS/$label.plist"; else echo "plist: missing"; fi
     if is_loaded "$label"; then
@@ -326,6 +389,12 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY_RUN=1 ;;
     --load) LOAD=1 ;;
     --enable-capture-autostart) AUTOSTART=1 ;;
+    --no-second-opinion) SECOND_OPINION=0 ;;
+    --llama-server)
+      [ $# -ge 2 ] || die "--llama-server needs a path"
+      LLAMA_SERVER="$2"
+      shift
+      ;;
     --app)
       [ $# -ge 2 ] || die "--app needs a path"
       APP_SRC="$2"

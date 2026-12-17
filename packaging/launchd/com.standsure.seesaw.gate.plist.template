@@ -10,6 +10,9 @@
                ~/Library/Application Support/SeeSaw/venv/bin/seesaw, built from uv.lock)
     @LOG_DIR@  directory for the gate log (e.g. ~/Library/Logs/SeeSaw, expanded)
 
+  The SECOND_OPINION line becomes gate-second-opinion.fragment.xml when the sidecar agent is
+  installed, else nothing (julia-eval DESIGN 9.2: unset means off).
+
   No secret lives here. fnox resolves SEESAW_NATS_GATE_PASSWORD from the global fnox config
   into the gate's environment at launch (DESIGN 9.2). The gate needs no TCC grant, so a
   wrapper process is fine. Optional tuning: SEESAW_GATE_TICK_S, SEESAW_GATE_HEARTBEAT_S,
@@ -41,6 +44,7 @@
     <string>nats://127.0.0.1:4222</string>
     <key>SEESAW_LOG_FILE</key>
     <string>@LOG_DIR@/gate.log</string>
+@SECOND_OPINION@
   </dict>
   <key>WorkingDirectory</key>
   <string>/</string>

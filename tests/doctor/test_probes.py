@@ -7,6 +7,10 @@ table of canned outputs, and the timeout test runs ``sleep``.
 from __future__ import annotations
 
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,6 +18,7 @@ import pytest
 from seesaw.doctor import probes
 from seesaw.doctor.probes import (
     Done,
+    LocalSidecar,
     MacCodeSigning,
     MacKeychain,
     MacLaunchd,
@@ -21,6 +26,7 @@ from seesaw.doctor.probes import (
     parse_launchctl,
     run,
 )
+from seesaw.sidecar.model import SidecarError
 
 APP = Path("/Users/someone/Applications/SeeSaw Capture.app")
 
@@ -221,3 +227,67 @@ def test_run_captures_text() -> None:
 
 def test_every_probe_has_a_timeout() -> None:
     assert 0 < probes.TIMEOUT_S <= 30
+
+
+# --- the sidecar's model list, over real HTTP on loopback ------------------------------------
+
+
+@contextmanager
+def model_server(status: int, body: bytes) -> Iterator[tuple[str, list[str]]]:
+    seen: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.path)
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}", seen
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_served_model_reads_the_alias_past_any_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    with model_server(200, b'{"data": [{"id": "a/b@123"}]}') as (url, seen):
+        assert LocalSidecar(tmp_path).served_model(url + "/") == "a/b@123"
+    assert seen == ["/v1/models"]
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "why"),
+    [
+        (503, b"loading", "HTTP 503"),
+        (200, b"<html>", "not a model list"),
+        (200, b'{"data": []}', "not a model list"),
+        (200, b'{"data": [{"id": 3}]}', "not a model list"),
+    ],
+)
+def test_served_model_says_why_not(tmp_path: Path, status: int, body: bytes, why: str) -> None:
+    with model_server(status, body) as (url, _), pytest.raises(SidecarError, match=why):
+        LocalSidecar(tmp_path).served_model(url)
+
+
+def test_served_model_with_nothing_listening(tmp_path: Path) -> None:
+    with model_server(200, b"") as (url, _):
+        pass
+    with pytest.raises(SidecarError, match="ConnectionRefusedError"):
+        LocalSidecar(tmp_path).served_model(url)
+
+
+def test_locked_model_needs_an_installed_file(tmp_path: Path) -> None:
+    with pytest.raises(SidecarError, match="no model installed"):
+        LocalSidecar(tmp_path).locked_model()

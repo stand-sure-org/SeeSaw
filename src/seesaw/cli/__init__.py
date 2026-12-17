@@ -1,5 +1,5 @@
 """``seesaw`` command line: provision | account-config | gate (DESIGN 8, 9) | capture (K9) |
-peek (dev, K6)."""
+sidecar (J1 S3) | peek (dev, K6)."""
 
 from __future__ import annotations
 
@@ -154,9 +154,16 @@ def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
     from seesaw.capture.config import ConfigError, default_path, read_settings
     from seesaw.doctor import DoctorDeps, run_doctor
     from seesaw.doctor.bus import connector
-    from seesaw.doctor.probes import MacCodeSigning, MacKeychain, MacLaunchd, MacSecureInput
+    from seesaw.doctor.probes import (
+        LocalSidecar,
+        MacCodeSigning,
+        MacKeychain,
+        MacLaunchd,
+        MacSecureInput,
+    )
     from seesaw.privacy.scrubber import GitleaksScrubber
     from seesaw.settings import NATS_URL_ENV, resolve_nats_url
+    from seesaw.sidecar.model import models_dir
 
     # Issue #48: --url, then SEESAW_NATS_URL, then capture.toml; only the winner is read.
     file_url: str | None = None
@@ -183,6 +190,7 @@ def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
         launchd=MacLaunchd(uid=os.getuid()),
         keychain=MacKeychain(),
         secure_input=MacSecureInput(),
+        sidecar=LocalSidecar(models_dir()),
         connect=connector(url),
         secret=secret,
         scrubber=GitleaksScrubber,
@@ -201,6 +209,25 @@ def _init_config(config_path: str | None) -> int:
     path = Path(config_path) if config_path else default_path()
     created = create_default(path)
     print(f"{'created' if created else 'exists '} {path}")
+    return EXIT_OK
+
+
+def _sidecar(action: str, llama_server: str | None) -> int:
+    """julia-eval DESIGN 9.3.1. ``run`` becomes ``llama-server`` and does not return."""
+    from seesaw.sidecar import fetch, model, serve
+
+    models = model.models_dir()
+    try:
+        if action == "run":
+            serve.run(models, llama_server or serve.DEFAULT_LLAMA_SERVER, os.environ)
+            return EXIT_OK
+        print("seesaw sidecar: checking the model file (the first download is large)", flush=True)
+        got = fetch.fetch(models, os.environ, fetch.HfHub())
+    except (model.SidecarError, OSError) as e:
+        why = str(e) if isinstance(e, model.SidecarError) else type(e).__name__
+        print(f"seesaw sidecar: {why}", file=sys.stderr)
+        return EXIT_START
+    print(f"{'fetched' if got.downloaded else 'exists '} {got.lock.alias}")
     return EXIT_OK
 
 
@@ -274,7 +301,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=3.0,
         help="seconds to wait first, to switch to the app to capture (default 3)",
     )
+    s = sub.add_parser("sidecar", help="the optional local model behind the second opinion")
+    actions = s.add_subparsers(dest="action", required=True)
+    actions.add_parser(
+        "fetch",
+        help="download the pinned model file and check its sha256 (another model: "
+        "$SEESAW_SIDECAR_HF_REPO and $SEESAW_SIDECAR_HF_FILE)",
+    )
+    r = actions.add_parser("run", help="check the model file, then become llama-server")
+    r.add_argument(
+        "--llama-server",
+        default=None,
+        help="absolute path (default: /opt/homebrew/bin/llama-server)",
+    )
     args = parser.parse_args(argv)
+    if args.command == "sidecar":
+        return _sidecar(args.action, getattr(args, "llama_server", None))
     if args.command == "peek":
         from seesaw.capture.peek import run as peek
 

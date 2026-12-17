@@ -13,7 +13,13 @@ import pytest
 import seesaw.doctor as doctor_pkg
 from seesaw import cli
 from seesaw.doctor import Check, DoctorDeps, Report, Status
-from seesaw.doctor.probes import MacCodeSigning, MacKeychain, MacLaunchd, MacSecureInput
+from seesaw.doctor.probes import (
+    LocalSidecar,
+    MacCodeSigning,
+    MacKeychain,
+    MacLaunchd,
+    MacSecureInput,
+)
 
 
 class Seen(list[DoctorDeps]):
@@ -56,6 +62,8 @@ def test_the_real_probes_are_wired(seen: Any, tmp_path: Path) -> None:
     assert isinstance(deps.launchd, MacLaunchd)
     assert isinstance(deps.keychain, MacKeychain)
     assert isinstance(deps.secure_input, MacSecureInput)
+    support = tmp_path / "Library" / "Application Support" / "SeeSaw"
+    assert deps.sidecar == LocalSidecar(support / "models")
     assert deps.wait_s is None
 
 

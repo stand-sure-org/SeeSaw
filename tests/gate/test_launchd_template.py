@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 from seesaw.gate.app import FLUSH_TIMEOUT_S
-from seesaw.gate.config import MAX_SHUTDOWN_S
+from seesaw.gate.config import MAX_SHUTDOWN_S, SecondOpinionConfig
 
 TEMPLATE = (
     Path(__file__).resolve().parents[2]
@@ -22,8 +22,13 @@ VALUES = {
 }
 
 
-def render() -> dict:
+FRAGMENT = TEMPLATE.parent / "gate-second-opinion.fragment.xml"
+
+
+def render(*, second_opinion: bool = False) -> dict:
     text = TEMPLATE.read_text()
+    assert "\n@SECOND_OPINION@\n" in text
+    text = text.replace("@SECOND_OPINION@\n", FRAGMENT.read_text() if second_opinion else "")
     for key, value in VALUES.items():
         text = text.replace(key, value)
     assert re.search(r"@[A-Z_]+@", text) is None, "unknown placeholder left in the template"
@@ -69,3 +74,10 @@ def test_logs_rotate_in_the_process_with_a_private_umask():
     assert plist["StandardErrorPath"] == VALUES["@LOG_DIR@"] + "/gate.stderr.log"
     assert plist["Umask"] == 0o077
     assert plist["WorkingDirectory"] == "/"
+
+
+def test_the_second_opinion_is_off_unless_its_fragment_is_there():
+    assert SecondOpinionConfig.from_env(render()["EnvironmentVariables"]) is None
+    config = SecondOpinionConfig.from_env(render(second_opinion=True)["EnvironmentVariables"])
+    assert config is not None
+    assert config.mode == "shadow"

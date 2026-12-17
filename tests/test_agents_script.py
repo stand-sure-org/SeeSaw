@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "seesaw-agents.sh"
 GATE = "com.standsure.seesaw.gate"
 CAPTURE = "com.standsure.seesaw.capture"
+SIDECAR = "com.standsure.seesaw.sidecar"
 APP = "SeeSaw Capture"
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bash script")
@@ -162,13 +163,19 @@ def rig(tmp_path: Path) -> Rig:
         ("mv", MV),
     ):
         _stub(bin_dir, name, body)
-    # The venv's seesaw (uv is a stub, so it builds nothing): the real CLI, this interpreter.
+    # The venv's seesaw (uv is a stub, so it builds nothing): the real CLI, this interpreter;
+    # only ``sidecar`` is faked and logged, since fetching the model is a 168 MB download.
     seesaw = home / "Library" / "Application Support" / "SeeSaw" / "venv" / "bin" / "seesaw"
     seesaw.parent.mkdir(parents=True)
-    seesaw.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -m seesaw.cli "$@"\n')
+    seesaw.write_text(
+        '#!/bin/sh\nif [ "$1" = sidecar ]; then echo "seesaw $*" >> "$STUB_LOG"; '
+        'exit "${FAKE_FETCH_EXIT:-0}"; fi\n'
+        f'exec {shlex.quote(sys.executable)} -m seesaw.cli "$@"\n'
+    )
     seesaw.chmod(0o755)
     fnox = bin_dir / "fnox"
     _stub(bin_dir, "fnox", "#!/bin/sh\nexit 1\n")
+    _stub(bin_dir, "llama-server", "#!/bin/sh\nexit 1\n")
     tmp = tmp_path / "tmp"
     tmp.mkdir()
     env = {
@@ -181,11 +188,13 @@ def rig(tmp_path: Path) -> Rig:
     }
     r = Rig(home=home, log=tmp_path / "stub.log", env=env)
     r.env["FNOX_ARG"] = str(fnox)
+    r.env["LLAMA_ARG"] = str(bin_dir / "llama-server")
     return r
 
 
 def _install(rig: Rig, *extra: str, **kw: object) -> subprocess.CompletedProcess:
-    return rig.run("install", "--fnox", rig.env["FNOX_ARG"], *extra, **kw)  # type: ignore[arg-type]
+    tools = ("--fnox", rig.env["FNOX_ARG"], "--llama-server", rig.env["LLAMA_ARG"])
+    return rig.run("install", *tools, *extra, **kw)  # type: ignore[arg-type]
 
 
 def _tree(root: Path) -> set[str]:
@@ -206,6 +215,8 @@ def test_dry_run_changes_nothing_and_loads_nothing(rig: Rig) -> None:
     assert "would run: launchctl bootstrap" in out
     assert "would run: ditto" in out
     assert "init-config" in out
+    assert "sidecar fetch" in out
+    assert rig.calls("seesaw") == []
     assert not (rig.support / "capture.toml").exists()
 
 
@@ -352,12 +363,13 @@ def test_recreating_under_a_loaded_gate_without_load_refuses_first(rig: Rig, dry
     assert [c for c in rig.calls("uv") if c[1] == "pip"] == []
 
 
-def test_install_with_load_boots_out_what_is_loaded_then_bootstraps_both(rig: Rig) -> None:
+def test_install_with_load_boots_out_what_is_loaded_then_bootstraps_all(rig: Rig) -> None:
     rig.fake_app(rig.home / "Applications")
     done = _install(rig, "--load", loaded=GATE)
     assert done.returncode == 0, done.stderr
     uid = str(os.getuid())
     assert rig.launchctl_changes() == [
+        ["launchctl", "bootstrap", f"gui/{uid}", str(rig.agents / f"{SIDECAR}.plist")],
         ["launchctl", "bootout", f"gui/{uid}/{GATE}"],
         ["launchctl", "bootstrap", f"gui/{uid}", str(rig.agents / f"{GATE}.plist")],
         ["launchctl", "bootstrap", f"gui/{uid}", str(rig.agents / f"{CAPTURE}.plist")],
@@ -427,13 +439,15 @@ def test_bad_options_fail(rig: Rig, bad: str) -> None:
 def test_uninstall_boots_out_and_removes_the_plists_only(rig: Rig) -> None:
     rig.fake_app(rig.home / "Applications")
     assert _install(rig).returncode == 0
-    done = rig.run("uninstall", loaded=f"{GATE} {CAPTURE}")
+    done = rig.run("uninstall", loaded=f"{GATE} {CAPTURE} {SIDECAR}")
     assert done.returncode == 0, done.stderr
     uid = str(os.getuid())
     assert rig.launchctl_changes() == [
         ["launchctl", "bootout", f"gui/{uid}/{CAPTURE}"],
         ["launchctl", "bootout", f"gui/{uid}/{GATE}"],
+        ["launchctl", "bootout", f"gui/{uid}/{SIDECAR}"],
     ]
+    assert not (rig.agents / f"{SIDECAR}.plist").exists()
     assert not (rig.agents / f"{GATE}.plist").exists()
     assert not (rig.agents / f"{CAPTURE}.plist").exists()
     assert rig.app.exists()
@@ -454,6 +468,7 @@ def test_status_only_reads(rig: Rig) -> None:
     done = rig.run("status", loaded=GATE)
     assert done.returncode == 0, done.stderr
     assert "state = running" in done.stdout
+    assert f"== {SIDECAR}" in done.stdout
     assert "not loaded" in done.stdout
     assert rig.launchctl_changes() == []
 
@@ -485,6 +500,7 @@ def test_a_loaded_capture_is_stopped_after_the_copy_is_verified_and_before_the_s
         f"launchctl bootout gui/{uid}/{CAPTURE}",
         f"mv -- {dest} {old}",
         f"mv -- {new} {dest}",
+        f"launchctl bootstrap gui/{uid} {agents}/{SIDECAR}.plist",
         f"launchctl bootstrap gui/{uid} {agents}/{GATE}.plist",
         f"launchctl bootstrap gui/{uid} {agents}/{CAPTURE}.plist",
     ]
@@ -513,6 +529,7 @@ def test_the_dry_run_shows_the_same_order(rig: Rig) -> None:
         ["mv", "--", dest, old],
         ["mv", "--", new, dest],
         ["rm", "-rf", "--", old],
+        ["launchctl", "bootstrap", domain, str(rig.agents / f"{SIDECAR}.plist")],
         ["launchctl", "bootstrap", domain, str(rig.agents / f"{GATE}.plist")],
         ["launchctl", "bootstrap", domain, str(rig.agents / f"{CAPTURE}.plist")],
     ]
@@ -587,3 +604,104 @@ def test_a_signal_between_the_renames_puts_the_old_app_back(rig: Rig) -> None:
     assert (rig.app / "Contents" / "v1").read_text() == "old"
     assert not Path(old).exists()
     assert not any(c[1] == "bootstrap" for c in rig.launchctl_changes())
+
+
+# --- the second opinion's sidecar (julia-eval DESIGN 9.3.1) ----------------------------------
+
+
+def _mode(rig: Rig) -> str | None:
+    return rig.plist(GATE)["EnvironmentVariables"].get("SEESAW_GATE_SECOND_OPINION")
+
+
+def test_the_sidecar_is_installed_by_default_and_the_gate_shadows(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig)
+    assert done.returncode == 0, done.stderr
+    assert rig.lines("seesaw") == ["seesaw sidecar fetch"]
+    assert rig.plist(SIDECAR)["ProgramArguments"] == [
+        str(rig.support / "venv" / "bin" / "seesaw"),
+        "sidecar",
+        "run",
+        "--llama-server",
+        rig.env["LLAMA_ARG"],
+    ]
+    assert _mode(rig) == "shadow"
+
+
+def test_no_second_opinion_installs_no_sidecar(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig, "--no-second-opinion", "--load")
+    assert done.returncode == 0, done.stderr
+    assert rig.calls("seesaw") == []
+    assert not (rig.agents / f"{SIDECAR}.plist").exists()
+    assert _mode(rig) is None
+    assert not any(SIDECAR in " ".join(c) for c in rig.launchctl_changes())
+
+
+def test_no_second_opinion_removes_an_earlier_sidecar_once_the_gate_stopped_asking(
+    rig: Rig,
+) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    done = _install(rig, "--no-second-opinion", "--load", loaded=f"{GATE} {SIDECAR}")
+    assert done.returncode == 0, done.stderr
+    domain = f"gui/{os.getuid()}"
+    assert rig.lines("launchctl") == [
+        f"launchctl bootout {domain}/{GATE}",
+        f"launchctl bootstrap {domain} {rig.agents}/{GATE}.plist",
+        f"launchctl bootout {domain}/{SIDECAR}",
+        f"launchctl bootstrap {domain} {rig.agents}/{CAPTURE}.plist",
+    ]
+    assert not (rig.agents / f"{SIDECAR}.plist").exists()
+    assert _mode(rig) is None
+
+
+def test_no_second_opinion_without_load_refuses_while_the_sidecar_is_loaded(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    before = _tree(rig.home)
+    done = _install(rig, "--no-second-opinion", loaded=SIDECAR)
+    assert done.returncode == 2
+    assert "--load" in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+    assert rig.calls("uv") == []
+
+
+def test_a_failed_first_fetch_installs_the_rest_with_the_second_opinion_off(rig: Rig) -> None:
+    # After install_venv may have stopped the gate: stopping here would leave it down.
+    rig.fake_app(rig.home / "Applications")
+    rig.env["FAKE_FETCH_EXIT"] = "1"
+    done = _install(rig, "--load", loaded=GATE)
+    assert done.returncode == 1
+    assert "second opinion is off" in done.stderr
+    assert not (rig.agents / f"{SIDECAR}.plist").exists()
+    assert _mode(rig) is None
+    bootstrapped = [c[-1] for c in rig.launchctl_changes() if c[1] == "bootstrap"]
+    assert bootstrapped == [str(rig.agents / f"{a}.plist") for a in (GATE, CAPTURE)]
+
+
+def test_a_failed_later_fetch_keeps_the_installed_sidecar(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    rig.env["FAKE_FETCH_EXIT"] = "1"
+    done = _install(rig)
+    assert done.returncode == 1
+    assert "keeps the model" in done.stderr
+    assert (rig.agents / f"{SIDECAR}.plist").exists()
+    assert _mode(rig) == "shadow"
+
+
+def test_a_missing_llama_server_is_a_warning(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig, "--llama-server", "/nowhere/llama-server")
+    assert done.returncode == 0, done.stderr
+    assert "brew install llama.cpp" in done.stderr
+    quiet = _install(rig, "--llama-server", "/nowhere/llama-server", "--no-second-opinion")
+    assert "llama" not in quiet.stderr
+
+
+def test_llama_server_must_be_an_absolute_path(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig, "--llama-server", "llama-server")
+    assert done.returncode == 1
+    assert "absolute" in done.stderr

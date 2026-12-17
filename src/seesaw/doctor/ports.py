@@ -82,6 +82,18 @@ class SecureInputProbe(Protocol):
     def state(self) -> SecureInputState: ...
 
 
+class Sidecar(Protocol):
+    """The second opinion's model (julia-eval DESIGN 9.3.1). Raises with a message fit to show."""
+
+    def locked_model(self) -> str:
+        """The installed model's alias, once its file matches the locked sha256."""
+        ...
+
+    def served_model(self, url: str) -> str:
+        """The alias the running server gives itself. Asks for its model list, nothing more."""
+        ...
+
+
 class Bus(Protocol):
     """A NATS connection, read-only by construction (no publish, no request)."""
 

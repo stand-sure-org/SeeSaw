@@ -1,23 +1,29 @@
 """The doctor's real probes on macOS: ``codesign``, ``launchctl print``, ``security``,
-``ps`` and the secure-input state. Read-only. Every subprocess goes through ``run``: an argv
-list (no shell), stdin closed, a timeout; a failure to run is a ``ProbeError`` naming only the
-exception type.
+``ps``, the sidecar's model list and the secure-input state. Read-only. Every subprocess goes
+through ``run``: an argv list (no shell), stdin closed, a timeout; a failure to run is a
+``ProbeError`` naming only the exception type.
 """
 
 from __future__ import annotations
 
+import json
 import plistlib
 import re
 import subprocess
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 from seesaw.doctor.ports import AgentState, SecureInputState, Signature, SigningPrereqs
+from seesaw.gate.julia import check_url
+from seesaw.sidecar.model import SidecarError, verify
 
 TIMEOUT_S = 15.0
 """Per subprocess; ``codesign --verify --deep`` walks ~110 Mach-O files."""
 _DETAIL_CHARS = 200
+_REPLY_MAX = 64 * 1024
 
 
 class ProbeError(RuntimeError):
@@ -147,6 +153,36 @@ class MacKeychain:
             g2_intermediate=find.code == 0 and "G2" in find.out,
             leaf_trust_override=override is not None,
         )
+
+
+# --- the sidecar (julia-eval DESIGN 9.3.1) ----------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class LocalSidecar:
+    models: Path
+    timeout_s: float = 5.0
+
+    def locked_model(self) -> str:
+        return verify(self.models).alias
+
+    def served_model(self, url: str) -> str:
+        check_url(url)
+        # No proxy, as for the gate's own client: a system proxy would answer for 127.0.0.1.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(url.rstrip("/") + "/v1/models", timeout=self.timeout_s) as resp:
+                alias = json.loads(resp.read(_REPLY_MAX))["data"][0]["id"]
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise SidecarError(f"HTTP {exc.code}") from None
+        except OSError as exc:
+            raise SidecarError(type(getattr(exc, "reason", exc)).__name__) from None
+        except (ValueError, KeyError, IndexError, TypeError):
+            raise SidecarError("not a model list") from None
+        if not isinstance(alias, str) or not alias.isprintable():
+            raise SidecarError("not a model list")
+        return alias[:_DETAIL_CHARS]
 
 
 # --- secure input --------------------------------------------------------------------------------

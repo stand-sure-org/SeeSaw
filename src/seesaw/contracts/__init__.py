@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import json
 from functools import cache
+
+# False positive: needs Python 3.7+, and SeeSaw requires 3.13.
+# nosemgrep: python.lang.compatibility.python37.python37-compatibility-importlib2
 from importlib.resources import files
 from typing import Any, Literal
 

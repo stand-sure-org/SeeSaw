@@ -28,6 +28,9 @@ import tomllib
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+
+# False positive: needs Python 3.7+, and SeeSaw requires 3.13.
+# nosemgrep: python.lang.compatibility.python37.python37-compatibility-importlib2
 from importlib import resources
 from typing import Any, Literal
 

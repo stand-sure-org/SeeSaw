@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from gate_fakes import raw_event, ulid
 from harness import Server, connect
+from test_julia import FakeJulia, answering
 
 from seesaw.cli import main
 from seesaw.nats.accounts import CAPTURE, GATE
@@ -43,10 +44,10 @@ def _env(server: Server, **extra: str) -> dict[str, str]:
     return env
 
 
-def _spawn(server: Server, log: Path) -> subprocess.Popen[bytes]:
+def _spawn(server: Server, log: Path, **extra: str) -> subprocess.Popen[bytes]:
     return subprocess.Popen(  # noqa: S603 - our own CLI, fixed arguments
         [sys.executable, "-m", "seesaw.cli", "gate", "--url", server.url],
-        env=_env(server),
+        env=_env(server, **extra),
         stdout=subprocess.DEVNULL,
         stderr=log.open("ab"),
     )
@@ -141,6 +142,66 @@ async def test_sigterm_hands_back_held_events_and_a_restart_publishes_them(
     assert server.passwords[GATE.name] not in text
 
 
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+async def test_a_second_opinion_is_asked_and_the_memo_stays_the_rules(
+    server: Server, tmp_path: Path, mode: str
+):
+    """julia-eval DESIGN 9: the real process asks the sidecar and counts it in the heartbeat;
+    the memo is the rules' own (S2b will add the second label in ``on``)."""
+    await _seed(server)  # three terminal events, which the rules are sure of
+    unsure = "some plain words about the plan for next week"
+    cap = await connect(server, CAPTURE)
+    doc = raw_event(
+        4, bundle_id="com.example.notes", app="Notes", adapter="base", title="Plan",
+        document=None, url=None, text=unsure,
+    )  # fmt: skip
+    await cap.nc.jetstream(prefix=CAPTURE.api_prefix, timeout=2).publish(
+        "seesaw.raw.v1.content", json.dumps(doc).encode(), stream="SEESAW_RAW"
+    )
+    await cap.nc.close()
+
+    obs = await connect(server, GATE)
+    beats: list[dict[str, Any]] = []
+
+    async def on_beat(msg) -> None:
+        beats.append(json.loads(msg.data))
+
+    await obs.nc.subscribe(HEALTH_GATE, cb=on_beat)
+    js = obs.nc.jetstream(timeout=2)
+    log = tmp_path / "gate.log"
+    sidecar = FakeJulia(answering({"label": "web_page"}))
+    proc = _spawn(
+        server,
+        log,
+        SEESAW_GATE_SECOND_OPINION=mode,
+        SEESAW_GATE_SECOND_OPINION_URL=sidecar.url,
+        SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS="500",
+    )
+    try:
+
+        async def four_memos() -> bool:
+            return (await js.stream_info(TOPOLOGY.memos.name)).state.messages == 4
+
+        await _wait(four_memos, 20, "four memos")
+        assert await _stop(proc) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        sidecar.close()
+    await asyncio.sleep(0.2)
+    second = {k: v for k, v in beats[-1]["counters"].items() if k.startswith("second_opinion")}
+    assert second == {"second_opinion_asked": 1, "second_opinion_differed": 1}
+    assert [sorted(body["questions"]) for _, body in sidecar.requests] == [["label", "label~rev"]]
+    kv = await js.key_value(TOPOLOGY.payloads.bucket)
+    stored = json.loads((await kv.get(ulid(4))).value)
+    assert stored["classification"]["label"] == "prose"
+    assert stored["classification"]["method"] == "heuristic-v1"
+    await obs.nc.close()
+    text = log.read_text()
+    assert "gate_second_opinion" in text
+    assert unsure not in text
+
+
 def test_unprovisioned_server_exits_1(server: Server, monkeypatch, capsys):
     for k, v in _env(server).items():
         monkeypatch.setenv(k, v)
@@ -159,6 +220,13 @@ def test_invalid_setting_exits_2(monkeypatch, capsys):
     monkeypatch.setenv("SEESAW_GATE_TICK_S", "soon")
     assert main(["gate", "--url", DEAD_URL]) == 2
     assert "SEESAW_GATE_TICK_S" in capsys.readouterr().err
+
+
+def test_a_bad_second_opinion_exits_2_before_connecting(monkeypatch, capsys):
+    monkeypatch.setenv(GATE.auth_env, "x" * 12)
+    monkeypatch.setenv("SEESAW_GATE_SECOND_OPINION", "shadwo")
+    assert main(["gate", "--url", DEAD_URL]) == 2
+    assert "SEESAW_GATE_SECOND_OPINION must be off, shadow or on" in capsys.readouterr().err
 
 
 def test_a_bad_log_level_exits_2_before_connecting(monkeypatch, capsys):

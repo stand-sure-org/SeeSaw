@@ -397,6 +397,19 @@ def test_timeout_raises(server: Callable[[Reply], FakeJulia]) -> None:
         gate.set()
 
 
+def test_a_configured_proxy_never_sees_event_text(
+    server: Callable[[Reply], FakeJulia], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``urllib`` honours proxy settings even for 127.0.0.1; captured text must not follow."""
+    proxy, real = server(answering(TOPS)), server(answering(TOPS))
+    for var in ("http_proxy", "HTTP_PROXY"):
+        monkeypatch.setenv(var, proxy.url)
+    for var in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(var, raising=False)
+    JuliaAnswerer(real.url).answer(state(), QUESTIONS)
+    assert (len(proxy.requests), len(real.requests)) == (0, 1)
+
+
 # --- live (opt-in) ---------------------------------------------------------------------
 
 

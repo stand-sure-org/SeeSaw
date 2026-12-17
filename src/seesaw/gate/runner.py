@@ -86,6 +86,7 @@ class GateRunner:
         config: LoopConfig,
         version: str,
         stats: Callable[[], Mapping[str, int]] | None = None,
+        extra_counters: Callable[[], Mapping[str, int]] | None = None,
     ) -> None:
         self._gate = gate
         self._source = source
@@ -94,6 +95,7 @@ class GateRunner:
         self._cfg = config
         self._version = version
         self._stats = stats
+        self._extra_counters = extra_counters
         self._stop = asyncio.Event()
         self.counters: Counter[str] = Counter()
         self.handled = 0
@@ -164,6 +166,8 @@ class GateRunner:
         """The heartbeat document: metadata and counters only, never captured text."""
         counters = Counter(self._gate.counters)
         counters.update(self.counters)
+        if self._extra_counters is not None:
+            counters.update(self._extra_counters())
         doc: dict[str, object] = {
             "proc": "gate",
             "status": status,

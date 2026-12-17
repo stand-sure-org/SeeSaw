@@ -127,3 +127,61 @@ def test_the_gate_checks_the_url_from_the_environment_and_names_it() -> None:
 def test_a_bad_gate_url_argument_names_the_argument() -> None:
     with pytest.raises(ConfigError, match=r"^--url"):
         GateConfig.from_env({"SEESAW_NATS_GATE_PASSWORD": "pw"}, url="http://example.com")
+
+
+# --- second opinion (julia-eval DESIGN 9.2) --------------------------------------------------
+
+MODE = "SEESAW_GATE_SECOND_OPINION"
+SECOND_URL = "SEESAW_GATE_SECOND_OPINION_URL"
+SECOND_TIMEOUT = "SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS"
+
+
+@pytest.mark.parametrize("extra", [{}, {MODE: ""}, {MODE: "off"}], ids=["unset", "empty", "off"])
+def test_second_opinion_is_off_unless_set(extra: dict[str, str]) -> None:
+    assert GateConfig.from_env(_env(**extra)).second_opinion is None
+
+
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+def test_second_opinion_defaults(mode: str) -> None:
+    second = GateConfig.from_env(_env(**{MODE: mode})).second_opinion
+    assert second is not None
+    assert (second.mode, second.url, second.timeout_ms) == (mode, "http://127.0.0.1:8731", 40)
+
+
+def test_second_opinion_overrides() -> None:
+    env = _env(**{MODE: "on", SECOND_URL: "http://localhost:9000", SECOND_TIMEOUT: "75"})
+    second = GateConfig.from_env(env).second_opinion
+    assert second is not None
+    assert (second.url, second.timeout_ms) == ("http://localhost:9000", 75)
+
+
+@pytest.mark.parametrize(
+    ("var", "value"),
+    [
+        (MODE, "bogus"),
+        (MODE, "ON"),
+        (SECOND_URL, "http://10.0.0.1:8731"),
+        (SECOND_URL, "http://127.0.0.1.example.com"),
+        (SECOND_URL, "file:///etc/passwd"),
+        (SECOND_URL, "http://127.0.0.1:notaport"),
+        (SECOND_TIMEOUT, "0"),
+        (SECOND_TIMEOUT, "501"),
+        (SECOND_TIMEOUT, "fast"),
+    ],
+)
+def test_bad_second_opinion_values_name_the_variable(var: str, value: str) -> None:
+    with pytest.raises(ConfigError, match=rf"^{var}\b"):
+        GateConfig.from_env(_env(**{MODE: "shadow", var: value}))
+
+
+def test_off_ignores_the_other_second_opinion_settings() -> None:
+    """``off`` must always work, whatever else is set."""
+    env = _env(**{MODE: "off", SECOND_URL: "nonsense", SECOND_TIMEOUT: "nonsense"})
+    assert GateConfig.from_env(env).second_opinion is None
+
+
+def test_a_password_in_the_second_opinion_url_is_not_echoed() -> None:
+    secret = secrets.token_urlsafe(12)
+    with pytest.raises(ConfigError) as err:
+        GateConfig.from_env(_env(**{MODE: "on", SECOND_URL: f"http://u:{secret}@10.0.0.1"}))
+    assert secret not in str(err.value)

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import Literal, TypeVar, cast
 
+from seesaw.gate.julia import check_url
 from seesaw.gate.model import ModelConfig
 from seesaw.nats.accounts import GATE
 from seesaw.nats.topology import TOPOLOGY, Topology
@@ -46,6 +47,49 @@ HEARTBEAT_ENV = "SEESAW_GATE_HEARTBEAT_S"
 FETCH_BATCH_ENV = "SEESAW_GATE_FETCH_BATCH"
 SHUTDOWN_ENV = "SEESAW_GATE_SHUTDOWN_S"
 REQUEST_TIMEOUT_ENV = "SEESAW_GATE_REQUEST_TIMEOUT_S"
+SECOND_OPINION_ENV = "SEESAW_GATE_SECOND_OPINION"
+SECOND_OPINION_URL_ENV = "SEESAW_GATE_SECOND_OPINION_URL"
+SECOND_OPINION_TIMEOUT_ENV = "SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS"
+
+DEFAULT_SECOND_OPINION_URL = "http://127.0.0.1:8731"
+DEFAULT_SECOND_OPINION_TIMEOUT_MS = 40
+"""NFR-P8."""
+
+
+@dataclass(frozen=True, slots=True)
+class SecondOpinionConfig:
+    """julia-eval DESIGN 9.2. ``off`` (or unset) is no config at all."""
+
+    mode: Literal["shadow", "on"]
+    url: str = DEFAULT_SECOND_OPINION_URL
+    """Loopback only: the model is sent captured text."""
+    timeout_ms: int = DEFAULT_SECOND_OPINION_TIMEOUT_MS
+    """``on``: the longest the gate waits for an answer. ``shadow`` never waits."""
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> SecondOpinionConfig | None:
+        mode = env.get(SECOND_OPINION_ENV) or "off"
+        if mode == "off":  # nothing else is read, so ``off`` always works
+            return None
+        if mode not in ("shadow", "on"):
+            raise ConfigError(f"{SECOND_OPINION_ENV} must be off, shadow or on")
+        url = env.get(SECOND_OPINION_URL_ENV) or DEFAULT_SECOND_OPINION_URL
+        try:
+            check_url(url)
+        except ValueError as e:
+            raise ConfigError(f"{SECOND_OPINION_URL_ENV} {e}") from None
+        return cls(
+            mode=cast(Literal["shadow", "on"], mode),
+            url=url,
+            timeout_ms=_read(
+                env,
+                SECOND_OPINION_TIMEOUT_ENV,
+                int,
+                DEFAULT_SECOND_OPINION_TIMEOUT_MS,
+                lo=1,
+                hi=500,
+            ),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +104,7 @@ class GateConfig:
     shutdown_timeout_s: float = 10.0
     request_timeout_s: float = 5.0
     """JetStream API calls, KV, memo publish and acks."""
+    second_opinion: SecondOpinionConfig | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], *, url: str | None = None) -> GateConfig:
@@ -78,6 +123,7 @@ class GateConfig:
             request_timeout_s=_read(
                 env, REQUEST_TIMEOUT_ENV, float, 5.0, lo=0.1, hi=MAX_REQUEST_TIMEOUT_S
             ),
+            second_opinion=SecondOpinionConfig.from_env(env),
         )
 
 

@@ -1,4 +1,5 @@
-"""``seesaw gate``: wire the real adapters, the heuristic model and the scrubber, then run.
+"""``seesaw gate``: wire the real adapters, the heuristic model (with an optional second
+opinion, julia-eval DESIGN 9) and the scrubber, then run.
 
 Order at start: check config and timing, load the scrubber (a corrupt rule file fails here,
 before any connection), connect as ``seesaw-gate``, bind the provisioned topology, run.
@@ -17,11 +18,14 @@ import signal
 from nats.aio.client import Client
 
 from seesaw import __version__
-from seesaw.gate.config import GateConfig, check_timing
-from seesaw.gate.model import ModelConfig, heuristic_model
+from seesaw.gate.config import GateConfig, SecondOpinionConfig, check_timing
+from seesaw.gate.heuristic import HeuristicAnswerer
+from seesaw.gate.julia import JuliaAnswerer
+from seesaw.gate.model import DispositionModel, ModelConfig
 from seesaw.gate.nats_ports import SystemClock, nats_ports
 from seesaw.gate.ports import Scrubber
 from seesaw.gate.runner import GateRunner, LoopConfig
+from seesaw.gate.second import SecondOpinionAnswerer
 from seesaw.gate.service import GateService
 from seesaw.log import EVENTS
 from seesaw.nats.accounts import GATE
@@ -48,7 +52,11 @@ FAILED = EVENTS.define(3023, "gate_failed", logging.ERROR, "gate loop failed ({e
 NATS_ERROR = EVENTS.define(3024, "gate_nats_error", logging.WARNING, "NATS error ({error})")
 DISCONNECTED = EVENTS.define(3025, "gate_disconnected", logging.WARNING, "NATS disconnected")
 RECONNECTED = EVENTS.define(3026, "gate_reconnected", logging.INFO, "NATS reconnected")
+SECOND_OPINION = EVENTS.define(3027, "gate_second_opinion", logging.INFO, "second opinion {mode}")
 
+SECOND_OPINION_CALL_TIMEOUT_S = 2.0
+"""Socket timeout of one model call. Longer than any ``on`` deadline: the worker, not the gate,
+waits it out, so a slow model's true latency is seen (julia-eval DESIGN 9.5)."""
 INITIAL_CONNECT_ATTEMPTS = 2
 """Fail fast at start (launchd restarts the gate); once connected, reconnect forever: a NATS
 restart can take over a minute (DESIGN 9.5 measured 68 s)."""
@@ -74,6 +82,18 @@ async def connect(config: GateConfig) -> Client:
     )
 
 
+def second_opinion(config: SecondOpinionConfig | None) -> SecondOpinionAnswerer | None:
+    """The rules plus a model's label on the side, or None when it is off."""
+    if config is None:
+        return None
+    return SecondOpinionAnswerer(
+        HeuristicAnswerer(),
+        JuliaAnswerer(config.url, timeout_s=SECOND_OPINION_CALL_TIMEOUT_S, both_orders=True),
+        mode=config.mode,
+        deadline_s=config.timeout_ms / 1000,
+    )
+
+
 async def serve(
     config: GateConfig,
     *,
@@ -94,11 +114,14 @@ async def serve(
 
     nc = await connect(config)
     code = 0
+    second = second_opinion(config.second_opinion)
+    if second is not None and config.second_opinion is not None:
+        SECOND_OPINION(log, mode=config.second_opinion.mode)
     try:
         ports = await nats_ports(nc, topology, request_timeout_s=config.request_timeout_s)
         clock = SystemClock()
         gate = GateService(
-            model=heuristic_model(model_config),
+            model=DispositionModel(second or HeuristicAnswerer(), model_config),
             store=ports.store,
             publisher=ports.publisher,
             scrubber=scrubber,
@@ -117,9 +140,12 @@ async def serve(
             ),
             version=__version__,
             stats=lambda: {"reconnects": int(nc.stats["reconnects"])},
+            extra_counters=second.counters if second is not None else None,
         )
         code = await _run(runner, config, topology, scrubber.version, install_signals)
     finally:
+        if second is not None:
+            second.close()
         await close(nc)
     STOPPED(log, code=code)
     return code

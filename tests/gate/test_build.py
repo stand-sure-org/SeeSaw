@@ -7,7 +7,15 @@ import json
 import pytest
 from gate_fakes import FIXTURES, fixture
 
-from seesaw.contracts.models import Classification, Crop, Memo, Payload, RawEvent, Redaction
+from seesaw.contracts.models import (
+    Classification,
+    Crop,
+    Memo,
+    Payload,
+    RawEvent,
+    Redaction,
+    SecondOpinion,
+)
 from seesaw.gate.build import (
     MAX_PAYLOAD_BYTES,
     PREVIEW_CHARS,
@@ -20,9 +28,12 @@ from seesaw.gate.build import (
 SCENARIOS = sorted(p.name for p in FIXTURES.iterdir() if p.is_dir() and p.name != "forward-compat")
 
 
-def _build_like_fixture(scenario: str) -> bytes:
+def _build_like_fixture(scenario: str, **second: object) -> bytes:
     raw = RawEvent.model_validate(fixture(scenario, "raw"))
     want = fixture(scenario, "payload")
+    said = want.get("second_opinion")
+    if said is not None:
+        said = {**said, **second}
     return build_payload(
         raw,
         raw_seq=want["lineage"]["raw_seq"],
@@ -33,6 +44,7 @@ def _build_like_fixture(scenario: str) -> bytes:
         decision_ms=want["gate"]["decision_ms"],
         scrubber=want["privacy"]["scrubber"],
         redactions=[Redaction.model_validate(r) for r in raw.model_dump()["privacy"]["redactions"]],
+        second_opinion=SecondOpinion.model_validate(said) if said else None,
     )
 
 
@@ -86,6 +98,24 @@ def test_memo_is_built_only_from_the_payload():
     assert a.pop("ts_ms") != b.pop("ts_ms")
     assert a == b
     assert a["related_id"] == json.loads(payload)["lineage"]["related_id"]
+
+
+def test_an_agreeing_second_opinion_is_in_the_payload_only():
+    """A memo reader sees exactly the memo there would be without a second model."""
+    payload = _build_like_fixture("second-opinion", label="prose")
+    assert json.loads(payload)["second_opinion"]["label"] == "prose"
+    memo = json.loads(memo_from_payload(payload, now_ms=1).data)
+    assert "alt_classification" not in memo
+
+
+def test_a_consumer_that_ignores_the_second_label_sees_todays_memo():
+    both = json.loads(memo_from_payload(_build_like_fixture("second-opinion"), now_ms=1).data)
+    plain_payload = json.loads(_build_like_fixture("second-opinion"))
+    del plain_payload["second_opinion"]
+    plain = json.loads(memo_from_payload(json.dumps(plain_payload).encode(), now_ms=1).data)
+    assert both.pop("alt_classification") == "form_or_chat"
+    del both["payload_bytes"], plain["payload_bytes"]
+    assert both == plain
 
 
 def test_oversized_text_is_truncated_to_fit_the_payload_limit():

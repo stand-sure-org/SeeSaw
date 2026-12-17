@@ -12,7 +12,14 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 ULID_PATTERN = r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$"
 
@@ -43,6 +50,16 @@ Label = Literal[
     "visual_only",
     "other",
 ]
+
+
+def _not_null(value: object) -> object:
+    if value is None:
+        raise ValueError("absent, never null")
+    return value
+
+
+ABSENT_NOT_NULL = BeforeValidator(_not_null)
+"""For an optional field that is left out rather than sent as null (None only as the default)."""
 
 
 class _Strict(BaseModel):
@@ -169,6 +186,17 @@ class Classification(_Strict):
     scores: dict[str, Probability]
 
 
+class SecondOpinion(_Strict):
+    """What a model answered where the rules were unsure (julia-eval DESIGN 9.2)."""
+
+    label: Label
+    confidence: Probability
+    method: Annotated[str, StringConstraints(min_length=1, max_length=128)]
+    """The model that answered: ``<Hugging Face repo>@<commit>``."""
+    scores: dict[str, Probability]
+    decision_ms: Annotated[int, Field(ge=0)]
+
+
 class PayloadGate(_Strict):
     decision: Literal["publish"]
     aggregate_count: Annotated[int, Field(ge=1)]
@@ -197,6 +225,7 @@ class Payload(_Strict):
     content: Content | None
     crop: Crop | None
     classification: Classification
+    second_opinion: Annotated[SecondOpinion | None, ABSENT_NOT_NULL] = None
     gate: PayloadGate
     privacy: PayloadPrivacy
     lineage: Lineage
@@ -224,6 +253,7 @@ class Memo(_Strict):
     app: Name
     bundle_id: Name
     classification: Label
+    alt_classification: Annotated[Label | None, ABSENT_NOT_NULL] = None
     confidence: Probability
     preview: Annotated[str, StringConstraints(max_length=160)] | None
     aggregate_count: Annotated[int, Field(ge=1)]
@@ -239,4 +269,10 @@ class Memo(_Strict):
     @model_validator(mode="after")
     def _related(self) -> Memo:
         _related_only_on_visual(self.event_type, self.related_id)
+        return self
+
+    @model_validator(mode="after")
+    def _alt_differs(self) -> Memo:
+        if self.alt_classification == self.classification:
+            raise ValueError("alt_classification is present only when it differs")
         return self

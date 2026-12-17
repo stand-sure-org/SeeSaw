@@ -220,7 +220,9 @@ class GateService:
                 winner.event,
                 winner.redactions,
                 raw_seq=winner.delivery.stream_seq,
-                decision=Publish(release.classification, release.related_id),
+                decision=Publish(
+                    release.classification, release.related_id, release.second_opinion
+                ),
                 aggregate_count=release.aggregate_count,
                 decision_ms=winner.decision_ms,
             )
@@ -293,6 +295,7 @@ class GateService:
             decision_ms=decision_ms,
             scrubber=self._scrubber.version,
             redactions=redactions,
+            second_opinion=decision.second_opinion,
         )
         if not await self._store.create(event.id, payload):
             payload = await self._store.get(event.id) or payload  # the stored payload wins

@@ -102,6 +102,15 @@ def label(memo: Mapping[str, Any]) -> str:
     return value if value in KNOWN_LABELS else "other"
 
 
+def alt_label(memo: Mapping[str, Any]) -> str | None:
+    """A second model's label where it differs from ``label``, else None. Neither is marked as
+    right; a consumer may use both, or ignore this one."""
+    value = memo.get("alt_classification")
+    if value is None:
+        return None
+    return value if value in KNOWN_LABELS else "other"
+
+
 def split_payload_ref(ref: str) -> tuple[str, str]:
     """``payload_ref`` is ``<bucket>/<key>``."""
     bucket, sep, key = ref.partition("/")
@@ -191,6 +200,10 @@ class Hydrated:
     @property
     def label(self) -> str:
         return label(self.memo)
+
+    @property
+    def alt_label(self) -> str | None:
+        return alt_label(self.memo)
 
 
 async def hydrate(

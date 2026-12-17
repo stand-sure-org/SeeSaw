@@ -21,12 +21,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import count
 from typing import Literal
 
-from seesaw.contracts.models import Classification, RawEvent
+from seesaw.contracts.models import Classification, RawEvent, SecondOpinion
 from seesaw.gate.heuristic import HeuristicAnswerer
 from seesaw.gate.ports import Decision, Drop, Hold, Publish, Release
 from seesaw.gate.questions import QUESTIONS, Answer, Answerer, GateState
@@ -67,6 +67,7 @@ class _Bucket:
     """Winner promised by an earlier release whose store failed (see ``decide``)."""
     ids: list[str] = field(default_factory=list)
     classifications: dict[str, Classification] = field(default_factory=dict)
+    second_opinions: dict[str, SecondOpinion | None] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -74,6 +75,7 @@ class _Parked:
     related_raw_id: str
     deadline_ms: int
     classification: Classification
+    second_opinion: SecondOpinion | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,9 +95,18 @@ class DispositionModel:
     Not thread-safe; the gate calls ``decide`` and ``tick`` from one task (DESIGN 8).
     """
 
-    def __init__(self, answerer: Answerer | None = None, config: ModelConfig | None = None) -> None:
+    def __init__(
+        self,
+        answerer: Answerer | None = None,
+        config: ModelConfig | None = None,
+        *,
+        second_opinion: Callable[[], SecondOpinion | None] = lambda: None,
+    ) -> None:
+        """``second_opinion``: the one on the event ``answerer`` answered last, if any. It is
+        carried with the event and decides nothing."""
         self._answerer: Answerer = answerer or HeuristicAnswerer()
         self._cfg = config or ModelConfig()
+        self._second_opinion = second_opinion
         self._serial = count()
         self._last: OrderedDict[tuple[str, int], _Seen] = OrderedDict()
         self._seen: OrderedDict[str, tuple[int, str]] = OrderedDict()
@@ -131,6 +142,7 @@ class DispositionModel:
         self._remember_window(key, event)
 
         answers = self._answerer.answer(state, QUESTIONS)
+        second = self._second_opinion()
         disposition = answers["disposition"]["choice"]
         if disposition == "drop" and not retry:
             if state.duplicate:
@@ -144,7 +156,7 @@ class DispositionModel:
         classification = self._classification(answers["label"])
         if disposition == "publish":
             self._put(event.id, now_ms, "published", event.id)
-            return Publish(classification)
+            return Publish(classification, second_opinion=second)
 
         # A retry of a released member keeps the winner that release promised (a visual may
         # already name it), in a bucket of its own that fresh events cannot join.
@@ -152,6 +164,7 @@ class DispositionModel:
         bucket = self._bucket_for(event, now_ms, pinned)
         bucket.ids.append(event.id)
         bucket.classifications[event.id] = classification
+        bucket.second_opinions[event.id] = second
         self._put(event.id, now_ms, "pending")
         return Hold()
 
@@ -174,6 +187,7 @@ class DispositionModel:
                     held_ids=tuple(bucket.ids),
                     aggregate_count=len(bucket.ids),
                     classification=bucket.classifications[winner],
+                    second_opinion=bucket.second_opinions[winner],
                 )
             )
 
@@ -188,6 +202,7 @@ class DispositionModel:
                     held_ids=(vid,),
                     aggregate_count=1,
                     classification=parked.classification,
+                    second_opinion=parked.second_opinion,
                     related_id=memo_id,
                 )
             )
@@ -215,17 +230,18 @@ class DispositionModel:
         answers = self._answerer.answer(
             GateState(event, duplicate=False, window_changed=True, text_changed=True), QUESTIONS
         )
+        second = self._second_opinion()
         # Visual events are never dropped, deduped or aggregated, whatever the answerer says.
         classification = self._classification(answers["label"])
         if event.related_id is None:
-            return Publish(classification)
+            return Publish(classification, second_opinion=second)
         state, memo_id = self._resolve(event.related_id)
         if state == "pending":
             self._parked[event.id] = _Parked(
-                event.related_id, now_ms + self._cfg.park_ms, classification
+                event.related_id, now_ms + self._cfg.park_ms, classification, second
             )
             return Hold()
-        return Publish(classification, related_id=memo_id)
+        return Publish(classification, related_id=memo_id, second_opinion=second)
 
     # --- state helpers -----------------------------------------------------------------------
 

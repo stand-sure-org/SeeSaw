@@ -157,7 +157,7 @@ async def test_a_second_opinion_is_asked_and_the_memo_stays_the_rules(
     server: Server, tmp_path: Path, mode: str
 ):
     """julia-eval DESIGN 9: the real process asks the sidecar and counts it in the heartbeat;
-    the memo is the rules' own (S2b will add the second label in ``on``)."""
+    the memo's label is the rules' own. Only ``on`` adds the second one, beside it."""
     await _seed(server)  # three terminal events, which the rules are sure of
     unsure = "some plain words about the plan for next week"
     cap = await connect(server, CAPTURE)
@@ -214,6 +214,15 @@ async def test_a_second_opinion_is_asked_and_the_memo_stays_the_rules(
     stored = json.loads((await kv.get(ulid(4))).value)
     assert stored["classification"]["label"] == "prose"
     assert stored["classification"]["method"] == "heuristic-v1"
+    memos = [json.loads((await js.get_msg(TOPOLOGY.memos.name, seq=s)).data) for s in (1, 2, 3, 4)]
+    alt = {m["id"]: m["alt_classification"] for m in memos if "alt_classification" in m}
+    assert next(m for m in memos if m["id"] == ulid(4))["classification"] == "prose"
+    if mode == "on":
+        assert stored["second_opinion"]["label"] == "web_page"
+        assert alt == {ulid(4): "web_page"}
+    else:
+        assert "second_opinion" not in stored
+        assert alt == {}
     await obs.nc.close()
     text = log.read_text()
     assert "gate_second_opinion" in text

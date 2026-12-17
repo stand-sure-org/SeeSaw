@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from queue import Empty, Full, Queue
 from typing import Literal, Protocol
 
+from seesaw.contracts.models import SecondOpinion
 from seesaw.gate.julia import CallStats
 from seesaw.gate.questions import Answer, Answerer, GateState, Question
 
@@ -31,6 +32,8 @@ BELOW = 0.7
 DEADLINE_S = 0.04
 """NFR-P8."""
 QUEUE_MAX = 32
+METHOD_MAX = 128
+"""The contract's limit on ``second_opinion.method``; a longer model name is cut."""
 
 
 class SecondModel(Answerer, Protocol):
@@ -41,14 +44,6 @@ class SecondModel(Answerer, Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class Opinion:
-    answer: Answer
-    method: str
-    """The server's ``model`` string, so a swapped model shows in the data."""
-    elapsed_ms: float
-
-
-@dataclass(frozen=True, slots=True)
 class Asked:
     """What the log is told about one question put to the model: no captured text."""
 
@@ -56,7 +51,7 @@ class Asked:
     bundle_id: str
     mode: Mode
     rules: Answer
-    opinion: Opinion | None
+    opinion: SecondOpinion | None
     error: str | None
     """Exception type names only: a message can repeat what the server sent."""
     elapsed_ms: float
@@ -78,7 +73,7 @@ class _Job:
     done: threading.Event = field(default_factory=threading.Event)
     abandoned: bool = False
     """``on`` gave up waiting: already counted as an error, and nobody reads the answer."""
-    opinion: Opinion | None = None
+    opinion: SecondOpinion | None = None
 
 
 class SecondOpinionAnswerer:
@@ -100,7 +95,7 @@ class SecondOpinionAnswerer:
         self._below = below
         self._deadline_s = deadline_s
         self._log = log
-        self.last_opinion: Opinion | None = None
+        self.last_opinion: SecondOpinion | None = None
         """``on`` only: the opinion on the event ``answer`` was last called with."""
         self._lock = threading.Lock()  # guards the counts, _pending and every job's fields
         self._counts: Counter[str] = Counter()
@@ -163,7 +158,7 @@ class SecondOpinionAnswerer:
         # A dropped event gets no memo, so a second label has nowhere to go.
         return "disposition" not in answers or answers["disposition"]["choice"] != "drop"
 
-    def _wait_for(self, job: _Job) -> Opinion | None:
+    def _wait_for(self, job: _Job) -> SecondOpinion | None:
         # Busy with an earlier, late call: queueing behind it would miss the deadline anyway.
         if not self.idle or not self._submit(job):
             self._count("dropped")
@@ -196,17 +191,17 @@ class SecondOpinionAnswerer:
             opinion, error = None, None
             started = time.perf_counter()
             try:
-                opinion = self._ask(job)
+                opinion, elapsed_ms = self._ask(job)
             except Exception as exc:  # whatever the model did, the next event still gets asked
                 error = _type_names(exc)
-            elapsed_ms = (time.perf_counter() - started) * 1000
+                elapsed_ms = (time.perf_counter() - started) * 1000
             with self._lock:
                 self._pending -= 1
                 if not job.abandoned:
                     job.opinion = opinion
                     if opinion is None:
                         self._counts["error"] += 1
-                    elif opinion.answer["choice"] != job.rules["choice"]:
+                    elif opinion.label != job.rules["choice"]:
                         self._counts["differed"] += 1
                 late = job.abandoned
                 job.done.set()
@@ -221,23 +216,30 @@ class SecondOpinionAnswerer:
                             rules=job.rules,
                             opinion=opinion,
                             error=error,
-                            elapsed_ms=opinion.elapsed_ms if opinion else elapsed_ms,
+                            elapsed_ms=elapsed_ms,
                             late=late,
                         )
                     )
                 except Exception:  # a full disk must not stop the worker
                     self._count("log_error")
 
-    def _ask(self, job: _Job) -> Opinion:
+    def _ask(self, job: _Job) -> tuple[SecondOpinion, float]:
+        """The answer in contract form and its latency. Checked here, on the worker: an answer
+        the contract rejects is an error like any other, never a payload that cannot be stored."""
         started = time.perf_counter()
         answer = self._second.answer(job.state, {"label": job.question})["label"]
         measured_ms = (time.perf_counter() - started) * 1000
         call = self._second.last_call
-        return Opinion(
-            answer=answer,
-            method=(call.model if call else "") or self._second.method,
-            elapsed_ms=call.elapsed_ms if call else measured_ms,
+        elapsed_ms = call.elapsed_ms if call else measured_ms
+        opinion = SecondOpinion(
+            label=answer["choice"],  # type: ignore[arg-type]
+            confidence=round(answer["confidence"], 4),
+            # The server's ``model`` string, so a swapped model shows in the data.
+            method=((call.model if call else "") or self._second.method)[:METHOD_MAX],
+            scores={k: round(v, 4) for k, v in answer["probabilities"].items()},
+            decision_ms=round(elapsed_ms),
         )
+        return opinion, elapsed_ms
 
 
 def _type_names(exc: Exception) -> str:

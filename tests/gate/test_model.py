@@ -7,6 +7,7 @@ from typing import Any
 
 from gate_fakes import event, ulid
 
+from seesaw.contracts.models import SecondOpinion
 from seesaw.gate.heuristic import HeuristicAnswerer
 from seesaw.gate.model import DispositionModel, ModelConfig, heuristic_model
 from seesaw.gate.ports import Drop, Hold, Publish, Release
@@ -289,3 +290,71 @@ def test_self_alias_resolves_to_null() -> None:
     m = heuristic_model()
     m._put(ulid(1), T0, "alias", ulid(1))
     assert m.resolve(ulid(1)) is None
+
+
+# --- second opinion (julia-eval DESIGN 9.2): carried with its own event, decides nothing --------
+
+
+class Opined:
+    """The heuristic, plus an opinion named after each event's number; none for ``silent``."""
+
+    method = "heuristic-v1"
+
+    def __init__(self, *silent: int, publish: bool = False) -> None:
+        self.silent = {ulid(n) for n in silent}
+        self.publish = publish
+        self.last: SecondOpinion | None = None
+
+    def answer(self, state: GateState, questions: Mapping[str, Question]) -> Mapping[str, Answer]:
+        self.last = None if state.event.id in self.silent else opinion_on(state.event.id)
+        answers = dict(HeuristicAnswerer().answer(state, questions))
+        if self.publish:
+            answers["disposition"] = {**answers["disposition"], "choice": "publish"}
+        return answers
+
+
+def opinion_on(raw_id: str) -> SecondOpinion:
+    return SecondOpinion(label="code", confidence=0.8, method=raw_id, scores={}, decision_ms=1)
+
+
+def opined(*silent: int, publish: bool = False) -> DispositionModel:
+    answerer = Opined(*silent, publish=publish)
+    return DispositionModel(answerer, second_opinion=lambda: answerer.last)
+
+
+def test_an_aggregate_takes_the_winners_second_opinion() -> None:
+    m = opined()
+    m.decide(text(1), T0)
+    m.decide(text(2), T0 + 1000)
+    m.decide(text(3, title="another window"), T0 + 2000)
+    first, other = m.tick(T0 + 7000)
+    assert (first.winner_id, first.second_opinion) == (ulid(2), opinion_on(ulid(2)))
+    assert other.second_opinion == opinion_on(ulid(3))
+
+
+def test_a_winner_without_a_second_opinion_does_not_borrow_one() -> None:
+    m = opined(2)
+    m.decide(text(1), T0)
+    m.decide(text(2), T0 + 1000)
+    (release,) = m.tick(T0 + 5000)
+    assert (release.winner_id, release.second_opinion) == (ulid(2), None)
+
+
+def test_a_published_event_carries_its_second_opinion() -> None:
+    decision = opined(publish=True).decide(text(1), T0)
+    assert isinstance(decision, Publish)
+    assert decision.second_opinion == opinion_on(ulid(1))
+
+
+def test_a_visual_event_carries_its_second_opinion() -> None:
+    m = opined()
+    alone = m.decide(visual(1, None), T0)
+    assert isinstance(alone, Publish)
+    assert alone.second_opinion == opinion_on(ulid(1))
+    m.decide(text(2), T0)
+    assert m.decide(visual(3, 2), T0 + 10) == Hold()
+    _, parked = m.tick(T0 + 5000)
+    assert (parked.winner_id, parked.second_opinion) == (ulid(3), opinion_on(ulid(3)))
+    late = m.decide(visual(4, 2), T0 + 5001)
+    assert isinstance(late, Publish)
+    assert (late.related_id, late.second_opinion) == (ulid(2), opinion_on(ulid(4)))

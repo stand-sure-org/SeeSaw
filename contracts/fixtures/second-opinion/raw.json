@@ -1,0 +1,43 @@
+{
+  "schema": "seesaw.raw/1",
+  "id": "01M8XKQ4S0B7N2V9D3F5H8K1MW",
+  "ts_ms": 1796290000000,
+  "event_type": "content",
+  "app": {
+    "bundle_id": "com.example.notes",
+    "name": "Notes",
+    "pid": 933
+  },
+  "window": {
+    "title": "Follow-ups",
+    "document": null,
+    "url": null,
+    "private": false
+  },
+  "adapter": {
+    "id": "base",
+    "version": "1.0.0"
+  },
+  "text": {
+    "value": "Could you send me the revised numbers before Thursday? I want to go over them with Sam first.",
+    "source": "focused_value",
+    "truncated": false,
+    "chars": 93
+  },
+  "ax": {
+    "health": "ok",
+    "reasons": [],
+    "elapsed_ms": 48,
+    "nodes_visited": 22
+  },
+  "crop_ref": null,
+  "privacy": {
+    "secure_input": false,
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-2"
+  },
+  "capture": {
+    "version": "0.1.0",
+    "debounced_from": 1
+  }
+}

@@ -1,11 +1,11 @@
 # Plan: J1 labelling and evaluation
 
-**Version:** 0.7 (S2 done)
+**Version:** 0.8 (S2b done)
 **Date:** 2026-12-17
-**Changes:** v0.7: S2 done. v0.6: S1 done. v0.5: PR #68 review: S1 gains the off-path worker and deadline (3 to 5), S3 the pinned download (3 to 5), S2b the contract rules; total 17. v0.4: Q9-Q12 answered (DECISION O11); S2b adds the additive `/1` fields for `on`; total 13. v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
+**Changes:** v0.8: S2b done. v0.7: S2 done. v0.6: S1 done. v0.5: PR #68 review: S1 gains the off-path worker and deadline (3 to 5), S3 the pinned download (3 to 5), S2b the contract rules; total 17. v0.4: Q9-Q12 answered (DECISION O11); S2b adds the additive `/1` fields for `on`; total 13. v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
 
 **Status (2026-12-16):** J1.1 done (PR #66). Sibling screen done (DECISION v0.6): no model
-replaces the rules. J1.3-J1.7 superseded. S1 and S2 done (2026-12-17). Next: S2b.
+replaces the rules. J1.3-J1.7 superseded. S1, S2 and S2b done (2026-12-17). Next: S3.
 
 | # | Increment | Pts | Owner | Done when |
 |---|---|---:|---|---|

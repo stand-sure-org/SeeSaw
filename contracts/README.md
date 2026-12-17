@@ -110,6 +110,11 @@ delivery.
 3. Treat unknown `classification` values as `other` (likewise `content.text_source` in
    payloads). `other` is a real label for `classification`; for `text_source` it is a
    consumer-side placeholder that SeeSaw never emits, so don't expect it in the enum.
+   `alt_classification` is optional: a second model's label, present only when the rules were
+   unsure and the model disagreed. Neither label is marked as right. Use both, or ignore it:
+   `classification` means what it always did. Absent, never null; unknown values as above. The
+   payload's `second_opinion` has the model's name, confidence and scores, also when the
+   labels agree. SeeSaw sends neither unless its owner turns that on.
 4. Fetch the full context with a KV get on `payload_ref` (`<bucket>/<key>`). **Not found is
    normal**: payloads expire after 24 h (`expires_at_ms`).
 5. `related_id`, when non-null (visual memos only), names another published memo/payload;
@@ -170,7 +175,7 @@ fnox exec -- python contracts/consumer/sample_consumer.py   # SEESAW_NATS_URL op
 | `read_crop(js, ref)` | a crop by direct gets, size and SHA-256 checked; None when expired |
 | `close(nc)` | flush and close, never drain |
 
-It restates SeeSaw's names and the v1 policy (`should_handle`, `label`) instead of importing
+It restates SeeSaw's names and the v1 policy (`should_handle`, `label`, `alt_label`) instead of importing
 `seesaw`; SeeSaw's tests check them against the source of truth, and
 `tests/integration/test_h1_handoff.py` runs it against a real gate on an ephemeral
 nats-server: raw events in, memo received, payload and expiry hydrated, crop read, every memo

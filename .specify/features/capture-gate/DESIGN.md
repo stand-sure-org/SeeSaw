@@ -933,6 +933,8 @@ Value is UTF-8 JSON <= 64 KiB (well under the 1 MiB KV limit; gate truncates exc
 
 `crop` when present: `{ "ref": "obj://SEESAW_CROPS/<ulid>.jpg", "mime": "image/jpeg", "width": 1600, "height": 900, "bytes": 212345 }`.
 
+`second_opinion` (optional, absent rather than null; additive within `/1`) is what a second model answered where the rules were unsure, also when the labels agree: `{ "label": "form_or_chat", "confidence": 0.81, "method": "ggml-org/Julia-1-GGUF@0123456789ab", "scores": { ... }, "decision_ms": 9 }`. Only the gate's `on` mode adds it (julia-eval DESIGN 9.2).
+
 ### 7.3 Memo (gate -> consumers) `seesaw.memo/1`
 
 Subject `seesaw.memo.v1.<event_type>.<app_slug>` (`app_slug` = last bundle-id token, lowercase `[a-z0-9-]`, else `unknown`). Core-NATS consumers can filter by wildcard; JetStream stream `SEESAW_MEMOS` retains 24 h.
@@ -948,7 +950,7 @@ Subject `seesaw.memo.v1.<event_type>.<app_slug>` (`app_slug` = last bundle-id to
   "gate": { "method": "heuristic-v1", "decision": "publish" } }
 ```
 
-Field rules: `preview` <= 160 chars, already scrubbed, may be null; `related_id` (optional, nullable ULID string) mirrors the payload's `lineage.related_id` and is non-null only on `visual` memos (additive within `/1`, see 7.4); `confidence` in [0,1]; `payload_ref` = `<bucket>/<key>` (consumers use KV get on bucket `ax_contexts`); `classification` enum below; `event_type` enum above.
+Field rules: `preview` <= 160 chars, already scrubbed, may be null; `related_id` (optional, nullable ULID string) mirrors the payload's `lineage.related_id` and is non-null only on `visual` memos (additive within `/1`, see 7.4); `alt_classification` (optional, absent rather than null; additive within `/1`) is a second model's label, present only when it differs from `classification`; `confidence` in [0,1]; `payload_ref` = `<bucket>/<key>` (consumers use KV get on bucket `ax_contexts`); `classification` enum below; `event_type` enum above.
 
 Classification labels v1 (known values; extensible within `/1`, see 7.4): `error_output`, `code`, `terminal_output`, `web_page`, `prose`, `form_or_chat`, `visual_only`, `other`.
 

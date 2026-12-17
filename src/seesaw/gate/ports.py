@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from seesaw.contracts.models import Classification, Crop, RawEvent
+from seesaw.contracts.models import Classification, Crop, RawEvent, SecondOpinion
 
 
 class Delivery(Protocol):
@@ -74,6 +74,7 @@ class Clock(Protocol):
 class Publish:
     classification: Classification
     related_id: str | None = None
+    second_opinion: SecondOpinion | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +104,8 @@ class Release:
     aggregate_count: int
     classification: Classification
     related_id: str | None = None
+    second_opinion: SecondOpinion | None = None
+    """On the winner, like ``classification``."""
 
 
 class DecisionModel(Protocol):

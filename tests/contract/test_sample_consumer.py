@@ -129,6 +129,7 @@ def test_policy_agrees_with_the_reference_policy(path: Path):
     assert sc.should_handle(memo) == policy.should_handle(memo)
     if policy.should_handle(memo):
         assert sc.label(memo) == policy.label(memo)
+        assert sc.alt_label(memo) == policy.alt_label(memo)
 
 
 def test_policy_on_other_majors_and_unknown_values():
@@ -190,6 +191,7 @@ async def test_hydrate_returns_the_payload_and_its_expiry():
     assert h.expires_at_ms == payload["expires_at_ms"] == memo["expires_at_ms"]
     assert h.expires_in_ms == memo["expires_at_ms"] - memo["ts_ms"]
     assert h.label == "web_page"
+    assert h.alt_label is None
 
 
 async def test_a_payload_found_after_its_advertised_expiry_is_still_returned():

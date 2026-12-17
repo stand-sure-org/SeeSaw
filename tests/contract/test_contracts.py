@@ -118,10 +118,12 @@ def test_fixture_pack_has_the_plan_scenarios():
         "aggregate",
         "visual-related",
         "visual-unrelated",
+        "second-opinion",
     }
     assert {p.name for p in FORWARD_COMPAT} >= {
         "memo-extra-field-future-label.json",
         "memo-unknown-event-type.json",
+        "memo-future-alt-label.json",
     }
 
 
@@ -239,6 +241,19 @@ INVALID = [
     ("payload", "crop", "crop.ref", "obj://OTHER/01M8XKMJ08Z1HH6D85V2GGMJPE.jpg"),
     ("payload", "crop", "crop.width", 0),
     ("payload", "typical", "lineage", _DELETE),
+    # The second opinion is absent, never null (julia-eval DESIGN 9.2).
+    ("memo", "second-opinion", "alt_classification", None),
+    ("memo", "second-opinion", "alt_classification", "brand_new"),
+    ("payload", "second-opinion", "second_opinion", None),
+    ("payload", "second-opinion", "second_opinion.label", "brand_new"),
+    ("payload", "second-opinion", "second_opinion.label", None),
+    ("payload", "second-opinion", "second_opinion.confidence", 1.1),
+    ("payload", "second-opinion", "second_opinion.scores", {"prose": 1.1}),
+    ("payload", "second-opinion", "second_opinion.method", "m" * 129),
+    ("payload", "second-opinion", "second_opinion.method", ""),
+    ("payload", "second-opinion", "second_opinion.decision_ms", -1),
+    ("payload", "second-opinion", "second_opinion.decision_ms", _DELETE),
+    ("payload", "second-opinion", "second_opinion.extra", 1),
     ("raw-event", "typical", "ax.health", "fine"),
     ("raw-event", "typical", "privacy.redactions", [{"rule": "github-pat", "count": 0}]),
     ("raw-event", "typical", "app.pid", 0),
@@ -288,6 +303,27 @@ def test_related_id_is_optional_within_v1():
     assert _producer_ok("memo", memo)
     assert _consumer_ok("memo", memo)
     assert _model_ok("memo", memo)
+
+
+@pytest.mark.parametrize(
+    ("name", "field"), [("memo", "alt_classification"), ("payload", "second_opinion")]
+)
+def test_the_second_opinion_is_optional_within_v1(name, field):
+    doc = _set(_triple("second-opinion")[name], field, _DELETE)
+    assert _producer_ok(name, doc)
+    assert _consumer_ok(name, doc)
+    assert _model_ok(name, doc)
+
+
+def test_the_second_label_is_on_the_memo_only_when_it_differs():
+    memo = _triple("second-opinion")["memo"]
+    assert not _model_ok("memo", _set(memo, "alt_classification", memo["classification"]))
+
+
+def test_the_payload_schema_takes_a_future_second_label_from_consumers_view_only():
+    doc = _set(_triple("second-opinion")["payload"], "second_opinion.label", "brand_new")
+    assert _consumer_ok("payload", doc)
+    assert not _producer_ok("payload", doc)
 
 
 @pytest.mark.parametrize("name", NAMES)
@@ -384,3 +420,12 @@ def test_consumer_policy_result_is_known_or_other_sentinel(kind, value):
 def test_consumer_policy_rejects_other_majors():
     memo = dict(_triple("typical")["memo"], schema="seesaw.memo/2")
     assert not policy.should_handle(memo)
+
+
+def test_consumer_policy_alt_label():
+    assert policy.alt_label(_triple("typical")["memo"]) is None
+    assert policy.alt_label(_triple("second-opinion")["memo"]) == "form_or_chat"
+    future = _load(FIXTURES / "forward-compat" / "memo-future-alt-label.json")
+    assert policy.should_handle(future)
+    assert policy.alt_label(future) == "other"
+    assert policy.label(future) == "prose"  # the first label is untouched

@@ -50,6 +50,10 @@
     "classification": {
       "$ref": "#/$defs/label"
     },
+    "alt_classification": {
+      "description": "Optional (additive within /1). A second model's label, present only when it differs from classification; neither is marked as right. Absent, never null.",
+      "$ref": "#/$defs/label"
+    },
     "confidence": {
       "type": "number",
       "minimum": 0,

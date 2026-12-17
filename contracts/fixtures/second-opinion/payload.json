@@ -1,0 +1,70 @@
+{
+  "schema": "seesaw.payload/1",
+  "id": "01M8XKQ4S0B7N2V9D3F5H8K1MW",
+  "ts_ms": 1796290000000,
+  "event_type": "content",
+  "source": {
+    "app": "Notes",
+    "bundle_id": "com.example.notes",
+    "adapter": "base@1.0.0"
+  },
+  "window": {
+    "title": "Follow-ups",
+    "document": null,
+    "url": null
+  },
+  "content": {
+    "text": "Could you send me the revised numbers before Thursday? I want to go over them with Sam first.",
+    "text_source": "focused_value",
+    "truncated": false,
+    "word_count": 18
+  },
+  "crop": null,
+  "classification": {
+    "label": "prose",
+    "confidence": 0.6,
+    "method": "heuristic-v1",
+    "scores": {
+      "error_output": 0.0571,
+      "code": 0.0571,
+      "terminal_output": 0.0571,
+      "web_page": 0.0571,
+      "prose": 0.6,
+      "form_or_chat": 0.0571,
+      "visual_only": 0.0571,
+      "other": 0.0571
+    }
+  },
+  "gate": {
+    "decision": "publish",
+    "aggregate_count": 1,
+    "decision_ms": 10
+  },
+  "privacy": {
+    "redactions": [],
+    "scrubber": "gitleaks-8.30.1+seesaw-2"
+  },
+  "lineage": {
+    "raw_stream": "SEESAW_RAW",
+    "raw_seq": 1377,
+    "raw_id": "01M8XKQ4S0B7N2V9D3F5H8K1MW",
+    "related_id": null
+  },
+  "expires_at_ms": 1796376400000,
+  "second_opinion": {
+    "label": "form_or_chat",
+    "confidence": 0.81,
+    "method": "ggml-org/Julia-1-GGUF@0123456789ab",
+    "scores": {
+      "error_output": 0.01,
+      "code": 0.01,
+      "terminal_output": 0.01,
+      "web_page": 0.02,
+      "prose": 0.12,
+      "form_or_chat": 0.81,
+      "visual_only": 0.0,
+      "other": 0.02
+    },
+    "decision_ms": 9
+  }
+}

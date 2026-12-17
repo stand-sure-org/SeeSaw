@@ -88,6 +88,26 @@
         }
       }
     },
+    "second_opinion": {
+      "description": "Optional (additive within /1). What a second model answered where the rules were unsure, also when the labels agree. Absent, never null.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "confidence", "method", "scores", "decision_ms"],
+      "properties": {
+        "label": { "$ref": "#/$defs/label" },
+        "confidence": { "$ref": "#/$defs/probability" },
+        "method": {
+          "description": "The model that answered, as <repo>@<commit>.",
+          "type": "string", "minLength": 1, "maxLength": 128
+        },
+        "scores": {
+          "description": "Per-label probabilities from the second model.",
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/probability" }
+        },
+        "decision_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
     "gate": {
       "type": "object",
       "additionalProperties": false,

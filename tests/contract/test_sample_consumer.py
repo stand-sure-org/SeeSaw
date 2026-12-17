@@ -137,6 +137,9 @@ def test_policy_on_other_majors_and_unknown_values():
     assert not sc.should_handle({**memo, "schema": "seesaw.memo/2"})
     assert not sc.should_handle({**memo, "event_type": "hover"})
     assert sc.label({**memo, "classification": "future_label"}) == "other"
+    for alt in ("calendar", "other", "prose"):
+        unknown = {**memo, "classification": "meeting_notes", "alt_classification": alt}
+        assert sc.alt_label(unknown) == policy.alt_label(unknown)
     assert set(sc.KNOWN_EVENT_TYPES) == set(policy.KNOWN_EVENT_TYPES)
     assert set(sc.KNOWN_LABELS) == set(policy.KNOWN["classification"])
 

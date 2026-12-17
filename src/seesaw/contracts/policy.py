@@ -43,4 +43,7 @@ def alt_label(memo: Mapping[str, Any]) -> str | None:
 
     Neither label is marked as right: SeeSaw passes both on (julia-eval DESIGN 9.2)."""
     value = memo.get("alt_classification")
-    return None if value is None else normalise("classification", value)
+    if value is None:
+        return None
+    alt = normalise("classification", value)
+    return None if alt == label(memo) else alt  # two unknown labels both read as ``other``

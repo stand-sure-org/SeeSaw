@@ -429,3 +429,11 @@ def test_consumer_policy_alt_label():
     assert policy.should_handle(future)
     assert policy.alt_label(future) == "other"
     assert policy.label(future) == "prose"  # the first label is untouched
+
+
+def test_consumer_policy_two_unknown_labels_are_not_a_disagreement():
+    memo = _triple("second-opinion")["memo"]
+    unknown = {**memo, "classification": "meeting_notes", "alt_classification": "calendar"}
+    assert policy.label(unknown) == "other"
+    assert policy.alt_label(unknown) is None
+    assert policy.alt_label({**unknown, "alt_classification": "prose"}) == "prose"

@@ -108,7 +108,8 @@ def alt_label(memo: Mapping[str, Any]) -> str | None:
     value = memo.get("alt_classification")
     if value is None:
         return None
-    return value if value in KNOWN_LABELS else "other"
+    alt = value if value in KNOWN_LABELS else "other"
+    return None if alt == label(memo) else alt  # two unknown labels both read as ``other``
 
 
 def split_payload_ref(ref: str) -> tuple[str, str]:

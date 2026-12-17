@@ -112,7 +112,8 @@ delivery.
    consumer-side placeholder that SeeSaw never emits, so don't expect it in the enum.
    `alt_classification` is optional: a second model's label, present only when the rules were
    unsure and the model disagreed. Neither label is marked as right. Use both, or ignore it:
-   `classification` means what it always did. Absent, never null; unknown values as above. The
+   `classification` means what it always did. Absent, never null; unknown values as above, and
+   if both labels then read as `other`, there is no second label (`alt_label` gives None). The
    payload's `second_opinion` has the model's name, confidence and scores, also when the
    labels agree. SeeSaw sends neither unless its owner turns that on.
 4. Fetch the full context with a KV get on `payload_ref` (`<bucket>/<key>`). **Not found is

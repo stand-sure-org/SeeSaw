@@ -23,6 +23,7 @@ from harness import Server, connect
 from test_julia import FakeJulia, answering
 
 from seesaw.cli import main
+from seesaw.gate.second_log import read
 from seesaw.nats.accounts import CAPTURE, GATE
 from seesaw.nats.provision import provision
 from seesaw.nats.topology import HEALTH_GATE, TOPOLOGY
@@ -47,10 +48,15 @@ def _env(server: Server, **extra: str) -> dict[str, str]:
 def _spawn(server: Server, log: Path, **extra: str) -> subprocess.Popen[bytes]:
     return subprocess.Popen(  # noqa: S603 - our own CLI, fixed arguments
         [sys.executable, "-m", "seesaw.cli", "gate", "--url", server.url],
-        env=_env(server, **extra),
+        # HOME: the gate writes and prunes its second-opinion log there, never the owner's.
+        env=_env(server, HOME=str(log.parent), **extra),
         stdout=subprocess.DEVNULL,
         stderr=log.open("ab"),
     )
+
+
+def opinion_dir(home: Path) -> Path:
+    return home / "Library" / "Application Support" / "SeeSaw" / "second-opinion"
 
 
 async def _seed(server: Server) -> None:
@@ -92,6 +98,9 @@ async def test_sigterm_hands_back_held_events_and_a_restart_publishes_them(
     js = obs.nc.jetstream(timeout=2)
     log = tmp_path / "gate.log"
 
+    old = opinion_dir(tmp_path) / "2026-01-01.jsonl"
+    old.parent.mkdir(parents=True)
+    old.touch()
     proc = _spawn(server, log)
     try:
 
@@ -99,6 +108,7 @@ async def test_sigterm_hands_back_held_events_and_a_restart_publishes_them(
             return any(b["status"] == "running" and b["held"] == 3 for b in beats)
 
         await _wait(holding_all, 15, "a heartbeat with 3 held events")
+        assert not old.exists()  # pruned at start, though the second opinion is off
         assert await _stop(proc) == 0
     finally:
         if proc.poll() is None:
@@ -169,6 +179,10 @@ async def test_a_second_opinion_is_asked_and_the_memo_stays_the_rules(
     await obs.nc.subscribe(HEALTH_GATE, cb=on_beat)
     js = obs.nc.jetstream(timeout=2)
     log = tmp_path / "gate.log"
+    opinions = opinion_dir(tmp_path)
+    opinions.mkdir(parents=True)
+    old = opinions / "2026-01-01.jsonl"
+    old.touch()
     sidecar = FakeJulia(answering({"label": "web_page"}))
     proc = _spawn(
         server,
@@ -182,7 +196,11 @@ async def test_a_second_opinion_is_asked_and_the_memo_stays_the_rules(
         async def four_memos() -> bool:
             return (await js.stream_info(TOPOLOGY.memos.name)).state.messages == 4
 
+        async def logged() -> bool:  # written by the worker, which the stop does not wait for
+            return len(read(opinions)) == 1
+
         await _wait(four_memos, 20, "four memos")
+        await _wait(logged, 5, "a line in the log")
         assert await _stop(proc) == 0
     finally:
         if proc.poll() is None:
@@ -200,6 +218,10 @@ async def test_a_second_opinion_is_asked_and_the_memo_stays_the_rules(
     text = log.read_text()
     assert "gate_second_opinion" in text
     assert unsure not in text
+    [line] = read(opinions)
+    assert (line["raw_id"], line["mode"]) == (ulid(4), mode)
+    assert (line["rules_label"], line["model_label"]) == ("prose", "web_page")
+    assert not old.exists()
 
 
 def test_unprovisioned_server_exits_1(server: Server, monkeypatch, capsys):

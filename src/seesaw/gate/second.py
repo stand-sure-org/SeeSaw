@@ -7,12 +7,14 @@ the ``label`` question alone, on one worker thread:
 - ``on``: the gate waits at most ``deadline_s``; an answer in time is ``last_opinion``.
 
 A model that fails, is late or falls behind costs a counter (``counters``, heartbeat), never an
-event. The queue holds captured text in memory only, and nothing here logs it.
+event. The queue holds captured text in memory only; the log (``OpinionSink``) is given ids,
+labels and numbers.
 """
 
 from __future__ import annotations
 
 import threading
+import time
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -46,11 +48,33 @@ class Opinion:
     elapsed_ms: float
 
 
+@dataclass(frozen=True, slots=True)
+class Asked:
+    """What the log is told about one question put to the model: no captured text."""
+
+    raw_id: str
+    bundle_id: str
+    mode: Mode
+    rules: Answer
+    opinion: Opinion | None
+    error: str | None
+    """Exception type names only: a message can repeat what the server sent."""
+    elapsed_ms: float
+    late: bool
+    """``on``: the gate had stopped waiting, so the event went out without this answer."""
+
+
+class OpinionSink(Protocol):
+    def write(self, asked: Asked) -> None:
+        """Called on the worker thread. May raise: that costs a counter."""
+        ...
+
+
 @dataclass(slots=True, eq=False)
 class _Job:
     state: GateState
     question: Question
-    rules_label: str | None
+    rules: Answer
     done: threading.Event = field(default_factory=threading.Event)
     abandoned: bool = False
     """``on`` gave up waiting: already counted as an error, and nobody reads the answer."""
@@ -68,12 +92,14 @@ class SecondOpinionAnswerer:
         mode: Mode,
         below: float = BELOW,
         deadline_s: float = DEADLINE_S,
+        log: OpinionSink | None = None,
     ) -> None:
         self._primary = primary
         self._second = second
         self._mode = mode
         self._below = below
         self._deadline_s = deadline_s
+        self._log = log
         self.last_opinion: Opinion | None = None
         """``on`` only: the opinion on the event ``answer`` was last called with."""
         self._lock = threading.Lock()  # guards the counts, _pending and every job's fields
@@ -110,7 +136,7 @@ class SecondOpinionAnswerer:
         self.last_opinion = None
         answers = self._primary.answer(state, questions)
         if self._unsure(answers) and not self._closed:
-            job = _Job(state, questions["label"], answers["label"]["choice"])
+            job = _Job(state, questions["label"], answers["label"])
             if self._mode == "on":
                 self.last_opinion = self._wait_for(job)
             elif not self._submit(job):
@@ -167,19 +193,40 @@ class SecondOpinionAnswerer:
 
     def _work(self) -> None:
         while (job := self._queue.get()) is not None:
+            opinion, error = None, None
+            started = time.perf_counter()
             try:
                 opinion = self._ask(job)
-            except Exception:  # whatever the model did, the next event still gets asked
-                opinion = None
+            except Exception as exc:  # whatever the model did, the next event still gets asked
+                error = _type_names(exc)
+            elapsed_ms = (time.perf_counter() - started) * 1000
             with self._lock:
                 self._pending -= 1
                 if not job.abandoned:
                     job.opinion = opinion
                     if opinion is None:
                         self._counts["error"] += 1
-                    elif opinion.answer["choice"] != job.rules_label:
+                    elif opinion.answer["choice"] != job.rules["choice"]:
                         self._counts["differed"] += 1
+                late = job.abandoned
                 job.done.set()
+            if self._log is not None:  # after ``done``: the gate does not wait for the disk
+                event = job.state.event
+                try:
+                    self._log.write(
+                        Asked(
+                            raw_id=event.id,
+                            bundle_id=event.app.bundle_id,
+                            mode=self._mode,
+                            rules=job.rules,
+                            opinion=opinion,
+                            error=error,
+                            elapsed_ms=opinion.elapsed_ms if opinion else elapsed_ms,
+                            late=late,
+                        )
+                    )
+                except Exception:  # a full disk must not stop the worker
+                    self._count("log_error")
 
     def _ask(self, job: _Job) -> Opinion:
         answer = self._second.answer(job.state, {"label": job.question})["label"]
@@ -189,3 +236,9 @@ class SecondOpinionAnswerer:
             method=(call.model if call else "") or self._second.method,
             elapsed_ms=call.elapsed_ms if call else 0.0,
         )
+
+
+def _type_names(exc: Exception) -> str:
+    """``JuliaError/TimeoutError``: the cause tells a slow model from one that is not there."""
+    cause = exc.__cause__
+    return type(exc).__name__ + (f"/{type(cause).__name__}" if cause else "")

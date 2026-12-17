@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.7 (S1 built)
+**Version:** 0.8 (S1 built)
 **Date:** 2026-12-17
-**Changes:** v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Changes:** v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -275,11 +275,24 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   the `CRITERIA` text was written for Julia and may need retuning.
 
 ### 9.4 Shadow log
-- One JSON line per asked event in `~/Library/Application Support/SeeSaw/second-opinion/`
-  (dir 700, files 600, daily files): raw id, ts, bundle id, both labels and confidences,
-  the model's probabilities, model string, ms, mode, agree flag, error if any. **No
-  captured text.**
-- Retention 30 days, pruned at gate start-up (Q12).
+- `seesaw.gate.second_log.OpinionLog`: one JSON line per question asked, in
+  `~/Library/Application Support/SeeSaw/second-opinion/YYYY-MM-DD.jsonl` (UTC date of writing;
+  dir 700, files 600). **No captured text.**
+- Keys, all always present: `raw_id`, `ts_ms` (when written), `bundle_id`, `mode`,
+  `rules_label`, `rules_confidence`, `model_label`, `model_confidence`, `probabilities`,
+  `model`, `ms`, `agree`, `late`, `error`. Without an answer the model's keys and `agree` are
+  null. `error` is exception type names only (`JuliaError/TimeoutError`), since a message can
+  repeat what the server sent. `late` (`on` only): the gate had stopped waiting; a late answer is
+  still logged, with its true latency.
+- **One event can have several lines.** It is decided and asked again after a failed store, and
+  after every gate stop that hands held events back, then by another process. So nothing is
+  deduplicated on writing: `second_log.read` returns one line per raw id, the last with a model
+  label, else the last. Lines that do not parse are skipped. Use `read`, not the raw files.
+- Retention 30 days (Q12), by the date in the file name: pruned at gate start **in every mode**,
+  so `off` does not keep old logs for good, and with the first line of each day, since a gate can
+  run for weeks. A gate that runs for weeks in `off` prunes at its next start.
+- A log that cannot be written costs `second_opinion_log_error`; a prune that fails at start logs
+  event 3028. Neither stops the gate.
 
 ### 9.5 Latency and failure
 - **`shadow` never delays the gate.** `decide` returns the rules' answer at once and puts the
@@ -299,15 +312,17 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
 - On a timeout or `JuliaError` the rules' answer stands alone, `second_opinion_error` counts in
   the gate heartbeat, and the log records the failure.
 - Heartbeat counters: `second_opinion_asked`, `second_opinion_differed`,
-  `second_opinion_error`, `second_opinion_dropped`. Until S2 and S2b land, they are all the
-  second opinion produces: `on` waits for an answer (`last_opinion`) that no memo carries yet,
-  so `shadow` is the mode to run.
+  `second_opinion_error`, `second_opinion_dropped`, `second_opinion_log_error`. Until S2b
+  lands, they and the log are all the second opinion produces: `on` waits for an answer
+  (`last_opinion`) that no memo carries yet, so `shadow` is the mode to run.
 
 ### 9.6 Deciding `shadow` -> `on` (replaces sections 3-4)
 - The question is whether a second label helps the consumer, not which label is "true".
   `seesaw second-opinion review` lists disagreements from the log and shows each event's
   text from the payload KV **while it lives** (best effort, Q11; lengthen the TTL if too
   few survive), and the owner marks: rules right / model right / both useful / neither.
+- Aggregated events have one payload, stored under the winner's raw id, so a logged event that
+  was not the winner has no text of its own to show. S4 says so and skips it.
 - McNemar on rules-right vs model-right uses only these discordant events; "both useful"
   is the case for `on` even without a winner.
 

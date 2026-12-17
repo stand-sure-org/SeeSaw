@@ -54,3 +54,6 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "S", "PT"]
 # The license check runs a bare `uv sync` and should see only shipped dependencies;
 # dev tools (hypothesis, certifi via pip-audit: MPL-2.0) are installed with --group dev.
 default-groups = []
+# Dependency cooldown: ignore releases younger than a week, so a bad upload has time to be
+# caught and pulled. Needs uv >= 0.9.17. uv.lock stores the span, not a date.
+exclude-newer = "7 days"

@@ -90,6 +90,10 @@ class SecondOpinionAnswerer:
         return self._primary.method
 
     @property
+    def mode(self) -> Mode:
+        return self._mode
+
+    @property
     def idle(self) -> bool:
         with self._lock:
             return self._pending == 0
@@ -136,7 +140,7 @@ class SecondOpinionAnswerer:
     def _wait_for(self, job: _Job) -> Opinion | None:
         # Busy with an earlier, late call: queueing behind it would miss the deadline anyway.
         if not self.idle or not self._submit(job):
-            self._count("error")
+            self._count("dropped")
             return None
         job.done.wait(self._deadline_s)
         with self._lock:

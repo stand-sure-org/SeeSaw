@@ -7,6 +7,7 @@ from dataclasses import replace
 
 import pytest
 
+from seesaw.gate.app import serve
 from seesaw.gate.config import (
     HANDLE_BLOCKING_CALLS,
     HOLD_MARGIN_MS,
@@ -172,6 +173,37 @@ def test_second_opinion_overrides() -> None:
 def test_bad_second_opinion_values_name_the_variable(var: str, value: str) -> None:
     with pytest.raises(ConfigError, match=rf"^{var}\b"):
         GateConfig.from_env(_env(**{MODE: "shadow", var: value}))
+
+
+def test_only_on_makes_the_gate_wait_for_the_model() -> None:
+    def wait_ms(mode: str) -> int:
+        second = GateConfig.from_env(_env(**{MODE: mode, SECOND_TIMEOUT: "75"})).second_opinion
+        assert second is not None
+        return second.decide_wait_ms
+
+    assert (wait_ms("shadow"), wait_ms("on")) == (0, 75)
+
+
+def test_the_wait_for_the_model_counts_against_ack_wait() -> None:
+    """It blocks inside ``handle``, so it can delay the tick that releases a held event."""
+    window = 30_000 - 250 - HANDLE_BLOCKING_CALLS * 5000 - HOLD_MARGIN_MS - 200  # longest: 29.8 s
+    model = ModelConfig(window_ms=window)
+    assert TOPOLOGY.gate.ack_wait_s == 30
+    check_timing(0.25, 5.0, TOPOLOGY, model)
+    check_timing(0.25, 5.0, TOPOLOGY, model, decide_wait_ms=200)
+    with pytest.raises(ConfigError, match="ack_wait"):
+        check_timing(0.25, 5.0, TOPOLOGY, model, decide_wait_ms=201)
+
+
+async def test_serve_checks_the_timing_with_the_wait_before_connecting() -> None:
+    window = 30_000 - 250 - HANDLE_BLOCKING_CALLS * 5000 - HOLD_MARGIN_MS - 200
+    env = _env(**{MODE: "on", SECOND_TIMEOUT: "500", "SEESAW_NATS_URL": "nats://127.0.0.1:1"})
+    with pytest.raises(ConfigError, match="ack_wait"):
+        await serve(
+            GateConfig.from_env(env),
+            model_config=ModelConfig(window_ms=window),
+            install_signals=False,
+        )
 
 
 def test_off_ignores_the_other_second_opinion_settings() -> None:

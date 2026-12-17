@@ -1120,7 +1120,7 @@ The gate asks three questions per event: `disposition` (choice: `publish|aggrega
   - `SEESAW_NATS_URL` (default `nats://127.0.0.1:4222`, or `--url`) and `SEESAW_NATS_GATE_PASSWORD` (from `fnox exec`; `repr=False`).
   - `SEESAW_GATE_TICK_S` 0.25 (0.01-1), `SEESAW_GATE_HEARTBEAT_S` 30, `SEESAW_GATE_FETCH_BATCH` 16 (at most `max_ack_pending`), `SEESAW_GATE_SHUTDOWN_S` 10 (max 15), `SEESAW_GATE_REQUEST_TIMEOUT_S` 5 (0.1-5).
   - `SEESAW_GATE_SECOND_OPINION` (`off`, the default; `shadow`; `on`), with `SEESAW_GATE_SECOND_OPINION_URL` (loopback only, `http://127.0.0.1:8731`) and `SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS` 40 (1-500): a model's label on the side; see julia-eval DESIGN 9.
-  - `check_timing` requires max(window, park) + tick + 4 x `request_timeout_s` + 1 s <= `ack_wait`. Otherwise a held event would be redelivered while still held.
+  - `check_timing` requires max(window, park) + tick + 4 x `request_timeout_s` + the second opinion's timeout (`on` only) + 1 s <= `ack_wait`. Otherwise a held event would be redelivered while still held.
     - The 4 x term is one `handle`'s blocking requests: KV get, KV create, memo publish, ack (review round 1). The defaults give 6 + 0.25 + 20 + 1 = 27.25 s against the 30 s `ack_wait`, so the request timeout is capped at 5 s.
     - Not covered: a `visual` event's crop read (a few direct gets) and the acks inside a large release. While NATS answers these take milliseconds. Under a full stall the held events could still outlive `ack_wait`; they are then redelivered (`held_redelivered`), not lost.
   - The initial connect fails fast (2 attempts; launchd restarts the gate). Once connected, reconnects are unlimited, since a NATS restart took 68 s in 9.5. NATS errors are logged by exception type only.

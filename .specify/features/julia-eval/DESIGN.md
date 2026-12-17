@@ -292,7 +292,8 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
 - **`on` waits, up to a deadline:** `SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS`, default 40
   (NFR-P8). It bounds the whole call; `urllib`'s timeout is per socket operation, so the
   gate waits on the worker's result instead. If the worker is still busy with an earlier
-  call, the event is not asked, which counts as an error. Julia 1, label alone in both orders:
+  call, the event is not asked, and that counts as `second_opinion_dropped`. `check_timing`
+  counts the deadline against `ack_wait` (`on` only). Julia 1, label alone in both orders:
   p50 8.8 ms, max 10.7 ms (68 synthetic events). A model slower than the deadline (Lev,
   Kev-4B, OpenJev) is only usable in `shadow` unless the owner raises it.
 - On a timeout or `JuliaError` the rules' answer stands alone, `second_opinion_error` counts in

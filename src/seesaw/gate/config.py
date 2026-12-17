@@ -66,6 +66,11 @@ class SecondOpinionConfig:
     timeout_ms: int = DEFAULT_SECOND_OPINION_TIMEOUT_MS
     """``on``: the longest the gate waits for an answer. ``shadow`` never waits."""
 
+    @property
+    def decide_wait_ms(self) -> int:
+        """How much longer the model can make one ``handle`` (``check_timing``)."""
+        return self.timeout_ms if self.mode == "on" else 0
+
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> SecondOpinionConfig | None:
         mode = env.get(SECOND_OPINION_ENV) or "off"
@@ -144,14 +149,20 @@ def _read[N: (int, float)](
 
 
 def check_timing(
-    tick_interval_s: float, request_timeout_s: float, topology: Topology, model: ModelConfig
+    tick_interval_s: float,
+    request_timeout_s: float,
+    topology: Topology,
+    model: ModelConfig,
+    *,
+    decide_wait_ms: float = 0,
 ) -> None:
     """Every hold must end well inside ``ack_wait``.
 
     A text event is held until its bucket closes (``window_ms``), a ``visual`` event at most
     ``park_ms``; either is released on the first tick after that, which can slip by one tick
     interval plus one ``handle`` (``HANDLE_BLOCKING_CALLS`` requests of up to
-    ``request_timeout_s`` each when NATS stalls). If a hold outlives
+    ``request_timeout_s`` each when NATS stalls, plus ``decide_wait_ms`` for a second opinion in
+    ``on``). If a hold outlives
     ``ack_wait`` the server redelivers the held event (``held_redelivered``) and, worse, a
     second gate instance could decide it again.
     """
@@ -159,6 +170,7 @@ def check_timing(
         max(model.window_ms, model.park_ms)
         + tick_interval_s * 1000
         + HANDLE_BLOCKING_CALLS * request_timeout_s * 1000
+        + decide_wait_ms
         + HOLD_MARGIN_MS
     )
     ack_wait_ms = topology.gate.ack_wait_s * 1000

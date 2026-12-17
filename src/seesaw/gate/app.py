@@ -106,7 +106,13 @@ async def serve(
     stop overran. Setup errors raise: ``ConfigError``, ``GateNotProvisionedError``, connection
     and scrubber-load errors (the CLI maps them to exit codes)."""
     model_config = model_config or ModelConfig()
-    check_timing(config.tick_interval_s, config.request_timeout_s, topology, model_config)
+    check_timing(
+        config.tick_interval_s,
+        config.request_timeout_s,
+        topology,
+        model_config,
+        decide_wait_ms=config.second_opinion.decide_wait_ms if config.second_opinion else 0,
+    )
     if scrubber is None:
         from seesaw.privacy.scrubber import GitleaksScrubber
 
@@ -115,8 +121,8 @@ async def serve(
     nc = await connect(config)
     code = 0
     second = second_opinion(config.second_opinion)
-    if second is not None and config.second_opinion is not None:
-        SECOND_OPINION(log, mode=config.second_opinion.mode)
+    if second is not None:
+        SECOND_OPINION(log, mode=second.mode)
     try:
         ports = await nats_ports(nc, topology, request_timeout_s=config.request_timeout_s)
         clock = SystemClock()

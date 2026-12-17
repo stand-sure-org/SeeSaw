@@ -208,14 +208,18 @@ def test_a_late_answer_is_not_given_to_the_next_event(make: Make) -> None:
     model = FakeModel("code", hold=True)
     second = make(model, mode="on", deadline_s=0.03)
     second.answer(unsure(1), QUESTIONS)
-    # The worker is still busy with event 1: event 2 is not asked, and that is an error.
+    # The worker is still busy with event 1: event 2 is not asked.
     second.answer(unsure(2), QUESTIONS)
     assert len(model.asked) == 1
-    assert counts(second) == {"asked": 1, "error": 2}
+    assert counts(second) == {"asked": 1, "error": 1, "dropped": 1}
     model.release.set()
     eventually(lambda: second.idle)
     assert second.last_opinion is None
-    assert counts(second) == {"asked": 1, "error": 2}  # the late answer is not counted again
+    assert counts(second) == {
+        "asked": 1,
+        "error": 1,
+        "dropped": 1,
+    }  # the late answer is not counted again
     model.label = "web_page"
     for _ in range(100):  # a loaded machine may miss 30 ms; the answer must still be its own
         second.answer(unsure(3), QUESTIONS)

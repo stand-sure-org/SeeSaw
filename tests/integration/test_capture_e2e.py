@@ -212,7 +212,12 @@ async def test_capture_to_gate_one_memo_per_raw_id_across_a_server_restart(
         request_timeout_s=0.5,
     )
     gate_task = asyncio.create_task(
-        serve(gate_config, model_config=GATE_MODEL, install_signals=False)
+        serve(
+            gate_config,
+            model_config=GATE_MODEL,
+            install_signals=False,
+            opinion_dir=tmp_path / "second-opinion",  # not the owner's
+        )
     )
     cap = Capture(server, tmp_path, heartbeat_s=3600, distinct=True)
     try:

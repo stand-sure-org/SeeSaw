@@ -9,12 +9,18 @@ from __future__ import annotations
 import ipaddress
 import math
 from collections.abc import Mapping
+from pathlib import Path
 from urllib.parse import urlsplit
 
 DEFAULT_NATS_URL = "nats://127.0.0.1:4222"
 """Loopback by address, not ``localhost`` (DESIGN 9.3)."""
 NATS_URL_ENV = "SEESAW_NATS_URL"
 MAX_URL_CHARS = 2048
+
+
+def support_dir() -> Path:
+    """Where SeeSaw keeps its files on this Mac (mode 700)."""
+    return Path.home() / "Library" / "Application Support" / "SeeSaw"
 
 
 class ConfigError(ValueError):

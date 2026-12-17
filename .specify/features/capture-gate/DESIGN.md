@@ -1130,7 +1130,7 @@ The gate asks three questions per event: `disposition` (choice: `publish|aggrega
 - **LaunchAgent** `packaging/launchd/com.standsure.seesaw.gate.plist.template` is a template only; K9 installs it.
   - `fnox exec -- seesaw gate`; no secret in the plist.
   - `KeepAlive {SuccessfulExit: false}` restarts it only after a failure; `ThrottleInterval` is 10 s and `ExitTimeOut` 30 s.
-  - Logs go to `@LOG_DIR@/gate.log` as one JSON line per event. The structured events are 3001-3027.
+  - Logs go to `@LOG_DIR@/gate.log` as one JSON line per event. The structured events are 3001-3028.
 - **End to end** (`tests/integration/test_gate_e2e.py`, ephemeral nats-server). Raw events are published as `seesaw-capture`, and memos and payloads are read back as `seesaw-consumer`. The expected output is an oracle: the same raw docs through the in-memory gate with the same `ModelConfig`.
   - The timing is scaled: `ack_wait` 6 s, window 1 s, park 2 s, tick 50 ms, request timeout 0.5 s, raw `max_age` 20 s, memo `duplicate_window` 20 s. A test asserts `check_timing` and the ordering: ack_wait < old memo window (7 s) < downtime (8 s) < raw max_age <= memo duplicate_window.
   - **100 raw events**: 35 single-window events, 4 bursts of 5, 20 duplicates, 19 low-information events, 1 private window, and 5 crops related to text events. They give the oracle's 44 memos and payloads: `visual_only` with `has_crop`, and `related_id` resolved to T in both the memo and `lineage`.

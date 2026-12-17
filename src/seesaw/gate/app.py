@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import signal
+from pathlib import Path
 
 from nats.aio.client import Client
 
@@ -25,13 +26,15 @@ from seesaw.gate.model import DispositionModel, ModelConfig
 from seesaw.gate.nats_ports import SystemClock, nats_ports
 from seesaw.gate.ports import Scrubber
 from seesaw.gate.runner import GateRunner, LoopConfig
-from seesaw.gate.second import SecondOpinionAnswerer
+from seesaw.gate.second import OpinionSink, SecondOpinionAnswerer
+from seesaw.gate.second_log import OpinionLog
 from seesaw.gate.service import GateService
 from seesaw.log import EVENTS
 from seesaw.nats.accounts import GATE
 from seesaw.nats.client import DEFAULT_PENDING_BYTES, ConnectionEvents
 from seesaw.nats.client import connect as nats_connect
 from seesaw.nats.topology import TOPOLOGY, Topology
+from seesaw.settings import support_dir
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +56,9 @@ NATS_ERROR = EVENTS.define(3024, "gate_nats_error", logging.WARNING, "NATS error
 DISCONNECTED = EVENTS.define(3025, "gate_disconnected", logging.WARNING, "NATS disconnected")
 RECONNECTED = EVENTS.define(3026, "gate_reconnected", logging.INFO, "NATS reconnected")
 SECOND_OPINION = EVENTS.define(3027, "gate_second_opinion", logging.INFO, "second opinion {mode}")
+
+SECOND_OPINION_DIR = "second-opinion"
+"""Under ``support_dir()`` (julia-eval DESIGN 9.4)."""
 
 SECOND_OPINION_CALL_TIMEOUT_S = 2.0
 """Socket timeout of one model call. Longer than any ``on`` deadline: the worker, not the gate,
@@ -82,7 +88,9 @@ async def connect(config: GateConfig) -> Client:
     )
 
 
-def second_opinion(config: SecondOpinionConfig | None) -> SecondOpinionAnswerer | None:
+def second_opinion(
+    config: SecondOpinionConfig | None, log: OpinionSink
+) -> SecondOpinionAnswerer | None:
     """The rules plus a model's label on the side, or None when it is off."""
     if config is None:
         return None
@@ -91,6 +99,7 @@ def second_opinion(config: SecondOpinionConfig | None) -> SecondOpinionAnswerer 
         JuliaAnswerer(config.url, timeout_s=SECOND_OPINION_CALL_TIMEOUT_S, both_orders=True),
         mode=config.mode,
         deadline_s=config.timeout_ms / 1000,
+        log=log,
     )
 
 
@@ -101,6 +110,7 @@ async def serve(
     model_config: ModelConfig | None = None,
     scrubber: Scrubber | None = None,
     install_signals: bool = True,
+    opinion_dir: Path | None = None,
 ) -> int:
     """Run the gate until SIGTERM/SIGINT. 0 after a clean stop, 1 if the loop failed or the
     stop overran. Setup errors raise: ``ConfigError``, ``GateNotProvisionedError``, connection
@@ -120,11 +130,13 @@ async def serve(
 
     nc = await connect(config)
     code = 0
-    second = second_opinion(config.second_opinion)
+    opinions = OpinionLog(opinion_dir or support_dir() / SECOND_OPINION_DIR)
+    second = second_opinion(config.second_opinion, opinions)
     if second is not None:
         SECOND_OPINION(log, mode=second.mode)
     try:
         ports = await nats_ports(nc, topology, request_timeout_s=config.request_timeout_s)
+        opinions.prune()  # in every mode: ``off`` must not keep old logs for good
         clock = SystemClock()
         gate = GateService(
             model=DispositionModel(second or HeuristicAnswerer(), model_config),

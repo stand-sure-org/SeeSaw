@@ -54,6 +54,7 @@ from seesaw.settings import (
     check_nats_url,
     check_range,
     resolve_nats_url,
+    support_dir,
 )
 
 log = logging.getLogger(__name__)
@@ -178,7 +179,7 @@ class CaptureSettings:
 
 
 def default_path() -> Path:
-    return Path.home() / "Library" / "Application Support" / "SeeSaw" / FILE_NAME
+    return support_dir() / FILE_NAME
 
 
 PasswordFetch = Callable[[str | None], str]

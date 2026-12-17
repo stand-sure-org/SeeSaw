@@ -13,7 +13,7 @@ from gate_fakes import event
 from seesaw.gate.heuristic import HeuristicAnswerer
 from seesaw.gate.julia import CallStats, JuliaError
 from seesaw.gate.questions import LABELS, QUESTIONS, Answer, GateState, Question
-from seesaw.gate.second import QUEUE_MAX, SecondOpinionAnswerer
+from seesaw.gate.second import QUEUE_MAX, Asked, SecondOpinionAnswerer
 
 WAIT_S = 5.0
 """Generous: only a broken worker ever waits this long."""
@@ -274,3 +274,93 @@ def test_after_close_the_rules_still_answer(make: Make) -> None:
     second.close()
     assert second.answer(unsure(), QUESTIONS)["label"]["choice"] == "prose"
     assert (model.asked, counts(second)) == ([], {})
+
+
+# --- log ---------------------------------------------------------------------------------
+
+
+class FakeLog:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.lines: list[Asked] = []
+
+    def write(self, asked: Asked) -> None:
+        self.lines.append(asked)
+        if self.error is not None:
+            raise self.error
+
+
+@pytest.mark.parametrize("mode", ["shadow", "on"])
+def test_an_answer_is_logged_with_both_labels(make: Make, mode: str) -> None:
+    log = FakeLog()
+    second = make(FakeModel("code"), mode=mode, deadline_s=WAIT_S, log=log)
+    state = unsure()
+    rules = second.answer(state, QUESTIONS)["label"]
+    eventually(lambda: len(log.lines) == 1)
+    line = log.lines[0]
+    assert (line.raw_id, line.bundle_id, line.mode) == (state.event.id, "com.example.notes", mode)
+    assert line.rules == rules
+    assert line.opinion is not None
+    assert line.opinion.answer["choice"] == "code"
+    assert (line.elapsed_ms, line.error, line.late) == (7.4, None, False)
+
+
+def test_a_failure_is_logged_by_type_never_by_message(make: Make) -> None:
+    model = FakeModel()
+    model.error = JuliaError("server said: secret text")
+    model.error.__cause__ = TimeoutError("more text")
+    log = FakeLog()
+    make(model, mode="shadow", log=log).answer(unsure(), QUESTIONS)
+    eventually(lambda: len(log.lines) == 1)
+    line = log.lines[0]
+    assert (line.opinion, line.error, line.late) == (None, "JuliaError/TimeoutError", False)
+    assert 0 < line.elapsed_ms < WAIT_S * 1000
+
+
+def test_a_late_answer_is_logged_as_late(make: Make) -> None:
+    """Its true latency is what says whether ``on`` could use this model."""
+    model, log = FakeModel("code", hold=True), FakeLog()
+    second = make(model, mode="on", deadline_s=0.03, log=log)
+    second.answer(unsure(), QUESTIONS)
+    assert log.lines == []
+    model.release.set()
+    eventually(lambda: len(log.lines) == 1)
+    assert log.lines[0].late
+    assert log.lines[0].opinion is not None
+
+
+def test_only_asked_events_are_logged(make: Make) -> None:
+    log = FakeLog()
+    second = make(FakeModel(), mode="on", deadline_s=WAIT_S, log=log)
+    second.answer(sure(), QUESTIONS)
+    second.answer(unsure(2), QUESTIONS)
+    eventually(lambda: len(log.lines) == 1)
+    assert log.lines[0].raw_id == unsure(2).event.id
+
+
+def test_a_failing_log_costs_a_counter_only(make: Make) -> None:
+    log = FakeLog(OSError("disk full"))
+    second = make(FakeModel("prose"), mode="on", deadline_s=WAIT_S, log=log)
+    for n in (1, 2):  # the second one: the worker is still alive
+        second.answer(unsure(n), QUESTIONS)
+        assert second.last_opinion is not None
+        eventually(lambda n=n: counts(second) == {"asked": n, "log_error": n})
+
+
+def test_a_model_without_call_stats_is_timed_by_the_worker(make: Make) -> None:
+    class NoStats(FakeModel):
+        def answer(
+            self, state: GateState, questions: Mapping[str, Question]
+        ) -> Mapping[str, Answer]:
+            time.sleep(0.02)
+            answers = super().answer(state, questions)
+            self.last_call = None
+            return answers
+
+    log = FakeLog()
+    second = make(NoStats("code"), mode="on", deadline_s=WAIT_S, log=log)
+    second.answer(unsure(), QUESTIONS)
+    eventually(lambda: len(log.lines) == 1)
+    assert log.lines[0].elapsed_ms >= 15
+    assert second.last_opinion is not None
+    assert second.last_opinion.elapsed_ms >= 15

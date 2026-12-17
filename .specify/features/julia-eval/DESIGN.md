@@ -317,6 +317,9 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   `KeepAlive {Crashed: true}`, so a wrong hash, a missing `llama-server` or a taken port stays
   stopped instead of restarting every 10 s. `llama-server` is an absolute path in the plist
   (`--llama-server`, default `/opt/homebrew/bin/llama-server`; launchd's PATH has no Homebrew).
+  - **To check before `on`:** `ProcessType Background` lets macOS throttle the server, and the
+    8.8 ms p50 (9.5) was measured from a terminal. Compare it with `ms` in the shadow log; if it
+    is much higher, try `ProcessType Standard`.
 - **The script** installs the sidecar by default (Q9), before the gate, and gives the gate's plist
   `SEESAW_GATE_SECOND_OPINION=shadow`. As before, nothing is loaded without `--load`.
   - `--no-second-opinion` installs no sidecar, leaves the mode unset (`off`), and stops and
@@ -324,7 +327,8 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
     nothing changed: the loaded gate would keep asking it.
   - A failed fetch does not stop the install, which may already have stopped the gate. The rest
     is installed and the script exits 1. The mode is `off` if no sidecar was installed before;
-    otherwise the sidecar keeps its model.
+    otherwise the sidecar keeps its model. A first install without `llama-server` ends the same
+    way (no download, `off`, exit 1); with a sidecar installed it is only a warning.
   - `uninstall` and `status` cover the third agent; `uninstall` keeps the model.
 - **`doctor`** reads the mode and URL from the installed gate plist, as the gate would
   (`second_opinion.mode`). When the mode is not `off`: `launchd.sidecar` (loaded and running; a

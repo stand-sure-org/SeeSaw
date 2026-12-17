@@ -691,13 +691,34 @@ def test_a_failed_later_fetch_keeps_the_installed_sidecar(rig: Rig) -> None:
     assert _mode(rig) == "shadow"
 
 
-def test_a_missing_llama_server_is_a_warning(rig: Rig) -> None:
+def test_without_llama_server_a_first_install_leaves_the_second_opinion_off(rig: Rig) -> None:
+    # Like a failed fetch: otherwise the gate would shadow a port nobody listens on.
     rig.fake_app(rig.home / "Applications")
+    done = _install(rig, "--load", "--llama-server", "/nowhere/llama-server")
+    assert done.returncode == 1
+    assert "brew install llama.cpp" in done.stderr
+    assert "second opinion is off" in done.stderr
+    assert rig.calls("seesaw") == []  # no 168 MB for a model nothing can serve
+    assert not (rig.agents / f"{SIDECAR}.plist").exists()
+    assert _mode(rig) is None
+    bootstrapped = [c[-1] for c in rig.launchctl_changes() if c[1] == "bootstrap"]
+    assert bootstrapped == [str(rig.agents / f"{a}.plist") for a in (GATE, CAPTURE)]
+
+
+def test_without_llama_server_an_installed_sidecar_is_kept_with_a_warning(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
     done = _install(rig, "--llama-server", "/nowhere/llama-server")
     assert done.returncode == 0, done.stderr
     assert "brew install llama.cpp" in done.stderr
-    quiet = _install(rig, "--llama-server", "/nowhere/llama-server", "--no-second-opinion")
-    assert "llama" not in quiet.stderr
+    assert _mode(rig) == "shadow"
+
+
+def test_opting_out_needs_no_llama_server(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig, "--llama-server", "/nowhere/llama-server", "--no-second-opinion")
+    assert done.returncode == 0, done.stderr
+    assert "llama" not in done.stderr
 
 
 def test_llama_server_must_be_an_absolute_path(rig: Rig) -> None:

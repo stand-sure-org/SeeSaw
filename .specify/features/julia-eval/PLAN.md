@@ -6,7 +6,8 @@
 
 **Status (2026-12-16):** J1.1 done (PR #66). Sibling screen done (DECISION v0.6): no model
 replaces the rules. J1.3-J1.7 superseded. S1, S2 and S2b done, S3 built (2026-12-17). Next: the owner loads the sidecar
-(`scripts/seesaw-agents.sh install --load`, then `seesaw doctor`); then S4.
+(`scripts/seesaw-agents.sh install --load --enable-capture-autostart`, since E1 passed; then
+`seesaw doctor`); then S4.
 
 | # | Increment | Pts | Owner | Done when |
 |---|---|---:|---|---|

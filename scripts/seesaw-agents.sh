@@ -15,9 +15,10 @@
 #      pyvenv.cfg `home` outside `uv python dir`) is recreated with `--clear`; a loaded gate
 #      is booted out first, so without --load install refuses up front (exit 2).
 #      Then `seesaw sidecar fetch`: the pinned model for the gate's second opinion (168 MB,
-#      once; ~/Library/Application Support/SeeSaw/models). If that fails, the rest is still
-#      installed and the script exits 1: with no sidecar installed before, the second
-#      opinion stays off; an installed one keeps its model.
+#      once; ~/Library/Application Support/SeeSaw/models). If that fails, or a first install
+#      finds no llama-server, the rest is still installed and the script exits 1: with no
+#      sidecar installed before, the second opinion stays off; an installed one keeps its
+#      model.
 #   3. With --app: replace ~/Applications/SeeSaw Capture.app with the signed capture bundle
 #      (scripts/build-capture-app.sh); without it, that bundle must already be there. TCC
 #      grants follow the signature, not the path or the hash. The replacement:
@@ -76,7 +77,7 @@ APP_SRC=""
 FNOX=/opt/homebrew/bin/fnox
 LLAMA_SERVER=/opt/homebrew/bin/llama-server
 SECOND_OPINION=1
-FETCH_FAILED=0
+SIDECAR_PROBLEM="" # why the model could not be set up; the install then exits 1
 STAGING=""
 SWAPPING=0
 STOPPED=" " # labels booted out earlier in this install, space-separated
@@ -196,7 +197,7 @@ install_venv() {
 fetch_model() {
   [ "$SECOND_OPINION" = 1 ] || return 0
   if ! run "$SEESAW" sidecar fetch; then
-    FETCH_FAILED=1
+    SIDECAR_PROBLEM="the model was not fetched"
     [ -e "$AGENTS/$SIDECAR_LABEL.plist" ] || SECOND_OPINION=0
   fi
 }
@@ -313,16 +314,20 @@ cmd_install() {
   for p in "$HOME" "$FNOX" "$LLAMA_SERVER" "$APP_DEST"; do xml_safe "$p"; done
   case "$FNOX" in /*) ;; *) die "--fnox must be an absolute path" ;; esac
   case "$LLAMA_SERVER" in /*) ;; *) die "--llama-server must be an absolute path" ;; esac
+  local opted_out=$((1 - SECOND_OPINION))
   if [ "$SECOND_OPINION" = 1 ] && [ ! -x "$LLAMA_SERVER" ]; then
     echo "seesaw-agents: warning: $LLAMA_SERVER is not executable (the sidecar needs it:" >&2
     echo "  brew install llama.cpp, or pass --llama-server or --no-second-opinion)" >&2
+    if [ ! -e "$AGENTS/$SIDECAR_LABEL.plist" ]; then
+      SECOND_OPINION=0 # or the gate would ask a port nobody listens on
+      SIDECAR_PROBLEM="there is no llama-server"
+    fi
   fi
   [ -x "$FNOX" ] || echo "seesaw-agents: warning: $FNOX is not executable (the gate needs it)" >&2
 
   private_dir "$SUPPORT"
   private_dir "$LOG_DIR"
   run mkdir -p "$AGENTS"
-  local opted_out=$((1 - SECOND_OPINION))
   install_venv
   fetch_model
   install_app
@@ -351,8 +356,8 @@ cmd_install() {
     echo "After E1 passes: $0 install --load --enable-capture-autostart"
   fi
   echo "Then: $SEESAW doctor"
-  if [ "$FETCH_FAILED" = 1 ]; then
-    echo "seesaw-agents: the model was not fetched (see above); everything else is installed." >&2
+  if [ -n "$SIDECAR_PROBLEM" ]; then
+    echo "seesaw-agents: $SIDECAR_PROBLEM (see above); everything else is installed." >&2
     if [ "$SECOND_OPINION" = 0 ]; then
       echo "  The gate's second opinion is off. Rerun install to try again." >&2
     else

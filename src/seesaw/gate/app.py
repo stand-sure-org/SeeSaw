@@ -56,12 +56,6 @@ NATS_ERROR = EVENTS.define(3024, "gate_nats_error", logging.WARNING, "NATS error
 DISCONNECTED = EVENTS.define(3025, "gate_disconnected", logging.WARNING, "NATS disconnected")
 RECONNECTED = EVENTS.define(3026, "gate_reconnected", logging.INFO, "NATS reconnected")
 SECOND_OPINION = EVENTS.define(3027, "gate_second_opinion", logging.INFO, "second opinion {mode}")
-PRUNE_FAILED = EVENTS.define(
-    3028,
-    "gate_second_opinion_prune_failed",
-    logging.WARNING,
-    "old second-opinion logs could not be deleted ({error})",
-)
 
 SECOND_OPINION_DIR = "second-opinion"
 """Under ``support_dir()`` (julia-eval DESIGN 9.4)."""
@@ -109,14 +103,6 @@ def second_opinion(
     )
 
 
-def prune(opinions: OpinionLog) -> None:
-    """In every mode, so that turning the second opinion off does not keep its log for good."""
-    try:
-        opinions.prune()
-    except OSError as exc:  # never worth the gate
-        PRUNE_FAILED(log, error=type(exc).__name__)
-
-
 async def serve(
     config: GateConfig,
     *,
@@ -150,7 +136,7 @@ async def serve(
         SECOND_OPINION(log, mode=second.mode)
     try:
         ports = await nats_ports(nc, topology, request_timeout_s=config.request_timeout_s)
-        prune(opinions)
+        opinions.prune()  # in every mode: ``off`` must not keep old logs for good
         clock = SystemClock()
         gate = GateService(
             model=DispositionModel(second or HeuristicAnswerer(), model_config),

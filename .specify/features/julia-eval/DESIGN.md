@@ -291,7 +291,7 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
 - Retention 30 days (Q12), by the date in the file name: pruned at gate start **in every mode**,
   so `off` does not keep old logs for good, and with the first line of each day, since a gate can
   run for weeks. A gate that runs for weeks in `off` prunes at its next start.
-- A log that cannot be written costs `second_opinion_log_error`; a prune that fails at start logs
+- A log that cannot be written costs `second_opinion_log_error`; a prune that fails logs
   event 3028. Neither stops the gate.
 
 ### 9.5 Latency and failure

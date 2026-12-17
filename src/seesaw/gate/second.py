@@ -229,12 +229,14 @@ class SecondOpinionAnswerer:
                     self._count("log_error")
 
     def _ask(self, job: _Job) -> Opinion:
+        started = time.perf_counter()
         answer = self._second.answer(job.state, {"label": job.question})["label"]
+        measured_ms = (time.perf_counter() - started) * 1000
         call = self._second.last_call
         return Opinion(
             answer=answer,
             method=(call.model if call else "") or self._second.method,
-            elapsed_ms=call.elapsed_ms if call else 0.0,
+            elapsed_ms=call.elapsed_ms if call else measured_ms,
         )
 
 

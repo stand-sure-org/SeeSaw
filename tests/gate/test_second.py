@@ -345,3 +345,22 @@ def test_a_failing_log_costs_a_counter_only(make: Make) -> None:
         second.answer(unsure(n), QUESTIONS)
         assert second.last_opinion is not None
         eventually(lambda n=n: counts(second) == {"asked": n, "log_error": n})
+
+
+def test_a_model_without_call_stats_is_timed_by_the_worker(make: Make) -> None:
+    class NoStats(FakeModel):
+        def answer(
+            self, state: GateState, questions: Mapping[str, Question]
+        ) -> Mapping[str, Answer]:
+            time.sleep(0.02)
+            answers = super().answer(state, questions)
+            self.last_call = None
+            return answers
+
+    log = FakeLog()
+    second = make(NoStats("code"), mode="on", deadline_s=WAIT_S, log=log)
+    second.answer(unsure(), QUESTIONS)
+    eventually(lambda: len(log.lines) == 1)
+    assert log.lines[0].elapsed_ms >= 15
+    assert second.last_opinion is not None
+    assert second.last_opinion.elapsed_ms >= 15

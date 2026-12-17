@@ -10,6 +10,7 @@ again, often by another process, so the log may hold several lines for it. ``rea
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import stat
@@ -19,6 +20,16 @@ from pathlib import Path
 from typing import Any
 
 from seesaw.gate.second import Asked
+from seesaw.log import EVENTS
+
+log = logging.getLogger(__name__)
+
+PRUNE_FAILED = EVENTS.define(
+    3028,
+    "gate_second_opinion_prune_failed",
+    logging.WARNING,
+    "old second-opinion logs could not be deleted ({error})",
+)
 
 KEEP_DAYS = 30
 """DECISION Q12."""
@@ -57,11 +68,16 @@ class OpinionLog:
 
     def prune(self) -> int:
         """Delete daily files older than ``KEEP_DAYS``, by the date in the name; how many. Other
-        files are left alone. One that cannot be deleted does not keep the rest: raises after."""
+        files are left alone. Never raises: a failure is logged, and does not keep the rest."""
         today = self._now().date()
         self._pruned = today
-        deleted, failed = 0, None
-        for path, day in _files(self._dir):
+        deleted = 0
+        failed: OSError | None = None
+        try:
+            files = _files(self._dir)
+        except OSError as exc:
+            files, failed = [], exc
+        for path, day in files:
             if day < today - timedelta(days=KEEP_DAYS):
                 try:
                     path.unlink(missing_ok=True)
@@ -69,7 +85,7 @@ class OpinionLog:
                 except OSError as exc:
                     failed = exc
         if failed is not None:
-            raise failed
+            PRUNE_FAILED(log, error=type(failed).__name__)
         return deleted
 
 

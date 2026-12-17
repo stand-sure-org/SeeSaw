@@ -23,7 +23,6 @@ from gate_fakes import (
 )
 from test_second import FakeModel, eventually
 
-import seesaw.gate.app as gate_app
 from seesaw.gate.heuristic import HeuristicAnswerer
 from seesaw.gate.model import DispositionModel, ModelConfig
 from seesaw.gate.second import Asked, Opinion, SecondOpinionAnswerer
@@ -188,20 +187,34 @@ def test_a_gate_that_runs_for_weeks_prunes_each_day(directory: Path) -> None:
     assert [line["raw_id"] for line in read(directory)] == ["B", "C"]
 
 
-def test_one_undeletable_file_does_not_keep_the_rest(directory: Path) -> None:
+def test_a_failed_prune_is_logged_and_does_not_keep_the_rest(
+    directory: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     (directory / "2020-01-01.jsonl").mkdir(parents=True)  # unlink fails on a directory
     gone = daily(directory, 100)
-    with pytest.raises(OSError, match="2020-01-01"):
-        OpinionLog(directory, now=Now()).prune()
+    with caplog.at_level("WARNING", logger="seesaw"):
+        assert OpinionLog(directory, now=Now()).prune() == 1
+    assert "could not be deleted" in caplog.text
     assert not gone.exists()
 
 
-def test_the_gate_survives_a_failed_prune(
+def test_a_failed_daily_prune_is_not_a_failed_write(
     directory: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     (directory / "2020-01-01.jsonl").mkdir(parents=True)
     with caplog.at_level("WARNING", logger="seesaw"):
-        gate_app.prune(OpinionLog(directory, now=Now()))
+        OpinionLog(directory, now=Now()).write(asked("A"))  # does not raise
+    assert "could not be deleted" in caplog.text
+    assert (directory / "2026-12-17.jsonl").read_text().count("\n") == 1
+
+
+def test_a_directory_that_cannot_be_listed_does_not_stop_the_gate(
+    directory: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    directory.parent.mkdir(parents=True)
+    directory.touch()  # a file, not a directory
+    with caplog.at_level("WARNING", logger="seesaw"):
+        assert OpinionLog(directory, now=Now()).prune() == 0
     assert "could not be deleted" in caplog.text
 
 

@@ -13,7 +13,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from seesaw.contracts.models import Classification, Crop, Memo, Payload, RawEvent, Redaction
+from seesaw.contracts.models import (
+    Classification,
+    Crop,
+    Memo,
+    Payload,
+    RawEvent,
+    Redaction,
+    SecondOpinion,
+)
 from seesaw.nats.topology import TOPOLOGY
 
 MAX_PAYLOAD_BYTES = 64 * 1024
@@ -60,6 +68,7 @@ def build_payload(
     decision_ms: int,
     scrubber: str,
     redactions: Sequence[Redaction],
+    second_opinion: SecondOpinion | None = None,
 ) -> bytes:
     """The ``seesaw.payload/1`` bytes for an (already re-scrubbed) raw event."""
     doc: dict[str, Any] = {
@@ -97,6 +106,8 @@ def build_payload(
         },
         "expires_at_ms": event.ts_ms + PAYLOAD_TTL_MS,
     }
+    if second_opinion is not None:  # absent, never null
+        doc["second_opinion"] = second_opinion.model_dump(mode="json")
     if event.text is not None:
         doc["content"] = _content(event.text.value, event.text.source, event.text.truncated)
     data = encode(doc)
@@ -160,6 +171,9 @@ def memo_from_payload(payload: bytes, now_ms: int) -> OutgoingMemo:
         "expires_at_ms": p.expires_at_ms,
         "gate": {"method": p.classification.method, "decision": "publish"},
     }
+    second = p.second_opinion
+    if second is not None and second.label != p.classification.label:
+        doc["alt_classification"] = second.label
     data = encode(doc)
     Memo.model_validate_json(data)
     subject = f"seesaw.memo.v1.{p.event_type}.{app_slug(p.source.bundle_id)}"

@@ -23,9 +23,10 @@ from gate_fakes import (
 )
 from test_second import FakeModel, eventually
 
+from seesaw.contracts.models import SecondOpinion
 from seesaw.gate.heuristic import HeuristicAnswerer
 from seesaw.gate.model import DispositionModel, ModelConfig
-from seesaw.gate.second import Asked, Opinion, SecondOpinionAnswerer
+from seesaw.gate.second import Asked, SecondOpinionAnswerer
 from seesaw.gate.second_log import KEEP_DAYS, OpinionLog, read
 from seesaw.gate.service import GateService
 
@@ -43,9 +44,12 @@ class Now:
 def asked(raw_id: str = "A", label: str | None = "code", **kw: Any) -> Asked:
     opinion = None
     if label is not None:
-        probabilities = {label: 0.71236, "other": 0.28764}
-        opinion = Opinion(
-            {"choice": label, "probabilities": probabilities, "confidence": 0.71236}, "m@abc", 7.44
+        opinion = SecondOpinion(
+            label=label,  # type: ignore[arg-type]
+            confidence=0.7124,
+            method="m@abc",
+            scores={label: 0.7124, "other": 0.2876},
+            decision_ms=7,
         )
     fields: dict[str, Any] = {
         "raw_id": raw_id,

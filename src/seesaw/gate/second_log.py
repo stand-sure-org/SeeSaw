@@ -125,9 +125,7 @@ def _files(directory: Path) -> list[tuple[Path, date]]:
 
 def _line(asked: Asked, now: datetime) -> dict[str, Any]:
     """Every key, always; null where there was no answer (or no error)."""
-    opinion = asked.opinion
-    answer = opinion.answer if opinion else None
-    probabilities = (answer["probabilities"] if answer else None) or {}
+    said = asked.opinion
     return {
         "raw_id": asked.raw_id,
         "ts_ms": int(now.timestamp() * 1000),
@@ -135,12 +133,12 @@ def _line(asked: Asked, now: datetime) -> dict[str, Any]:
         "mode": asked.mode,
         "rules_label": asked.rules["choice"],
         "rules_confidence": round(asked.rules["confidence"], 4),
-        "model_label": answer["choice"] if answer else None,
-        "model_confidence": round(answer["confidence"], 4) if answer else None,
-        "probabilities": {k: round(v, 4) for k, v in probabilities.items()} if answer else None,
-        "model": opinion.method if opinion else None,
+        "model_label": said.label if said else None,
+        "model_confidence": said.confidence if said else None,
+        "probabilities": said.scores if said else None,
+        "model": said.method if said else None,
         "ms": round(asked.elapsed_ms, 1),
-        "agree": answer["choice"] == asked.rules["choice"] if answer else None,
+        "agree": said.label == asked.rules["choice"] if said else None,
         "late": asked.late,
         "error": asked.error,
     }

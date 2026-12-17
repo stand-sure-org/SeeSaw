@@ -180,8 +180,13 @@ def test_on_hands_over_the_opinion_even_when_it_agrees(make: Make, label: str) -
     second.answer(unsure(), QUESTIONS)
     opinion = second.last_opinion
     assert opinion is not None
-    assert opinion.answer["choice"] == label
-    assert (opinion.method, opinion.elapsed_ms) == ("repo/model@abc", 7.4)
+    assert opinion.model_dump() == {
+        "label": label,
+        "confidence": 0.7,
+        "method": "repo/model@abc",
+        "scores": {o: 0.7 if o == label else 0.0429 for o in LABELS},
+        "decision_ms": 7,
+    }
 
 
 def test_an_opinion_never_outlives_its_event(make: Make) -> None:
@@ -227,7 +232,7 @@ def test_a_late_answer_is_not_given_to_the_next_event(make: Make) -> None:
             break
         eventually(lambda: second.idle)
     assert second.last_opinion is not None
-    assert second.last_opinion.answer["choice"] == "web_page"
+    assert second.last_opinion.label == "web_page"
 
 
 # --- failures ----------------------------------------------------------------------------
@@ -247,6 +252,44 @@ def test_a_failing_model_costs_a_counter_only(make: Make, mode: str, error: Exce
     eventually(lambda: second.idle)
     second.answer(unsure(2), QUESTIONS)
     eventually(lambda: counts(second) == {"asked": 2, "differed": 1, "error": 1})
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"choice": "brand_new"}, {"confidence": 1.5}, {"probabilities": {"code": -1.0}}],
+    ids=str,
+)
+def test_an_answer_the_contract_rejects_is_an_error_not_an_opinion(
+    make: Make, bad: dict[str, Any]
+) -> None:
+    """In a payload it would fail validation, and the event would be retried until lost."""
+
+    class Odd(FakeModel):
+        def answer(
+            self, state: GateState, questions: Mapping[str, Question]
+        ) -> Mapping[str, Answer]:
+            said = super().answer(state, questions)["label"]
+            return {"label": {**said, **bad}}  # type: ignore[typeddict-item]
+
+    second = make(Odd(), mode="on", deadline_s=WAIT_S)
+    second.answer(unsure(), QUESTIONS)
+    assert second.last_opinion is None
+    assert counts(second) == {"asked": 1, "error": 1}
+
+
+def test_a_long_model_name_is_cut_to_the_contract(make: Make) -> None:
+    class LongName(FakeModel):
+        def answer(
+            self, state: GateState, questions: Mapping[str, Question]
+        ) -> Mapping[str, Answer]:
+            answers = super().answer(state, questions)
+            self.last_call = CallStats(elapsed_ms=7.4, input_tokens=1, model="m" * 300)
+            return answers
+
+    second = make(LongName(), mode="on", deadline_s=WAIT_S)
+    second.answer(unsure(), QUESTIONS)
+    assert second.last_opinion is not None
+    assert second.last_opinion.method == "m" * 128
 
 
 # --- close -------------------------------------------------------------------------------
@@ -301,7 +344,7 @@ def test_an_answer_is_logged_with_both_labels(make: Make, mode: str) -> None:
     assert (line.raw_id, line.bundle_id, line.mode) == (state.event.id, "com.example.notes", mode)
     assert line.rules == rules
     assert line.opinion is not None
-    assert line.opinion.answer["choice"] == "code"
+    assert line.opinion.label == "code"
     assert (line.elapsed_ms, line.error, line.late) == (7.4, None, False)
 
 
@@ -363,4 +406,4 @@ def test_a_model_without_call_stats_is_timed_by_the_worker(make: Make) -> None:
     eventually(lambda: len(log.lines) == 1)
     assert log.lines[0].elapsed_ms >= 15
     assert second.last_opinion is not None
-    assert second.last_opinion.elapsed_ms >= 15
+    assert second.last_opinion.decision_ms >= 15

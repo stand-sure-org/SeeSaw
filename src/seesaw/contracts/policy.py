@@ -36,3 +36,14 @@ def normalise(kind: Literal["classification", "text_source", "health"], value: s
 
 def label(memo: Mapping[str, Any]) -> str:
     return normalise("classification", memo["classification"])
+
+
+def alt_label(memo: Mapping[str, Any]) -> str | None:
+    """The second model's label where it differs from ``label``; None when there is none.
+
+    Neither label is marked as right: SeeSaw passes both on (julia-eval DESIGN 9.2)."""
+    value = memo.get("alt_classification")
+    if value is None:
+        return None
+    alt = normalise("classification", value)
+    return None if alt == label(memo) else alt  # two unknown labels both read as ``other``

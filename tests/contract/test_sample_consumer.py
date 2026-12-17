@@ -129,6 +129,7 @@ def test_policy_agrees_with_the_reference_policy(path: Path):
     assert sc.should_handle(memo) == policy.should_handle(memo)
     if policy.should_handle(memo):
         assert sc.label(memo) == policy.label(memo)
+        assert sc.alt_label(memo) == policy.alt_label(memo)
 
 
 def test_policy_on_other_majors_and_unknown_values():
@@ -136,6 +137,9 @@ def test_policy_on_other_majors_and_unknown_values():
     assert not sc.should_handle({**memo, "schema": "seesaw.memo/2"})
     assert not sc.should_handle({**memo, "event_type": "hover"})
     assert sc.label({**memo, "classification": "future_label"}) == "other"
+    for alt in ("calendar", "other", "prose"):
+        unknown = {**memo, "classification": "meeting_notes", "alt_classification": alt}
+        assert sc.alt_label(unknown) == policy.alt_label(unknown)
     assert set(sc.KNOWN_EVENT_TYPES) == set(policy.KNOWN_EVENT_TYPES)
     assert set(sc.KNOWN_LABELS) == set(policy.KNOWN["classification"])
 
@@ -190,6 +194,7 @@ async def test_hydrate_returns_the_payload_and_its_expiry():
     assert h.expires_at_ms == payload["expires_at_ms"] == memo["expires_at_ms"]
     assert h.expires_in_ms == memo["expires_at_ms"] - memo["ts_ms"]
     assert h.label == "web_page"
+    assert h.alt_label is None
 
 
 async def test_a_payload_found_after_its_advertised_expiry_is_still_returned():

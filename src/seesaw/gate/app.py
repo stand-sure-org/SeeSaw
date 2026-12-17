@@ -139,7 +139,11 @@ async def serve(
         opinions.prune()  # in every mode: ``off`` must not keep old logs for good
         clock = SystemClock()
         gate = GateService(
-            model=DispositionModel(second or HeuristicAnswerer(), model_config),
+            model=DispositionModel(
+                second or HeuristicAnswerer(),
+                model_config,
+                second_opinion=lambda: second.last_opinion if second is not None else None,
+            ),
             store=ports.store,
             publisher=ports.publisher,
             scrubber=scrubber,

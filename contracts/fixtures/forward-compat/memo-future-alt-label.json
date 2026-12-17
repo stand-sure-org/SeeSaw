@@ -1,0 +1,22 @@
+{
+  "schema": "seesaw.memo/1",
+  "id": "01M8XKQ4S0B7N2V9D3F5H8K1MW",
+  "ts_ms": 1796290000333,
+  "event_type": "content",
+  "app": "Notes",
+  "bundle_id": "com.example.notes",
+  "classification": "prose",
+  "confidence": 0.6,
+  "preview": "Could you send me the revised numbers before Thursday? I want to go over them with Sam first.",
+  "aggregate_count": 1,
+  "has_crop": false,
+  "related_id": null,
+  "payload_ref": "ax_contexts/01M8XKQ4S0B7N2V9D3F5H8K1MW",
+  "payload_bytes": 1214,
+  "expires_at_ms": 1796376400000,
+  "gate": {
+    "method": "heuristic-v1",
+    "decision": "publish"
+  },
+  "alt_classification": "brand_new"
+}

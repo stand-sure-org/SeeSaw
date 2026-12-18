@@ -4,9 +4,11 @@ Dev tooling only: it lives in tests/gate, is never imported by ``seesaw``, and i
 only through ``labelled_eval.py --reference gemini``. The gate's own rule (``julia.check_url``,
 loopback only) is untouched: captured text never leaves the machine.
 
-What keeps it to the synthetic set: ``GeminiAnswerer.answer`` fingerprints the event it is
-given (title, document, URL, text) and refuses, before building any request, anything that
-is not a row of ``labelled/events.jsonl``. A synthetic title with captured text is refused too.
+What keeps it to the synthetic set: ``GeminiAnswerer.answer`` renders the state it would
+send and fingerprints every event-derived field in it (``SENT_FIELDS``: app, bundle id,
+adapter, title, document, URL, text, text source). Before building any request it refuses
+anything whose fingerprint is not a row of ``labelled/events.jsonl``, so a synthetic title
+with captured text, or with a real app, is refused too.
 
 Stdlib HTTP only (no SDK). The key goes in the ``x-goog-api-key`` header, never the URL,
 and never into an error message.
@@ -24,7 +26,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from seesaw.gate.julia import CRITERIA, NOUL_OPTIONS, render_state
+from seesaw.gate.julia import CRITERIA, NOUL_OPTIONS, TEXT_MAX, render_state
 from seesaw.gate.questions import Answer, GateState, Question
 
 ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
@@ -33,6 +35,8 @@ KEY_ENV = "SEESAW_GOOGLE_AI_STUDIO_API_KEY"
 EVENTS = Path(__file__).parent / "labelled" / "events.jsonl"
 RETRY_CODES = frozenset({429, 500, 503})
 ATTEMPTS = 6
+SENT_FIELDS = ("app", "bundle_id", "adapter", "title", "document", "url", "text", "text_source")
+"""The event-derived keys of ``render_state``; the rest (flags) describe the gate's state."""
 
 
 class GeminiError(Exception):
@@ -43,14 +47,19 @@ class NotSynthetic(Exception):
     """The event is not one of the synthetic labelled rows; it is never sent."""
 
 
-def _fingerprint(title: Any, document: Any, url: Any, text: Any) -> str:
-    # A row without text and an event whose text is absent both count as "".
-    return hashlib.sha256(json.dumps([title, document, url, text or ""]).encode()).hexdigest()
+def _fingerprint(fields: Mapping[str, Any]) -> str:
+    """Of the fields as sent. Without text, ``render_state`` sends text "" and text source
+    null, whatever the row says; the text is cut where ``render_state`` cuts it."""
+    values = dict.fromkeys(SENT_FIELDS) | {k: fields.get(k) for k in SENT_FIELDS}
+    values["text"] = (values["text"] or "")[:TEXT_MAX]
+    if not values["text"]:
+        values["text_source"] = None
+    return hashlib.sha256(json.dumps([values[k] for k in SENT_FIELDS]).encode()).hexdigest()
 
 
 def synthetic_fingerprints(path: Path = EVENTS) -> frozenset[str]:
     rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    return frozenset(_fingerprint(r["title"], r["document"], r["url"], r["text"]) for r in rows)
+    return frozenset(_fingerprint(r) for r in rows)
 
 
 def request_questions(questions: Mapping[str, Question]) -> dict[str, Any]:
@@ -105,11 +114,8 @@ class GeminiAnswerer:
 
     def answer(self, state: GateState, questions: Mapping[str, Question]) -> Mapping[str, Answer]:
         rendered = render_state(state)
-        ev = state.event
-        full_text = ev.text.value if ev.text else ""
-        if _fingerprint(ev.window.title, ev.window.document, ev.window.url, full_text) not in (
-            self._allowed
-        ):
+        # The fingerprint is of exactly what goes in the body.
+        if _fingerprint(rendered) not in self._allowed:
             raise NotSynthetic("only rows of the synthetic labelled set may be sent")
         body = {
             "model": MODEL,
@@ -131,6 +137,7 @@ class GeminiAnswerer:
                 with self._opener.open(req, timeout=self._timeout_s) as resp:
                     raw = resp.read()
             except urllib.error.HTTPError as exc:
+                exc.close()  # release the error response's connection before retrying
                 if exc.code in RETRY_CODES and attempt < ATTEMPTS - 1:
                     self._sleep(5.0 * (attempt + 1))
                     continue

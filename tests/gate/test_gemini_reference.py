@@ -171,11 +171,72 @@ def test_other_http_errors_fail_without_retrying() -> None:
     assert len(fake.requests) == 1
 
 
-def test_error_message_never_contains_the_key() -> None:
-    fake = FakeOpener(urllib.error.URLError(f"boom {KEY}"))
+@pytest.mark.parametrize(
+    "failure",
+    [
+        urllib.error.URLError(f"boom {KEY}"),
+        TimeoutError(f"timed out {KEY}"),
+        urllib.error.HTTPError(f"{ENDPOINT}?key={KEY}", 403, f"denied {KEY}", {}, None),  # type: ignore[arg-type]
+    ],
+    ids=["url-error", "timeout", "http-error"],
+)
+def test_error_message_never_contains_the_key(failure: Exception) -> None:
+    fake = FakeOpener(failure)
     with pytest.raises(GeminiError) as info:
         answerer(fake).answer(synthetic_state(), QUESTIONS)
     assert KEY not in str(info.value)
+    assert info.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("app", "Mail"),
+        ("bundle_id", "com.apple.mail"),
+        ("adapter", "generic"),
+        ("text_source", "selected_text"),
+    ],
+)
+def test_refuses_a_synthetic_row_with_any_sent_field_changed(field: str, value: str) -> None:
+    """Every event-derived field ``render_state`` sends is part of the fingerprint."""
+    row = {**le.rows()[0], field: value}
+    assert row != le.rows()[0]
+    ev = event(
+        1,
+        bundle_id=row["bundle_id"],
+        app=row["app"],
+        adapter=row["adapter"],
+        title=row["title"],
+        document=row["document"],
+        url=row["url"],
+        text=row["text"],
+        text_source=row["text_source"],
+    )
+    fake = FakeOpener(reply())
+    with pytest.raises(NotSynthetic):
+        answerer(fake).answer(GateState(ev, False, True, True), QUESTIONS)
+    assert fake.requests == []
+
+
+def test_retries_a_server_error() -> None:
+    fake = FakeOpener(http_error(500), reply())
+    assert answerer(fake).answer(synthetic_state(), QUESTIONS)["label"]["choice"] == "code"
+    assert len(fake.requests) == 2
+
+
+def test_gives_up_after_six_attempts() -> None:
+    fake = FakeOpener(*[http_error(503) for _ in range(6)], reply())
+    with pytest.raises(GeminiError, match="503"):
+        answerer(fake).answer(synthetic_state(), QUESTIONS)
+    assert len(fake.requests) == 6
+
+
+def test_error_responses_are_closed() -> None:
+    errors = [http_error(429), http_error(400)]
+    fake = FakeOpener(*errors)
+    with pytest.raises(GeminiError):
+        answerer(fake).answer(synthetic_state(), QUESTIONS)
+    assert all(e.fp is None or e.fp.closed for e in errors)
 
 
 @pytest.mark.parametrize(

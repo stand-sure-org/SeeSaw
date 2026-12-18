@@ -424,8 +424,11 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   come probabilities), so the same `QUESTIONS` and `CRITERIA` go to both.
 - **Privacy:** it is never part of the gate, and `julia.check_url` (loopback only) is
   untouched. The client is `tests/gate/gemini_reference.py` (dev only, stdlib HTTP, no SDK).
-  It refuses, before building a request, any event whose title, document, URL and text are not
-  a row of `labelled/events.jsonl`, so captured text cannot be sent through it. A test checks that
+  It renders the state it would send and fingerprints every event-derived field in it
+  (`SENT_FIELDS`: app, bundle id, adapter, title, document, URL, text, text source). Before
+  building a request it refuses any state whose fingerprint is not a row of
+  `labelled/events.jsonl`, so captured text, or a synthetic row with a real app, cannot be sent
+  through it (PR #80 review). A test checks that
   no module under `src/seesaw` names the endpoint. The key is
   `SEESAW_GOOGLE_AI_STUDIO_API_KEY` (fnox, environment only), sent in a header, never echoed.
   The free tier was used: Google may use free-tier inputs, which is acceptable only because they

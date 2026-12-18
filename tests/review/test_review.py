@@ -501,3 +501,10 @@ def test_cli_review_all_shows_marked_ones(
     assert "No disagreements to review." in capsys.readouterr().out
     assert main(["second-opinion", "review", "--all", "--limit", "5"]) == 0
     assert "A  marked both" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("limit", ["0", "-1", "x"])
+def test_cli_review_limit_must_be_positive(home: Path, limit: str) -> None:
+    with pytest.raises(SystemExit) as exc:
+        main(["second-opinion", "review", "--limit", limit])
+    assert exc.value.code == 2

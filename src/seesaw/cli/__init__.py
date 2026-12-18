@@ -315,6 +315,13 @@ def _account_config() -> int:
     return 0
 
 
+def _positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="seesaw")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -399,7 +406,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "review", help="list unmarked disagreements with their text, while the payload lives"
     )
     rv.add_argument("--all", action="store_true", help="also list the ones already marked")
-    rv.add_argument("--limit", type=int, default=20, help="how many to show (default 20)")
+    rv.add_argument("--limit", type=_positive, default=20, help="how many to show (default 20)")
     rv.add_argument(
         "--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL, then [nats] url)"
     )

@@ -213,7 +213,7 @@ def _percentile(values: Sequence[float], q: float) -> float:
 
 def summarize(lines: Sequence[Mapping[str, Any]], marks: Mapping[str, Mark]) -> str:
     answered = [x for x in lines if isinstance(x.get("model_label"), str)]
-    failed = sum(1 for x in lines if x.get("error") and x not in answered)
+    failed = sum(1 for x in lines if x.get("error") and not isinstance(x.get("model_label"), str))
     late = sum(1 for x in lines if x.get("late"))
     agreed = sum(1 for x in answered if x.get("agree") is True)
     out = [f"{len(lines)} events asked, {len(answered)} answered, {failed} failed, {late} late"]

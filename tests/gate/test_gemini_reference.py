@@ -256,6 +256,15 @@ def test_error_responses_are_closed() -> None:
                 "label": {"type": "choice", "probabilities": {"other": 1.0}},
             }
         },
+        {
+            "answers": {
+                **reply()["answers"],
+                "disposition": {
+                    "type": "choice",
+                    "probabilities": {"publish": 0.9, "aggregate": 0.9, "drop": 0.9},
+                },
+            }
+        },
     ],
 )
 def test_unusable_replies_raise(broken: Any) -> None:
@@ -298,3 +307,52 @@ def test_the_default_opener_ignores_an_environment_proxy(monkeypatch: pytest.Mon
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
     handlers = GeminiAnswerer(KEY)._opener.handlers
     assert not [h for h in handlers if isinstance(h, urllib.request.ProxyHandler) and h.proxies]
+
+
+def test_a_redirect_is_not_followed_so_the_key_stays_on_host() -> None:
+    """A 3xx from the endpoint must not carry ``x-goog-api-key`` to the target (urllib copies
+    request headers onto a redirect to any host). Real opener, two loopback servers."""
+    import http.server
+    import threading
+
+    seen: list[str | None] = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            seen.append(self.headers.get("x-goog-api-key"))
+            self.send_response(200)
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *_a: object) -> None:
+            pass
+
+    target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+
+    class Redirect(Target):
+        def do_POST(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_port}/stolen")
+            self.end_headers()
+
+    origin = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+    for srv in (target, origin):
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        opener = GeminiAnswerer(KEY)._opener
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{origin.server_port}/v1beta/decisions",
+            b"{}",
+            {"x-goog-api-key": KEY},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as info:
+            opener.open(req, timeout=5)
+        assert info.value.code == 302
+        info.value.close()
+        assert seen == []
+    finally:
+        for srv in (target, origin):
+            srv.shutdown()
+            srv.server_close()

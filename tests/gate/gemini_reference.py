@@ -36,8 +36,17 @@ KEY_ENV = "SEESAW_GOOGLE_AI_STUDIO_API_KEY"
 EVENTS = Path(__file__).parent / "labelled" / "events.jsonl"
 RETRY_CODES = frozenset({429, 500, 503})
 ATTEMPTS = 6
+SUM_TOLERANCE = 0.05
+"""A choice reply's probabilities over the options asked must sum to 1 within this."""
 SENT_FIELDS = ("app", "bundle_id", "adapter", "title", "document", "url", "text", "text_source")
 """The event-derived keys of ``render_state``; the rest (flags) describe the gate's state."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is an error: urllib would copy ``x-goog-api-key`` onto the target, on any host."""
+
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
+        return None
 
 
 class GeminiError(Exception):
@@ -103,8 +112,10 @@ class GeminiAnswerer:
         if not key:
             raise ValueError("an API key is required")
         self._key = key
-        # No proxy, as in ``JuliaAnswerer``: the key header goes straight to Google.
-        self._opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # No proxy, as in ``JuliaAnswerer``, and no redirects: the key header goes to Google only.
+        self._opener = opener or urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), _NoRedirect()
+        )
         self._sleep = sleep
         self._timeout_s = timeout_s
         self._allowed = synthetic_fingerprints()
@@ -175,6 +186,8 @@ def _answer(name: str, q: Question, got: Any) -> Answer:
     if missing:
         raise GeminiError(f"{name}: reply lacks {len(missing)} of the options asked")
     mapped = {o: _probability(probs[o], name) for o in q["options"]}
+    if abs(sum(mapped.values()) - 1.0) > SUM_TOLERANCE:
+        raise GeminiError(f"{name}: probabilities do not sum to 1")
     return {
         "choice": max(q["options"], key=lambda o: mapped[o]),
         "probabilities": mapped,

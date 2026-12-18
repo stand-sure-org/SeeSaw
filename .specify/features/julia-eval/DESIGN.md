@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.10 (S3 built)
-**Date:** 2026-12-17
-**Changes:** v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Version:** 0.11 (S4 built)
+**Date:** 2026-12-18
+**Changes:** v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -385,6 +385,33 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   was not the winner has no text of its own to show. S4 says so and skips it.
 - McNemar on rules-right vs model-right uses only these discordant events; "both useful"
   is the case for `on` even without a winner.
+
+#### 9.6.1 The review as built (S4, 2026-12-18)
+- **Three commands, no prompts**, so each step runs from anywhere, one `!` line at a time:
+  - `seesaw second-opinion review [--all] [--limit N] [--url URL]`: unmarked disagreements
+    (`agree` false and a model label), oldest first, at most 20. Each shows the raw id, the
+    bundle, both labels with their confidences, the window's title, document and URL, how many
+    events an aggregate stands for, up to 600 characters of text, and the command that marks it.
+    Captured text is cleaned before printing: no control characters reach the terminal.
+  - `seesaw second-opinion mark RAW_ID rules|model|both|neither`: refused (exit 2) unless the
+    id is a disagreement in the log.
+  - `seesaw second-opinion summary`: events asked, answered, failed, late; agreement; latency
+    p50/p95/max against Julia 1's 8.8 ms; the five commonest `rules -> model` pairs; marks by
+    verdict; exact two-sided McNemar on rules right vs model right, flagged as too few to decide
+    under 10. "Both useful" is reported beside it, outside the test.
+- **Payloads are read as `seesaw-consumer`**, whose rights on the KV are direct gets only; not
+  the gate, which holds the whole account. Its password comes from the environment, else
+  `fnox get SEESAW_NATS_CONSUMER_PASSWORD`; the URL follows the doctor's rule (`--url`, then
+  `SEESAW_NATS_URL`, then capture.toml; loopback only). With nothing to review it does not
+  connect. A connection failure prints the exception type only (exit 1); no password exits 3.
+- **No text, not offered.** A line older than the payload TTL (24 h) is not asked for. A missing
+  key inside the TTL is counted as "not stored under its own id" (the folded event of an
+  aggregate, or deleted); an unparsable payload as "unreadable". The log cannot tell these
+  apart, so none of them is offered for marking.
+- **Marks:** `second-opinion/marks.jsonl` (dir 700, file 600, no symlink): raw id, verdict, both
+  labels, time; never text. A later mark for the same event replaces the earlier one on
+  reading. The name is not a daily file's, so the 30-day prune keeps it, and the summary counts
+  verdicts whose log lines have gone.
 
 ### 9.7 Later (not in S1-S4)
 - **Markov prior (O10):** the previous event from the same source (bundle, window) as a

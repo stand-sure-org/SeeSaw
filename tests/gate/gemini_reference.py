@@ -17,6 +17,7 @@ and never into an error message.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import math
 import time
@@ -102,7 +103,8 @@ class GeminiAnswerer:
         if not key:
             raise ValueError("an API key is required")
         self._key = key
-        self._opener = opener or urllib.request.build_opener()
+        # No proxy, as in ``JuliaAnswerer``: the key header goes straight to Google.
+        self._opener = opener or urllib.request.build_opener(urllib.request.ProxyHandler({}))
         self._sleep = sleep
         self._timeout_s = timeout_s
         self._allowed = synthetic_fingerprints()
@@ -142,7 +144,7 @@ class GeminiAnswerer:
                     self._sleep(5.0 * (attempt + 1))
                     continue
                 raise GeminiError(f"HTTP {exc.code}") from None
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
                 # The exception text could echo request details: report its type only.
                 raise GeminiError(f"request failed: {type(exc).__name__}") from None
             self.latency_ms.append((time.perf_counter() - start) * 1000)
@@ -169,7 +171,10 @@ def _answer(name: str, q: Question, got: Any) -> Answer:
     probs = got.get("probabilities")
     if not isinstance(probs, dict):
         raise GeminiError(f"{name}: malformed probabilities")
-    mapped = {o: _probability(probs.get(o, 0.0), name) for o in q["options"]}
+    missing = [o for o in q["options"] if o not in probs]
+    if missing:
+        raise GeminiError(f"{name}: reply lacks {len(missing)} of the options asked")
+    mapped = {o: _probability(probs[o], name) for o in q["options"]}
     return {
         "choice": max(q["options"], key=lambda o: mapped[o]),
         "probabilities": mapped,

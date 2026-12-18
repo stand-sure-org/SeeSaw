@@ -423,7 +423,7 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   Gemini Decision 2 takes the same request shape as Julia 1 (state plus typed questions, back
   come probabilities), so the same `QUESTIONS` and `CRITERIA` go to both.
 - **Privacy:** it is never part of the gate, and `julia.check_url` (loopback only) is
-  untouched. The client is `tests/gate/gemini_reference.py` (dev only, stdlib HTTP, no SDK).
+  untouched. The client is `tests/gate/gemini_reference.py` (dev only, stdlib HTTP, no SDK, no proxy).
   It renders the state it would send and fingerprints every event-derived field in it
   (`SENT_FIELDS`: app, bundle id, adapter, title, document, URL, text, text source). Before
   building a request it refuses any state whose fingerprint is not a row of

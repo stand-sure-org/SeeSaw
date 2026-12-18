@@ -6,6 +6,7 @@ shipped) and never part of the gate (julia-eval DESIGN 9.8).
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import urllib.error
@@ -177,8 +178,10 @@ def test_other_http_errors_fail_without_retrying() -> None:
         urllib.error.URLError(f"boom {KEY}"),
         TimeoutError(f"timed out {KEY}"),
         urllib.error.HTTPError(f"{ENDPOINT}?key={KEY}", 403, f"denied {KEY}", {}, None),  # type: ignore[arg-type]
+        http.client.IncompleteRead(KEY.encode()),
+        http.client.BadStatusLine(KEY),
     ],
-    ids=["url-error", "timeout", "http-error"],
+    ids=["url-error", "timeout", "http-error", "incomplete-read", "bad-status"],
 )
 def test_error_message_never_contains_the_key(failure: Exception) -> None:
     fake = FakeOpener(failure)
@@ -246,6 +249,13 @@ def test_error_responses_are_closed() -> None:
         {"answers": {}},
         {"answers": {**reply()["answers"], "label": {"type": "choice", "probabilities": "x"}}},
         {"answers": {**reply()["answers"], "actionable": {"type": "noul", "noul": 1.5}}},
+        {"answers": {**reply()["answers"], "label": {"type": "choice", "probabilities": {}}}},
+        {
+            "answers": {
+                **reply()["answers"],
+                "label": {"type": "choice", "probabilities": {"other": 1.0}},
+            }
+        },
     ],
 )
 def test_unusable_replies_raise(broken: Any) -> None:
@@ -280,3 +290,11 @@ def test_nothing_shipped_names_the_google_endpoint() -> None:
     src = Path(__file__).resolve().parents[2] / "src" / "seesaw"
     hits = [p for p in src.rglob("*.py") if "generativelanguage" in p.read_text()]
     assert hits == []
+
+
+def test_the_default_opener_ignores_an_environment_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Like ``JuliaAnswerer``: the key header must not go through an environment proxy."""
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    handlers = GeminiAnswerer(KEY)._opener.handlers
+    assert not [h for h in handlers if isinstance(h, urllib.request.ProxyHandler) and h.proxies]

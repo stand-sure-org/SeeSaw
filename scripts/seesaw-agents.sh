@@ -40,7 +40,8 @@
 #      --no-second-opinion installs no sidecar, and stops and removes an earlier one; since
 #      a loaded gate keeps asking until it is reloaded, that needs --load while the sidecar
 #      is loaded (exit 2, nothing changed).
-#   6. Only with --load: for each agent, `launchctl bootout` (if still loaded), then
+#   6. Only with --load: for each agent, `launchctl bootout` (if still loaded) and wait until
+#      launchd has removed it (else bootstrap fails with 5), then
 #      `bootstrap`. Without --load nothing is (re)loaded: a loaded agent keeps its old
 #      definition (and step 3b never runs: see its refusal).
 #
@@ -170,8 +171,22 @@ stopped() {
   return 1
 }
 
-stop_agent() {
+# launchd removes a job after `bootout` returns, and bootstrapping it before then fails with
+# "5: Input/output error". So every bootout waits until the job is gone: 0.2 s steps, 50 by
+# default (SEESAW_AGENTS_UNLOAD_TRIES, for tests).
+bootout() {
   run launchctl bootout "$DOMAIN/$1"
+  [ "$DRY_RUN" = 1 ] && return 0
+  local tries="${SEESAW_AGENTS_UNLOAD_TRIES:-50}"
+  while is_loaded "$1"; do
+    tries=$((tries - 1))
+    [ "$tries" -gt 0 ] || die "$1 is still loaded after launchctl bootout; try again in a moment"
+    sleep 0.2
+  done
+}
+
+stop_agent() {
+  bootout "$1"
   STOPPED="$STOPPED$1 "
 }
 
@@ -205,7 +220,7 @@ fetch_model() {
 # bootout (if loaded) and remove the plist.
 remove_agent() {
   if is_loaded "$1"; then
-    run launchctl bootout "$DOMAIN/$1"
+    bootout "$1"
   fi
   if [ -e "$AGENTS/$1.plist" ]; then
     run rm -f -- "$AGENTS/$1.plist"
@@ -260,7 +275,7 @@ install_plist() {
   local label="$1" template="$2" staging="$3"
   render "$template" "$staging/$label.plist"
   if [ "$LOAD" = 1 ] && is_loaded "$label" && ! stopped "$label"; then
-    run launchctl bootout "$DOMAIN/$label"
+    bootout "$label"
   fi
   run install -m 644 "$staging/$label.plist" "$AGENTS/$label.plist"
   if [ "$LOAD" = 1 ]; then

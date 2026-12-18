@@ -1,13 +1,14 @@
 # Plan: J1 labelling and evaluation
 
-**Version:** 0.9 (S3 built)
-**Date:** 2026-12-17
-**Changes:** v0.9: S3 built; the owner loads it. v0.8: S2b done. v0.7: S2 done. v0.6: S1 done. v0.5: PR #68 review: S1 gains the off-path worker and deadline (3 to 5), S3 the pinned download (3 to 5), S2b the contract rules; total 17. v0.4: Q9-Q12 answered (DECISION O11); S2b adds the additive `/1` fields for `on`; total 13. v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
+**Version:** 0.10 (S4 built)
+**Date:** 2026-12-18
+**Changes:** v0.10: S4 built; the owner reviews once the shadow log has disagreements. v0.9: S3 built; the owner loads it. v0.8: S2b done. v0.7: S2 done. v0.6: S1 done. v0.5: PR #68 review: S1 gains the off-path worker and deadline (3 to 5), S3 the pinned download (3 to 5), S2b the contract rules; total 17. v0.4: Q9-Q12 answered (DECISION O11); S2b adds the additive `/1` fields for `on`; total 13. v0.3: owner decision O9 (DECISION v0.6): J1.3-J1.7 (collector, labelling UI, report) are superseded by the second-opinion increments S1-S4 below. v0.2: J1.1 done; J1.2 prompt variants tried, none close. v0.1: first draft.
 
 **Status (2026-12-16):** J1.1 done (PR #66). Sibling screen done (DECISION v0.6): no model
-replaces the rules. J1.3-J1.7 superseded. S1, S2 and S2b done, S3 built (2026-12-17). Next: the owner loads the sidecar
-(`scripts/seesaw-agents.sh install --load --enable-capture-autostart`, since E1 passed; then
-`seesaw doctor`); then S4.
+replaces the rules. J1.3-J1.7 superseded. S1, S2 and S2b done, S3 built (2026-12-17), S4 built (2026-12-18). Next: the owner loads the
+sidecar (`scripts/seesaw-agents.sh install --load --enable-capture-autostart`, since E1 passed;
+then `seesaw doctor`); once disagreements are logged, `seesaw second-opinion review`, `mark`
+and `summary` (DESIGN 9.6.1), then the owner decides `on`, `shadow` or `off`.
 
 | # | Increment | Pts | Owner | Done when |
 |---|---|---:|---|---|

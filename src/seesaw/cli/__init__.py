@@ -1,5 +1,5 @@
 """``seesaw`` command line: provision | account-config | gate (DESIGN 8, 9) | capture (K9) |
-sidecar (J1 S3) | peek (dev, K6)."""
+sidecar (J1 S3) | second-opinion (J1 S4) | peek (dev, K6)."""
 
 from __future__ import annotations
 
@@ -145,13 +145,33 @@ def _capture(
         logger.setLevel(previous)
 
 
+def _resolve_url(url: str | None) -> str:
+    """Issue #48: ``--url``, then ``SEESAW_NATS_URL``, then capture.toml; only the winner is
+    read. Loopback only (NFR-S1: never send a password off this Mac); raises ``ConfigError``."""
+    from seesaw.capture.config import default_path, read_settings
+    from seesaw.settings import NATS_URL_ENV, resolve_nats_url
+
+    file_url: str | None = None
+    if url is None and not os.environ.get(NATS_URL_ENV, ""):
+        try:
+            file_url = read_settings(default_path()).nats.url
+        except Exception:  # the doctor's config check reports it; use the default meanwhile
+            file_url = None
+    return resolve_nats_url(url, os.environ, file_url)
+
+
+def _fnox_secret(name: str, fnox_path: str | None) -> str:
+    from seesaw import fnox
+
+    return fnox.fnox_get(name, fnox=fnox_path or fnox.DEFAULT_FNOX, timeout_s=fnox.FETCH_TIMEOUT_S)
+
+
 def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
     """AC7.1. Read-only; publishes nothing. Log in as seesaw-gate and seesaw-capture with
     the passwords in the environment (``fnox exec -- seesaw doctor``) or from ``fnox get``."""
     from pathlib import Path
 
-    from seesaw import fnox
-    from seesaw.capture.config import ConfigError, default_path, read_settings
+    from seesaw.capture.config import ConfigError
     from seesaw.doctor import DoctorDeps, run_doctor
     from seesaw.doctor.bus import connector
     from seesaw.doctor.probes import (
@@ -162,26 +182,13 @@ def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
         MacSecureInput,
     )
     from seesaw.privacy.scrubber import GitleaksScrubber
-    from seesaw.settings import NATS_URL_ENV, resolve_nats_url
     from seesaw.sidecar.model import models_dir
 
-    # Issue #48: --url, then SEESAW_NATS_URL, then capture.toml; only the winner is read.
-    file_url: str | None = None
-    if url is None and not os.environ.get(NATS_URL_ENV, ""):
-        try:
-            file_url = read_settings(default_path()).nats.url
-        except Exception:  # the config check reports it; connect to the default meanwhile
-            file_url = None
-    try:  # NFR-S1: never send the passwords off this Mac (DESIGN 9.3)
-        url = resolve_nats_url(url, os.environ, file_url)
+    try:
+        url = _resolve_url(url)
     except ConfigError as e:
         print(f"seesaw doctor: {e}", file=sys.stderr)
         return EXIT_CONFIG
-
-    def secret(name: str, fnox_path: str | None) -> str:
-        return fnox.fnox_get(
-            name, fnox=fnox_path or fnox.DEFAULT_FNOX, timeout_s=fnox.FETCH_TIMEOUT_S
-        )
 
     deps = DoctorDeps(
         home=Path.home(),
@@ -192,7 +199,7 @@ def _doctor(*, as_json: bool, wait_s: float | None, url: str | None) -> int:
         secure_input=MacSecureInput(),
         sidecar=LocalSidecar(models_dir()),
         connect=connector(url),
-        secret=secret,
+        secret=_fnox_secret,
         scrubber=GitleaksScrubber,
         wait_s=wait_s,
     )
@@ -228,6 +235,76 @@ def _sidecar(action: str, llama_server: str | None) -> int:
         print(f"seesaw sidecar: {why}", file=sys.stderr)
         return EXIT_START
     print(f"{'fetched' if got.downloaded else 'exists '} {got.lock.alias}")
+    return EXIT_OK
+
+
+def _second_opinion(
+    action: str,
+    *,
+    raw_id: str | None = None,
+    verdict: str | None = None,
+    show_marked: bool = False,
+    limit: int = 20,
+    url: str | None = None,
+) -> int:
+    """julia-eval DESIGN 9.6. ``review`` reads payloads as seesaw-consumer (get only)."""
+    import time
+
+    from seesaw import review
+    from seesaw.fnox import PasswordUnavailable
+    from seesaw.gate.second_log import read
+    from seesaw.nats.accounts import CONSUMER
+    from seesaw.review import kv
+    from seesaw.settings import ConfigError
+
+    name = "seesaw second-opinion"
+    directory = review.default_dir()
+    now_ms = int(time.time() * 1000)
+    try:
+        lines = read(directory)
+        marks = review.read_marks(directory)
+        if action == "summary":
+            print(review.summarize(lines, marks), end="")
+            return EXIT_OK
+        if action == "mark":
+            found = [x for x in review.disagreements(lines) if x["raw_id"] == raw_id]
+            if not found:
+                print(f"{name}: {raw_id}: not a disagreement in the log", file=sys.stderr)
+                return EXIT_CONFIG
+            review.add_mark(directory, found[-1], str(verdict), now_ms=now_ms)
+            print(f"marked {raw_id} {verdict}")
+            return EXIT_OK
+    except OSError as e:
+        print(f"{name}: cannot read or write {directory} ({type(e).__name__})", file=sys.stderr)
+        return EXIT_START
+    todo = [x for x in review.disagreements(lines) if show_marked or x["raw_id"] not in marks]
+    if not todo:
+        print("No disagreements to review.")
+        return EXIT_OK
+    try:
+        url = _resolve_url(url)
+    except ConfigError as e:
+        print(f"{name}: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    password = os.environ.get(CONSUMER.auth_env, "")
+    if not password:
+        try:
+            password = _fnox_secret(CONSUMER.auth_env, None)
+        except PasswordUnavailable as e:
+            print(f"{name}: password unavailable ({e.cause})", file=sys.stderr)
+            return EXIT_PASSWORD
+
+    async def show() -> str:
+        async with kv.open_payloads(url, CONSUMER, password) as payloads:
+            return await review.render_review(
+                lines, marks, payloads, now_ms=now_ms, show_marked=show_marked, limit=limit
+            )
+
+    try:
+        print(asyncio.run(show()), end="")
+    except Exception as e:  # refused, auth, no bucket, timeout: the type only, never a value
+        print(f"{name}: cannot read payloads ({type(e).__name__})", file=sys.stderr)
+        return EXIT_START
     return EXIT_OK
 
 
@@ -314,7 +391,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="absolute path (default: /opt/homebrew/bin/llama-server)",
     )
+    o = sub.add_parser(
+        "second-opinion", help="review where the model and the rules disagreed (shadow -> on)"
+    )
+    steps = o.add_subparsers(dest="action", required=True)
+    rv = steps.add_parser(
+        "review", help="list unmarked disagreements with their text, while the payload lives"
+    )
+    rv.add_argument("--all", action="store_true", help="also list the ones already marked")
+    rv.add_argument("--limit", type=int, default=20, help="how many to show (default 20)")
+    rv.add_argument(
+        "--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL, then [nats] url)"
+    )
+    mk = steps.add_parser("mark", help="record which label was right for one disagreement")
+    mk.add_argument("raw_id", help="the id review printed")
+    mk.add_argument("verdict", choices=("rules", "model", "both", "neither"))
+    steps.add_parser("summary", help="counts, latency, and McNemar on the marks")
     args = parser.parse_args(argv)
+    if args.command == "second-opinion":
+        return _second_opinion(
+            args.action,
+            raw_id=getattr(args, "raw_id", None),
+            verdict=getattr(args, "verdict", None),
+            show_marked=getattr(args, "all", False),
+            limit=getattr(args, "limit", 20),
+            url=getattr(args, "url", None),
+        )
     if args.command == "sidecar":
         return _sidecar(args.action, getattr(args, "llama_server", None))
     if args.command == "peek":

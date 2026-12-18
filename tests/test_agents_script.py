@@ -36,13 +36,42 @@ printf '\\n' >> "$STUB_LOG"
 LAUNCHCTL = (
     STUB
     + """
-if [ "$1" = print ]; then
-  for l in $FAKE_LOADED; do
-    case "$2" in */"$l") echo "state = running"; exit 0 ;; esac
-  done
+# Like launchd: the loaded set lives in $FAKE_STATE/loaded; bootout removes a label, but it
+# still prints as loaded for $FAKE_LINGER more prints (launchd tears a job down after bootout
+# returns), and bootstrap of a label that still prints as loaded fails with 5, as on macOS.
+S="$FAKE_STATE"
+lingers() {
+  n=$(/bin/cat "$S/linger.$1" 2>/dev/null || echo 0)
+  [ "$n" -gt 0 ]
+}
+loaded() {
+  /usr/bin/grep -qx "$1" "$S/loaded" && return 0
+  if lingers "$1"; then
+    echo $(( $(/bin/cat "$S/linger.$1") - 1 )) > "$S/linger.$1"
+    return 0
+  fi
+  return 1
+}
+case "$1" in
+print)
+  l="${2##*/}"
+  if loaded "$l"; then echo "state = running"; exit 0; fi
   echo "Could not find service" >&2
-  exit 113
-fi
+  exit 113 ;;
+bootout)
+  l="${2##*/}"
+  /usr/bin/grep -vx "$l" "$S/loaded" > "$S/next" || true
+  /bin/cat "$S/next" > "$S/loaded"
+  echo "${FAKE_LINGER:-0}" > "$S/linger.$l"
+  exit "${FAKE_BOOTOUT_EXIT:-0}" ;;
+bootstrap)
+  l=$(/usr/bin/basename "$3" .plist)
+  if /usr/bin/grep -qx "$l" "$S/loaded" || lingers "$l"; then
+    echo "Bootstrap failed: 5: Input/output error" >&2
+    exit 5
+  fi
+  echo "$l" >> "$S/loaded" ;;
+esac
 """
 )
 
@@ -84,9 +113,16 @@ class Rig:
         codesign: int = 0,
         mv_fail: str = "",
         mv_kill: str = "",
+        linger: int = 0,
     ) -> subprocess.CompletedProcess:
+        state = self.home.parent / "launchd"
+        state.mkdir(exist_ok=True)
+        for old in state.iterdir():
+            old.unlink()
+        (state / "loaded").write_text("".join(f"{x}\n" for x in loaded.split()))
         env = self.env | {
-            "FAKE_LOADED": loaded,
+            "FAKE_STATE": str(state),
+            "FAKE_LINGER": str(linger),
             "FAKE_CODESIGN_EXIT": str(codesign),
             "FAKE_MV_FAIL": mv_fail,
             "FAKE_MV_KILL": mv_kill,
@@ -726,3 +762,48 @@ def test_llama_server_must_be_an_absolute_path(rig: Rig) -> None:
     done = _install(rig, "--llama-server", "llama-server")
     assert done.returncode == 1
     assert "absolute" in done.stderr
+
+
+@pytest.mark.parametrize("venv_home", [None, "/opt/homebrew/Caskroom/miniforge/base/bin"])
+def test_a_booted_out_agent_is_gone_before_it_is_bootstrapped_again(
+    rig: Rig, venv_home: str | None
+) -> None:
+    # launchd removes a job after bootout returns; bootstrapping it before then fails with 5
+    # (seen on the owner's Mac 2026-12-18: the gate, then the sidecar, left unloaded).
+    rig.fake_app(rig.home / "Applications")
+    if venv_home:
+        _venv_base(rig, venv_home)  # recreating the venv stops the gate early
+    done = _install(rig, "--load", loaded=f"{GATE} {CAPTURE} {SIDECAR}", linger=3)
+    assert done.returncode == 0, done.stderr
+    uid = os.getuid()
+    for label in (SIDECAR, GATE, CAPTURE):
+        assert ["launchctl", "bootout", f"gui/{uid}/{label}"] in rig.launchctl_changes()
+        bootstrap = ["launchctl", "bootstrap", f"gui/{uid}", str(rig.agents / f"{label}.plist")]
+        assert bootstrap in rig.launchctl_changes()
+    assert set((rig.home.parent / "launchd" / "loaded").read_text().split()) == {
+        GATE,
+        CAPTURE,
+        SIDECAR,
+    }
+
+
+def test_an_agent_that_never_goes_away_stops_the_install_with_its_name(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    rig.env["SEESAW_AGENTS_UNLOAD_TRIES"] = "3"
+    done = _install(rig, "--load", loaded=SIDECAR, linger=10_000)
+    assert done.returncode == 1
+    assert f"{SIDECAR} is still loaded" in done.stderr
+
+
+@pytest.mark.parametrize("code", ["36", "3"])  # in progress; already gone
+def test_a_failing_bootout_is_judged_by_whether_the_job_goes(rig: Rig, code: str) -> None:
+    rig.fake_app(rig.home / "Applications")
+    rig.env["FAKE_BOOTOUT_EXIT"] = code
+    done = _install(rig, "--load", loaded=SIDECAR, linger=2)
+    assert done.returncode == 0, done.stderr
+    assert f"bootout {SIDECAR} exited {code}" in done.stderr
+    assert SIDECAR in (rig.home.parent / "launchd" / "loaded").read_text().split()
+    rig.env["SEESAW_AGENTS_UNLOAD_TRIES"] = "3"
+    stuck = _install(rig, "--load", loaded=SIDECAR, linger=10_000)
+    assert stuck.returncode == 1
+    assert f"{SIDECAR} is still loaded" in stuck.stderr

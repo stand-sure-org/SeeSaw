@@ -6,11 +6,16 @@ import dataclasses
 import json
 from pathlib import Path
 
+import pytest
+
 from seesaw.nats.accounts import (
     ACCOUNT,
     CAPTURE,
     CONSUMER,
+    GATE,
     SCHAUMBETT,
+    SCHAUMBETT_SERVICE,
+    SERVICES,
     STREAMED_RESPONSES,
     USERS,
     Permissions,
@@ -95,3 +100,36 @@ def test_every_pull_export_streams_its_responses():
         if ".CONSUMER.MSG.NEXT." in s
     }
     assert pulls == STREAMED_RESPONSES
+
+
+def test_schaumbett_serves_ypka_and_nobody_else():
+    """Schaumbett FR-064: only seesaw-consumer may ask; only schaumbett answers."""
+    assert SERVICES == (SCHAUMBETT_SERVICE,)
+    assert SCHAUMBETT_SERVICE.subject == "schaumbett.v1.>"
+    assert SCHAUMBETT_SERVICE.responder is SCHAUMBETT
+    assert SCHAUMBETT_SERVICE.requesters == (CONSUMER,)
+    out = render_accounts(PLACEHOLDERS)
+    # exported from Schaumbett's account, never from SEESAW, to the consumer only
+    seesaw = out[: out.index(f"{CAPTURE.account} {{")]
+    assert "schaumbett.v1" not in seesaw
+    assert out.count('{ service: "schaumbett.v1.>", accounts: [ SEESAW_CONSUMER ] }') == 1
+    assert (
+        out.count(
+            '{ service: { account: SEESAW_SCHAUMBETT, subject: "schaumbett.v1.>" }, share: true }'
+        )
+        == 1
+    )
+    assert out.count("allow_responses: true") == 1
+    assert out.count("share: true") == 1
+
+
+def test_a_service_renders_nothing_when_its_users_are_absent():
+    out = render_accounts({CAPTURE.name: "x"}, users=(CAPTURE,))
+    assert "schaumbett" not in out
+    assert "allow_responses" not in out
+
+
+def test_a_service_may_not_involve_the_seesaw_account():
+    bad = dataclasses.replace(SCHAUMBETT_SERVICE, requesters=(GATE,))
+    with pytest.raises(ValueError, match="seesaw-gate"):
+        render_accounts(PLACEHOLDERS, services=(bad,))

@@ -38,7 +38,8 @@ the default `$JS.API` prefix and the default `_INBOX` both fail. What the user m
   same three steps in your own code); nats-py's `ObjectStore.get` is refused because it
   creates a consumer.
 
-Nothing else: no access to `SEESAW_RAW`, no writes anywhere.
+Nothing else: no access to `SEESAW_RAW`, no writes anywhere. It may also ask Schaumbett
+("Schaumbett's service" below).
 
 ## Subjects and permissions
 
@@ -89,7 +90,8 @@ against `src/seesaw/nats/accounts.py` by `tests/contract/test_sample_consumer.py
 | `JS.SEESAW.API.STREAM.INFO.KV_ax_contexts` | `js.key_value("ax_contexts")` | open the payload bucket |
 | `JS.SEESAW.API.DIRECT.GET.KV_ax_contexts.>` | `kv.get(key)` | read a payload |
 
-Subscribe: only `_INBOX_schaumbett.>` (replies to the requests above).
+Subscribe: only `_INBOX_schaumbett.>` (replies to the requests above), plus the service
+subject in "Schaumbett's service" below.
 
 The durable is `schaumbett`, pull, explicit ack, `ack_wait` 60 s, `max_deliver` -1
 (unlimited), `max_ack_pending` 64, deliver all. **Unlike `ypka`, deliveries are not capped:**
@@ -101,6 +103,27 @@ well, except the 5-delivery limit and the 30 s `ack_wait`. When adapting
 `consumer/sample_consumer.py`, drop its last-delivery `term` (`delivered >= MAX_DELIVER`):
 with `MAX_DELIVER` 5 it would term a memo Schaumbett means to retry, and -1 would term every
 delivery.
+
+## Schaumbett's service (ypka asks Schaumbett)
+
+Schaumbett answers requests from ypka on `schaumbett.v1.>` (`search`, `get`, `around`,
+`recent`; the payloads are Schaumbett's contract, its FR-064/065 and DESIGN 10.2, not
+SeeSaw's). Plain request-reply between the two restricted accounts, outside `SEESAW`; declared
+as `SCHAUMBETT_SERVICE` in `src/seesaw/nats/accounts.py` and proven by
+`tests/integration/test_schaumbett_service.py`:
+
+- `schaumbett` may subscribe to `schaumbett.v1.>` and has `allow_responses: true` (one reply
+  to each message delivered to it);
+- account `SEESAW_SCHAUMBETT` exports the service to `SEESAW_CONSUMER` only, which imports it
+  with `share: true`;
+- `seesaw-consumer` may publish `schaumbett.v1.>` (unmapped: no `JS.SEESAW.API` prefix), and
+  gets the reply on its own inbox.
+
+Because of `share`, each request carries the header `Nats-Request-Info`, e.g.
+`{"acc":"SEESAW_CONSUMER","user":"seesaw-consumer",...}`. **The user it names is
+`seesaw-consumer`**, ypka's NATS user (not "ypka"). Without `share` it would name the account
+only. Nobody else reaches the service: capture is refused the publish, and the gate's account
+has no import ("no responders"). Nobody but `schaumbett` may subscribe to it.
 
 ## Consuming a memo
 
@@ -193,6 +216,11 @@ acked; plus TTL eviction, deleted payloads, nak/abandon redelivery and poison me
   may appear within `/1`; your code must ignore what it doesn't know.
 - Removing, renaming or retyping a field, or changing its meaning, is a new major,
   published on `...v2...` subjects in parallel with v1 for at least 30 days.
+- **A new memo major goes on the same stream:** `seesaw.memo.v2.>` is added to `SEESAW_MEMOS`
+  as a second subject next to `seesaw.memo.v1.>` (never widened to `seesaw.memo.>`). The
+  durables `ypka` and `schaumbett` filter nothing, so both receive both majors through the
+  same binding; ack the memos of a major you skip (as in "Consuming a memo"). Nothing else
+  changes for a consumer: same user, permissions and durable.
 
 ## Fixtures (the contract-test pack)
 

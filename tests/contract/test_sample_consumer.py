@@ -21,7 +21,13 @@ import pytest
 from nats.js.errors import KeyDeletedError, KeyNotFoundError
 
 from seesaw.contracts import policy
-from seesaw.nats.accounts import API_PREFIX, CONSUMER, SCHAUMBETT, local_subject
+from seesaw.nats.accounts import (
+    API_PREFIX,
+    CONSUMER,
+    SCHAUMBETT,
+    SCHAUMBETT_SERVICE,
+    local_subject,
+)
 from seesaw.nats.topology import MEMO_SUBJECTS, TOPOLOGY
 
 REPO = Path(__file__).resolve().parents[2]
@@ -478,3 +484,31 @@ async def test_last_delivery_that_fails_is_terminated_and_reported():
     msg = msg_for(memo, num_delivered=sc.MAX_DELIVER)
     assert await sc.process(msg, kv, handler) == "gave_up"
     assert msg.settled == ["term"]
+
+
+def test_readme_describes_the_schaumbett_service_as_declared():
+    """The service section is Schaumbett's and ypka's hand-off copy of ``SCHAUMBETT_SERVICE``."""
+    text = README.read_text()
+    section = text.split("## Schaumbett's service", 1)[1].split("\n## ", 1)[0]
+    svc = SCHAUMBETT_SERVICE
+    for fact in (
+        f"`{svc.subject}`",
+        f"`{svc.responder.name}` may subscribe",
+        "`allow_responses: true`",
+        f"account `{svc.responder.account}` exports the service to "
+        + ", ".join(f"`{r.account}`" for r in svc.requesters),
+        "`share: true`",
+        *(f"`{r.name}` may publish `{svc.subject}`" for r in svc.requesters),
+        *(f"The user it names is\n`{r.name}`" for r in svc.requesters),
+    ):
+        assert fact in section, fact
+
+
+def test_readme_promises_memo_majors_share_the_stream():
+    """Schaumbett FR-005a: a new major must reach the existing durables to be noticed."""
+    text = README.read_text()
+    section = text.split("## Versioning", 1)[1].split("\n## ", 1)[0]
+    assert f"`seesaw.memo.v2.>` is added to `{TOPOLOGY.memos.name}`" in section
+    assert MEMO_SUBJECTS == "seesaw.memo.v1.>"
+    for spec in (TOPOLOGY.ypka, TOPOLOGY.schaumbett):
+        assert spec.stream == TOPOLOGY.memos.name

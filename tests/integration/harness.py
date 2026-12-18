@@ -75,7 +75,11 @@ class Conn:
         return [e for e in self.errors if "permissions violation" in e.lower()]
 
 
-def start_server(tmp: Path, users: tuple[User, ...] = USERS) -> Server:
+def start_server(
+    tmp: Path, users: tuple[User, ...] = USERS, edit: Callable[[str], str] | None = None
+) -> Server:
+    """``edit`` changes the rendered accounts block before the server reads it (minimality
+    tests drop one rendered line)."""
     if NATS_SERVER is None:
         if os.environ.get("CI"):
             pytest.fail("nats-server is not installed in CI")
@@ -84,22 +88,30 @@ def start_server(tmp: Path, users: tuple[User, ...] = USERS) -> Server:
     # _free_port releases the port before nats-server binds it, so another process can take it
     # in between (seen in CI). Retry with fresh ports when the server exits on a bind error.
     for _ in range(4):
-        server = _start(tmp, users, passwords)
+        server = _start(tmp, users, passwords, edit)
         if server is not None:
             return server
     pytest.fail("nats-server did not start: ports kept being taken")
 
 
-def _start(tmp: Path, users: tuple[User, ...], passwords: dict[str, str]) -> Server | None:
+def _start(
+    tmp: Path,
+    users: tuple[User, ...],
+    passwords: dict[str, str],
+    edit: Callable[[str], str] | None = None,
+) -> Server | None:
     port, http = _free_port(), _free_port()
     store = tmp / "js"
     conf = tmp / "nats.conf"
     log = tmp / "nats.log"
     log.unlink(missing_ok=True)
+    accounts = render_accounts(passwords, users=users)
+    if edit is not None:
+        accounts = edit(accounts)
     conf.write_text(
         f'host: 127.0.0.1\nport: {port}\nhttp: "127.0.0.1:{http}"\n'
         f"jetstream {{ store_dir: {str(store)!r}, max_file_store: 4GB, max_memory_store: 64MB }}\n"
-        f"accounts {{\n{render_accounts(passwords, users=users)}\n}}\n"
+        f"accounts {{\n{accounts}\n}}\n"
     )
     proc = _launch(conf, log, http)
     if proc is None:
@@ -219,13 +231,19 @@ async def consumer_flow(server: Server, user: User) -> None:
 
 
 async def schaumbett_flow(server: Server, user: User) -> None:
-    """Schaumbett: bind to its own durable on the memo stream, fetch + ack, KV get (no crops)."""
+    """Schaumbett: bind to its own durable on the memo stream, fetch, settle in two steps
+    (``in_progress`` then ack), KV get (no crops).
+
+    Two steps on purpose: ``schaumbett`` has ``allow_responses`` (it serves ypka), which lets it
+    send one reply to each message delivered to it, so a lone ack would pass even without the
+    ``$JS.ACK`` entry. The second settle needs the entry, and that is what keeps it minimal."""
     conn = await connect(server, user)
     try:
         js = conn.nc.jetstream(prefix=user.api_prefix, timeout=1.5)
         sub = await js.pull_subscribe_bind(durable="schaumbett", stream="SEESAW_MEMOS")
         msgs = await sub.fetch(1, timeout=1.5)
         assert MEMO_ID.encode() in msgs[0].data
+        await msgs[0].in_progress()
         await msgs[0].ack_sync(timeout=1.5)
         kv = await js.key_value("ax_contexts")
         assert (await kv.get(MEMO_ID)).value == b'{"payload":1}'

@@ -20,10 +20,14 @@ from seesaw.nats.accounts import USERS, User
 def server_factory(tmp_path: Path) -> Iterator[Callable[..., Server]]:
     started: list[Server] = []
 
-    def make(users: tuple[User, ...] = USERS, name: str = "s") -> Server:
+    def make(
+        users: tuple[User, ...] = USERS,
+        name: str = "s",
+        edit: Callable[[str], str] | None = None,
+    ) -> Server:
         d = tmp_path / f"{name}{len(started)}"
         d.mkdir()
-        s = start_server(d, users)
+        s = start_server(d, users, edit)
         started.append(s)
         return s
 

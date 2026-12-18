@@ -23,3 +23,4 @@ jobs:
         3. The memo and KV payload schema (contracts/) is a versioned contract consumed by ypka and Schaumbett; flag any unversioned breaking change. NATS permissions in src/seesaw/nats/accounts.py are least-privilege; flag any widening without a test proving it is needed.
         4. Process boundary: only seesaw-capture holds Accessibility and Screen Recording permissions; seesaw-gate stays unprivileged.
         5. Tests: TDD, real edge-case coverage, no tests that only mock the thing under test. Do not comment on the PR description.
+        6. Write every finding (inline comments and the review body) self-contained, for an AI agent that acts on it without follow-up questions: **[blocking | important | nit]** one-line defect; Where: path:line (symbol if relevant); Failure: concrete input/state -> wrong outcome; Fix: the specific change; Verify: the test or check that proves the fix. No praise, no hedging, no restating the diff.

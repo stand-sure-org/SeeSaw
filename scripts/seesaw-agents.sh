@@ -375,7 +375,7 @@ cmd_install() {
     echo "  launchctl kickstart $DOMAIN/$CAPTURE_LABEL"
     echo "After E1 passes: $0 install --load --enable-capture-autostart"
   fi
-  echo "Then: $SEESAW doctor"
+  echo "Then: \"$SEESAW\" doctor"
   if [ -n "$SIDECAR_PROBLEM" ]; then
     echo "seesaw-agents: $SIDECAR_PROBLEM (see above); everything else is installed." >&2
     if [ "$SECOND_OPINION" = 0 ]; then

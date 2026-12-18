@@ -807,3 +807,12 @@ def test_a_failing_bootout_is_judged_by_whether_the_job_goes(rig: Rig, code: str
     stuck = _install(rig, "--load", loaded=SIDECAR, linger=10_000)
     assert stuck.returncode == 1
     assert f"{SIDECAR} is still loaded" in stuck.stderr
+
+
+def test_the_doctor_command_it_prints_can_be_pasted(rig: Rig) -> None:
+    # The path holds "Application Support": unquoted, a pasted line runs ".../Application".
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig)
+    assert done.returncode == 0, done.stderr
+    seesaw = rig.support / "venv" / "bin" / "seesaw"
+    assert f'Then: "{seesaw}" doctor' in done.stdout

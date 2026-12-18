@@ -814,5 +814,26 @@ def test_the_doctor_command_it_prints_can_be_pasted(rig: Rig) -> None:
     rig.fake_app(rig.home / "Applications")
     done = _install(rig)
     assert done.returncode == 0, done.stderr
-    seesaw = rig.support / "venv" / "bin" / "seesaw"
-    assert f'Then: "{seesaw}" doctor' in done.stdout
+    seesaw = str(rig.support / "venv" / "bin" / "seesaw").replace(" ", "\\ ")
+    assert f"Then: {seesaw} doctor" in done.stdout
+
+
+def test_every_command_it_prints_survives_a_pasted_path(rig: Rig) -> None:
+    # The venv path holds a space; bash must read each printed command's path as one word.
+    rig.fake_app(rig.home / "Applications")
+    done = _install(rig)
+    assert done.returncode == 0, done.stderr
+    out = done.stdout
+    printed = [
+        out.split(marker, 1)[1].splitlines()[0]
+        for marker in ("Load with: ", "After E1 passes: ", "Then: ")
+    ]
+    seesaw = str(rig.support / "venv" / "bin" / "seesaw")
+    for line, first in zip(printed, (str(SCRIPT), str(SCRIPT), seesaw), strict=True):
+        word = subprocess.run(  # noqa: S603 - bash only splits the line; nothing runs
+            ["/bin/bash", "-c", 'eval "set -- $1"; printf %s "$1"', "_", line],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert word == first

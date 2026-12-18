@@ -172,11 +172,16 @@ stopped() {
 }
 
 # launchd removes a job after `bootout` returns, and bootstrapping it before then fails with
-# "5: Input/output error". So every bootout waits until the job is gone: 0.2 s steps, 50 by
+# "5: Input/output error". So every bootout waits until the job is gone, whatever it exits with: 0.2 s steps, 50 by
 # default (SEESAW_AGENTS_UNLOAD_TRIES, for tests).
 bootout() {
-  run launchctl bootout "$DOMAIN/$1"
+  # Its exit code is not the verdict (36: still in progress; 3: already gone); the wait is.
+  local code=0
+  run launchctl bootout "$DOMAIN/$1" || code=$?
   [ "$DRY_RUN" = 1 ] && return 0
+  if [ "$code" != 0 ]; then
+    echo "seesaw-agents: launchctl bootout $1 exited $code; waiting for launchd" >&2
+  fi
   local tries="${SEESAW_AGENTS_UNLOAD_TRIES:-50}"
   while is_loaded "$1"; do
     tries=$((tries - 1))

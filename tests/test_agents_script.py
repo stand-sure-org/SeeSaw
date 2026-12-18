@@ -62,7 +62,8 @@ bootout)
   l="${2##*/}"
   /usr/bin/grep -vx "$l" "$S/loaded" > "$S/next" || true
   /bin/cat "$S/next" > "$S/loaded"
-  echo "${FAKE_LINGER:-0}" > "$S/linger.$l" ;;
+  echo "${FAKE_LINGER:-0}" > "$S/linger.$l"
+  exit "${FAKE_BOOTOUT_EXIT:-0}" ;;
 bootstrap)
   l=$(/usr/bin/basename "$3" .plist)
   if /usr/bin/grep -qx "$l" "$S/loaded" || lingers "$l"; then
@@ -792,3 +793,17 @@ def test_an_agent_that_never_goes_away_stops_the_install_with_its_name(rig: Rig)
     done = _install(rig, "--load", loaded=SIDECAR, linger=10_000)
     assert done.returncode == 1
     assert f"{SIDECAR} is still loaded" in done.stderr
+
+
+@pytest.mark.parametrize("code", ["36", "3"])  # in progress; already gone
+def test_a_failing_bootout_is_judged_by_whether_the_job_goes(rig: Rig, code: str) -> None:
+    rig.fake_app(rig.home / "Applications")
+    rig.env["FAKE_BOOTOUT_EXIT"] = code
+    done = _install(rig, "--load", loaded=SIDECAR, linger=2)
+    assert done.returncode == 0, done.stderr
+    assert f"bootout {SIDECAR} exited {code}" in done.stderr
+    assert SIDECAR in (rig.home.parent / "launchd" / "loaded").read_text().split()
+    rig.env["SEESAW_AGENTS_UNLOAD_TRIES"] = "3"
+    stuck = _install(rig, "--load", loaded=SIDECAR, linger=10_000)
+    assert stuck.returncode == 1
+    assert f"{SIDECAR} is still loaded" in stuck.stderr

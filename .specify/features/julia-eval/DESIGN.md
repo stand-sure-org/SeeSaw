@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.11 (S4 built)
+**Version:** 0.12 (offline reference)
 **Date:** 2026-12-18
-**Changes:** v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Changes:** v0.12: Gemini Decision 2 as an offline reference on the synthetic set only (`labelled_eval.py --reference gemini`, 9.8): labels 97% against Julia's 32-40%, so the label wording is not what fails; disposition is gate policy; two sharper `actionable` wordings helped the reference and hurt Julia, so `CRITERIA` is unchanged. v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -417,3 +417,45 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
 - **Markov prior (O10):** the previous event from the same source (bundle, window) as a
   signal for the next: e.g. pass the previous label into the model's `state`, or let the
   rules keep a label when the window is unchanged. Measure in shadow first.
+
+### 9.8 Offline reference: Gemini Decision 2 (2026-12-18)
+- **Why:** to tell whether Julia's misses come from our questions and criteria or from the model.
+  Gemini Decision 2 takes the same request shape as Julia 1 (state plus typed questions, back
+  come probabilities), so the same `QUESTIONS` and `CRITERIA` go to both.
+- **Privacy:** it is never part of the gate, and `julia.check_url` (loopback only) is
+  untouched. The client is `tests/gate/gemini_reference.py` (dev only, stdlib HTTP, no SDK).
+  It refuses, before building a request, any event whose title, document, URL and text are not
+  a row of `labelled/events.jsonl`, so captured text cannot be sent through it. A test checks that
+  no module under `src/seesaw` names the endpoint. The key is
+  `SEESAW_GOOGLE_AI_STUDIO_API_KEY` (fnox, environment only), sent in a header, never echoed.
+  The free tier was used: Google may use free-tier inputs, which is acceptable only because they
+  are synthetic.
+- **Run:** `fnox exec -- uv run python tests/gate/labelled_eval.py --reference gemini`.
+- **Results** (68 synthetic events, first-seen state):
+
+  | Answerer | Label | Disposition | Wrong drops | Actionable | p50 ms |
+  |---|---:|---:|---:|---:|---:|
+  | heuristic-v1 | 62 (91.2%) | 68 | 0 | 63 (92.6%) | - |
+  | Julia 1, one order | 22 (32.4%) | 11 | 10 | 47 (69.1%) | 26 |
+  | Julia 1, both orders | 27 (39.7%) | 10 | 3 | 44 (64.7%) | 65 |
+  | Gemini Decision 2 | 66 (97.1%) | 45-50 | 2-3 | 58-60 (85-88%) | ~250 |
+
+  Gemini's label confidence is well calibrated (expected calibration error about 0.075, 5
+  bins). The API sorts option keys itself, so the order probe (Q8) does not apply to it. Julia's
+  reversed order changes 78% of its label picks.
+- **Reading:**
+  - **Label:** the wording is adequate; Julia's failure is capacity and order bias. A better
+    label needs a bigger local model, the Markov prior (9.7), or the rules.
+  - **Disposition:** publish vs aggregate is the gate's policy, not something the content
+    shows. No model is asked to carry it.
+  - **Actionable:** the reference reads incoming chats as not actionable and the user's own
+    notes, to-do lists and read mail as actionable, the opposite of the set. Two sharper wordings
+    were tried:
+    - "someone or something is waiting on the user: ..." moved Gemini to 62/68 and Julia to 18 and 22;
+    - "someone is waiting on the user, or something failed" moved Gemini to 60 and Julia to 39
+      and 20.
+
+    Wording tuned on a frontier model does not transfer to a 144M one, so `CRITERIA` is
+    unchanged. Any later wording change must be measured on Julia, not only on the reference.
+    The second opinion asks only `label`, so `actionable` does not affect the shadow log.
+

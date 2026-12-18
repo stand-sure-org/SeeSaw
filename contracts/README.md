@@ -104,7 +104,6 @@ well, except the 5-delivery limit and the 30 s `ack_wait`. When adapting
 with `MAX_DELIVER` 5 it would term a memo Schaumbett means to retry, and -1 would term every
 delivery.
 
-
 ## Schaumbett's service (ypka asks Schaumbett)
 
 Schaumbett answers requests from ypka on `schaumbett.v1.>` (`search`, `get`, `around`,
@@ -125,6 +124,7 @@ Because of `share`, each request carries the header `Nats-Request-Info`, e.g.
 `seesaw-consumer`**, ypka's NATS user (not "ypka"). Without `share` it would name the account
 only. Nobody else reaches the service: capture is refused the publish, and the gate's account
 has no import ("no responders"). Nobody but `schaumbett` may subscribe to it.
+
 ## Consuming a memo
 
 1. Validate against `memo.v1.schema.json` (or don't; it is open, see below).

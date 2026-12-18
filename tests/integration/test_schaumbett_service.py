@@ -186,3 +186,32 @@ async def test_only_schaumbett_may_serve(server: Server, user: User):
     await asyncio.sleep(0.05)
     assert any(SCHAUMBETT_SERVICE.subject in v for v in conn.violations())
     await conn.nc.close()
+
+
+async def _ask_forged(server: Server) -> dict[str, str] | None:
+    responder, seen = await _responder(server)
+    conn = await connect(server, CONSUMER)
+    forged = json.dumps({"acc": "FORGED", "user": "forged"})
+    reply = await conn.nc.request(SUBJECT, b"{}", headers={REQUEST_INFO: forged}, timeout=1)
+    assert reply.data == b"ok"
+    for c in (conn, responder):
+        await c.nc.close()
+    assert len(seen) == 1
+    return seen[0]
+
+
+async def test_a_forged_request_info_header_is_replaced_by_the_server(server: Server):
+    """Schaumbett trusts the header for identity: the requester cannot set it itself."""
+    info = await _ask_forged(server)
+    assert info is not None
+    assert info["acc"] == CONSUMER.account
+    assert info["user"] == CONSUMER.name
+
+
+async def test_without_share_a_forged_header_is_still_replaced(server_factory):
+    """Documents the server without ``share``: account only, and still not the client's."""
+    server = server_factory(edit=lambda text: text.replace(", share: true }", " }"))
+    info = await _ask_forged(server)
+    assert info is not None
+    assert info["acc"] == CONSUMER.account
+    assert "user" not in info

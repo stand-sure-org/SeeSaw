@@ -13,6 +13,11 @@ imported service always return to the importer's account, where no stream exists
 
 Only seesaw-gate creates consumers: a create request chooses the deliver subject, and a push
 consumer delivering onto a stream's subject injects into that stream (see ``seesaw.nats.objstore``).
+
+Besides the ``SEESAW`` imports, one restricted user may answer requests from another: a
+``Service`` (Schaumbett answers ypka on ``schaumbett.v1.>``, Schaumbett FR-064). That export
+lives in the responder's account, never in ``SEESAW``, and is imported with ``share: true`` so
+the ``Nats-Request-Info`` header names the requesting user, not only its account.
 """
 
 from __future__ import annotations
@@ -135,6 +140,29 @@ SCHAUMBETT = User(
 
 USERS: tuple[User, ...] = (CAPTURE, GATE, CONSUMER, SCHAUMBETT)
 
+
+@dataclass(frozen=True, slots=True)
+class Service:
+    """Request-reply between two restricted users, outside ``SEESAW`` (no JetStream involved).
+
+    Renders: the responder may subscribe to ``subject`` and has ``allow_responses``; its account
+    exports the service to exactly the requesters' accounts; each requester's account imports it
+    with ``share: true``, and the requester may publish ``subject`` (unmapped)."""
+
+    subject: str
+    responder: User
+    requesters: tuple[User, ...]
+
+
+SCHAUMBETT_SERVICE = Service(
+    subject="schaumbett.v1.>",
+    responder=SCHAUMBETT,
+    requesters=(CONSUMER,),
+)
+"""Schaumbett FR-064/065 (its DESIGN 10.2): ypka asks Schaumbett search/get/around/recent."""
+
+SERVICES: tuple[Service, ...] = (SCHAUMBETT_SERVICE,)
+
 STREAMED_RESPONSES = frozenset(
     {
         f"$JS.API.CONSUMER.MSG.NEXT.{_MEMOS}.{_YPKA}",
@@ -160,7 +188,9 @@ def _rule(kind: str, items: tuple[str, ...], pad: str) -> list[str]:
     ]
 
 
-def _user(user: User, password: str) -> list[str]:
+def _user(
+    user: User, password: str, *, serves: tuple[str, ...] = (), requests: tuple[str, ...] = ()
+) -> list[str]:
     head = f"    {{ user: {json.dumps(user.name)}, password: {json.dumps(password)}"
     if user.permissions is None:
         return [head + " }"]
@@ -169,19 +199,44 @@ def _user(user: User, password: str) -> list[str]:
     publish = p.publish if user.account == ACCOUNT else tuple(map(local_subject, p.publish))
     return [
         head + ", permissions: {",
-        *_rule("publish", publish, pad),
-        *_rule("subscribe", p.subscribe, pad),
+        *_rule("publish", publish + requests, pad),
+        *_rule("subscribe", p.subscribe + serves, pad),
+        *([f"{pad}allow_responses: true"] if serves else []),
         "    } }",
     ]
 
 
-def render_accounts(passwords: Mapping[str, str], *, users: tuple[User, ...] = USERS) -> str:
+def _services(users: tuple[User, ...], services: tuple[Service, ...]) -> list[Service]:
+    """The services among ``users``, matched by name (tests render modified copies)."""
+    names = {u.name for u in users}
+    kept = []
+    for svc in services:
+        requesters = tuple(r for r in svc.requesters if r.name in names)
+        if svc.responder.name not in names or not requesters:
+            continue
+        for u in (svc.responder, *requesters):
+            if u.account == ACCOUNT:
+                raise ValueError(
+                    f"{svc.subject}: {u.name} is in {ACCOUNT}; a service is between "
+                    "restricted users"
+                )
+        kept.append(Service(svc.subject, svc.responder, requesters))
+    return kept
+
+
+def render_accounts(
+    passwords: Mapping[str, str],
+    *,
+    users: tuple[User, ...] = USERS,
+    services: tuple[Service, ...] = SERVICES,
+) -> str:
     """The SeeSaw account blocks for the ``accounts {}`` section of nats-server.conf.
 
     ``passwords`` maps user name to the value the server stores: a bcrypt hash from
     ``nats server passwd`` on a real server, a throw-away plaintext in tests.
     """
     importers = [(u, u.permissions) for u in users if u.account != ACCOUNT]
+    served = _services(users, services)
     exported: dict[str, list[str]] = {}
     for u, perms in importers:
         if perms is None:
@@ -206,16 +261,34 @@ def render_accounts(passwords: Mapping[str, str], *, users: tuple[User, ...] = U
     lines.append("}")
     for u, perms in importers:
         assert perms is not None  # noqa: S101 - checked above; narrows the type
+        serves = tuple(svc.subject for svc in served if svc.responder.name == u.name)
+        asks = [svc for svc in served if any(r.name == u.name for r in svc.requesters)]
         lines += [f"{u.account} {{", "  users: ["]
-        lines += _user(u, passwords[u.name])
+        lines += _user(
+            u, passwords[u.name], serves=serves, requests=tuple(svc.subject for svc in asks)
+        )
         lines.append("  ]")
-        if perms.publish:
+        mine = [svc for svc in served if svc.responder.name == u.name]
+        if mine:
+            lines.append("  exports: [")
+            for svc in mine:
+                accounts = ", ".join(r.account for r in svc.requesters)
+                lines.append(
+                    f"    {{ service: {json.dumps(svc.subject)}, accounts: [ {accounts} ] }}"
+                )
+            lines.append("  ]")
+        if perms.publish or asks:
             lines.append("  imports: [")
             for s in perms.publish:
                 to = local_subject(s)
                 mapped = f", to: {json.dumps(to)}" if to != s else ""
                 lines.append(
                     f"    {{ service: {{ account: {ACCOUNT}, subject: {json.dumps(s)} }}{mapped} }}"
+                )
+            for svc in asks:
+                lines.append(
+                    f"    {{ service: {{ account: {svc.responder.account}, "
+                    f"subject: {json.dumps(svc.subject)} }}, share: true }}"
                 )
             lines.append("  ]")
         lines.append("}")

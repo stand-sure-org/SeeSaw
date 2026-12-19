@@ -93,6 +93,22 @@ def test_a_line_holds_both_labels(directory: Path) -> None:
         "agree": False,
         "late": False,
         "error": None,
+        "pid": None,
+        "window_changed": None,
+        "prev_label": None,
+        "prev_ms": None,
+    }
+
+
+def test_a_line_holds_the_previous_label_of_the_same_process(directory: Path) -> None:
+    line = asked(pid=4242, window_changed=False, prev_label="code", prev_ms=1500)
+    OpinionLog(directory, now=Now()).write(line)
+    written = json.loads((directory / "2026-12-17.jsonl").read_text())
+    assert {k: written[k] for k in ("pid", "window_changed", "prev_label", "prev_ms")} == {
+        "pid": 4242,
+        "window_changed": False,
+        "prev_label": "code",
+        "prev_ms": 1500,
     }
 
 
@@ -243,6 +259,13 @@ def test_read_skips_what_does_not_parse(directory: Path) -> None:
     with (directory / "2026-12-17.jsonl").open("ab") as f:
         f.write(b'[1]\n{"raw_id": 5}\n\xff\n{"raw_id": "Z", "mod')
     assert [line["raw_id"] for line in read(directory)] == ["A"]
+
+
+def test_read_takes_lines_written_before_the_previous_label(directory: Path) -> None:
+    directory.mkdir(parents=True)
+    older = {"raw_id": "A", "ts_ms": 1, "rules_label": "prose", "model_label": "code"}
+    (directory / "2026-12-17.jsonl").write_text(json.dumps(older) + "\n")
+    assert read(directory) == [older]
 
 
 def test_read_without_a_directory_is_empty(directory: Path) -> None:

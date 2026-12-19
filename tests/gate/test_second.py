@@ -13,7 +13,7 @@ from gate_fakes import event
 from seesaw.gate.heuristic import HeuristicAnswerer
 from seesaw.gate.julia import CallStats, JuliaError
 from seesaw.gate.questions import LABELS, QUESTIONS, Answer, GateState, Question
-from seesaw.gate.second import QUEUE_MAX, Asked, SecondOpinionAnswerer
+from seesaw.gate.second import PREV_MAX, QUEUE_MAX, Asked, SecondOpinionAnswerer
 
 WAIT_S = 5.0
 """Generous: only a broken worker ever waits this long."""
@@ -407,3 +407,85 @@ def test_a_model_without_call_stats_is_timed_by_the_worker(make: Make) -> None:
     assert log.lines[0].elapsed_ms >= 15
     assert second.last_opinion is not None
     assert second.last_opinion.decision_ms >= 15
+
+
+# --- previous label (DESIGN 9.7, measured in the log) -------------------------------------
+
+
+def state(
+    n: int, *, ts_ms: int, pid: int = 4242, text: str = "some plain words about the plan",
+    window_changed: bool = False, duplicate: bool = False, url: str | None = None,
+) -> GateState:  # fmt: skip
+    ev = event(
+        n, bundle_id="com.example.notes", app="Notes", adapter="base", title="Plan",
+        document=None, url=url, text=text, ts_ms=ts_ms, pid=pid,
+    )  # fmt: skip
+    return GateState(ev, duplicate=duplicate, window_changed=window_changed, text_changed=True)
+
+
+T0 = 1796290000000
+
+
+def test_the_previous_label_of_the_same_process_is_logged(make: Make) -> None:
+    log = FakeLog()
+    second = make(FakeModel(), mode="on", deadline_s=WAIT_S, below=1.0, log=log)
+    first = second.answer(state(1, ts_ms=T0, window_changed=True), QUESTIONS)["label"]
+    second.answer(state(2, ts_ms=T0 + 1500), QUESTIONS)
+    eventually(lambda: len(log.lines) == 2)
+    one, two = log.lines
+    assert (one.pid, one.window_changed, one.prev_label, one.prev_ms) == (4242, True, None, None)
+    assert (two.pid, two.window_changed) == (4242, False)
+    assert (two.prev_label, two.prev_ms) == (first["choice"], 1500)
+
+
+def test_an_event_the_rules_are_sure_of_is_still_a_previous(make: Make) -> None:
+    log = FakeLog()
+    second = make(FakeModel(), mode="on", deadline_s=WAIT_S, log=log)
+    sure_ = state(1, ts_ms=T0, url="https://example.com/plan")  # a URL makes the rules sure
+    rules = second.answer(sure_, QUESTIONS)
+    assert rules["label"]["confidence"] >= 0.7  # not asked, not logged
+    second.answer(state(2, ts_ms=T0 + 10), QUESTIONS)
+    eventually(lambda: len(log.lines) == 1)
+    assert log.lines[0].prev_label == rules["label"]["choice"]
+
+
+def test_another_process_is_not_a_previous(make: Make) -> None:
+    log = FakeLog()
+    second = make(FakeModel(), mode="on", deadline_s=WAIT_S, below=1.0, log=log)
+    second.answer(state(1, ts_ms=T0, pid=1), QUESTIONS)
+    second.answer(state(2, ts_ms=T0 + 10, pid=2), QUESTIONS)
+    eventually(lambda: len(log.lines) == 2)
+    assert log.lines[1].prev_label is None
+
+
+def test_a_dropped_event_is_not_a_previous(make: Make) -> None:
+    log = FakeLog()
+    second = make(FakeModel(), mode="on", deadline_s=WAIT_S, below=1.0, log=log)
+    second.answer(state(1, ts_ms=T0), QUESTIONS)
+    dropped = second.answer(state(2, ts_ms=T0 + 5, text="x", duplicate=True), QUESTIONS)
+    assert dropped["disposition"]["choice"] == "drop"
+    second.answer(state(3, ts_ms=T0 + 10), QUESTIONS)
+    eventually(lambda: len(log.lines) == 2)
+    assert log.lines[1].prev_ms == 10  # event 1, not the dropped event 2
+
+
+def test_an_event_asked_again_keeps_its_own_previous(make: Make) -> None:
+    log = FakeLog()
+    second = make(FakeModel(), mode="on", deadline_s=WAIT_S, below=1.0, log=log)
+    second.answer(state(1, ts_ms=T0), QUESTIONS)
+    again = state(2, ts_ms=T0 + 20)
+    second.answer(again, QUESTIONS)
+    second.answer(again, QUESTIONS)  # a failed store: decided again
+    eventually(lambda: len(log.lines) == 3)
+    assert [x.prev_ms for x in log.lines] == [None, 20, 20]
+
+
+def test_previous_labels_are_kept_for_a_bounded_number_of_processes(make: Make) -> None:
+    log = FakeLog()
+    second = make(FakeModel(), mode="on", deadline_s=WAIT_S, below=1.0, log=log)
+    for pid in range(1, PREV_MAX + 2):  # pid 1 is pushed out
+        second.answer(state(pid, ts_ms=T0, pid=pid), QUESTIONS)
+    second.answer(state(PREV_MAX + 2, ts_ms=T0 + 1, pid=1), QUESTIONS)
+    second.answer(state(PREV_MAX + 3, ts_ms=T0 + 1, pid=PREV_MAX + 1), QUESTIONS)
+    eventually(lambda: len(log.lines) == PREV_MAX + 3)
+    assert [x.prev_ms for x in log.lines[-2:]] == [None, 1]

@@ -141,4 +141,8 @@ def _line(asked: Asked, now: datetime) -> dict[str, Any]:
         "agree": said.label == asked.rules["choice"] if said else None,
         "late": asked.late,
         "error": asked.error,
+        "pid": asked.pid,
+        "window_changed": asked.window_changed,
+        "prev_label": asked.prev_label,
+        "prev_ms": asked.prev_ms,
     }

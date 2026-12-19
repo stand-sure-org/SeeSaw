@@ -4,6 +4,9 @@
     uv run python tests/gate/labelled_eval.py --model http://127.0.0.1:8731
         # prints the rules vs the model served there (one order, both orders); writes nothing.
         # Run it before swapping the second opinion's model (julia-eval DESIGN 9.3).
+    fnox exec -- uv run python tests/gate/labelled_eval.py --reference gemini
+        # the same table with Gemini Decision 2 as a reference (DESIGN 9.8). Sends only this
+        # synthetic set, over the network; the key comes from SEESAW_GOOGLE_AI_STUDIO_API_KEY.
 
 The set is synthetic (written for G2), labelled by what a person would call each event.
 Each event is scored as first seen (no duplicate, window and text changed), so the
@@ -15,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 from collections import Counter
@@ -25,6 +29,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).parent))
 
 from gate_fakes import event
+from gemini_reference import KEY_ENV, GeminiAnswerer
 
 from seesaw.gate.heuristic import HeuristicAnswerer
 from seesaw.gate.julia import JuliaAnswerer
@@ -201,6 +206,31 @@ def compare(url: str) -> str:
     return "\n".join([*lines, "", flips])
 
 
+HEADER = [
+    "| Answerer | Label | Disposition | Keep/drop | Wrong drops | Actionable "
+    "| Latency ms p50 / p95 |",
+    "|---|---:|---:|---:|---:|---:|---:|",
+]
+
+
+def reference(answerer: GeminiAnswerer | None = None) -> str:
+    """The synthetic set scored by the rules and by Gemini Decision 2 (DESIGN 9.8)."""
+    if answerer is None:
+        key = os.environ.get(KEY_ENV)
+        if not key:
+            print(f"{KEY_ENV} is not set (run under fnox exec)", file=sys.stderr)
+            raise SystemExit(3)
+        answerer = GeminiAnswerer(key)
+    scored = score(answerer)
+    return "\n".join(
+        [
+            *HEADER,
+            _summary("heuristic-v1", score()),
+            _summary(answerer.method, scored, answerer.latency_ms),
+        ]
+    )
+
+
 def _flip_line(flips: Counter[str], total: int) -> str:
     """Q8: how often reversing the option order changes the model's pick."""
     parts = [f"{q} {_pct(flips[q], total)}" for q in QUESTIONS]
@@ -209,9 +239,15 @@ def _flip_line(flips: Counter[str], total: int) -> str:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", metavar="URL", help="compare with the model served at URL")
+    which = parser.add_mutually_exclusive_group()
+    which.add_argument("--model", metavar="URL", help="compare with the model served at URL")
+    which.add_argument(
+        "--reference", choices=("gemini",), help="compare with Gemini Decision 2 (network)"
+    )
     args = parser.parse_args()
-    if args.model:
+    if args.reference:
+        print(reference())
+    elif args.model:
         print(compare(args.model))
     else:
         REPORT.write_text(report(score()))

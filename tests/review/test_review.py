@@ -350,6 +350,32 @@ def test_marks_outlive_the_log_in_the_summary() -> None:
     assert "1 disagreements, 0 marked, 1 left" in summarize([line("A")], marks)
 
 
+def test_summary_counts_the_previous_label_by_window() -> None:
+    from seesaw.review import Mark
+
+    lines = [
+        line("A", prev_label="prose", window_changed=False),  # = rules
+        line("B", prev_label="web_page", window_changed=False),  # = model
+        line("C", prev_label="code", window_changed=True),  # neither
+        line("D", prev_label=None, window_changed=True),  # first of its process
+        line("E"),  # written before the previous label was logged
+    ]
+    marks = {
+        "A": Mark("A", "rules", "prose", "web_page", NOW_MS),  # previous right
+        "B": Mark("B", "rules", "prose", "web_page", NOW_MS),  # previous wrong
+        "C": Mark("C", "both", "prose", "web_page", NOW_MS),  # no single right label
+    }
+    out = summarize(lines, marks)
+    assert "previous label (same app process): 3 of 5 events, 1 first, 1 not logged" in out
+    assert "  same window 2: previous = rules 1, = model 1" in out
+    assert "  window changed 1: previous = rules 0, = model 0" in out
+    assert "  marked 2: previous right 1, rules right 2, model right 0" in out
+
+
+def test_summary_without_previous_labels_says_so() -> None:
+    assert "previous label: not logged yet" in summarize([line("A")], {})
+
+
 # --- the command line -----------------------------------------------------------------------
 
 

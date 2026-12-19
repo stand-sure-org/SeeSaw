@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.12 (offline reference)
-**Date:** 2026-12-18
-**Changes:** v0.12: Gemini Decision 2 as an offline reference on the synthetic set only (`labelled_eval.py --reference gemini`, 9.8): labels 97% against Julia's 32-40%, so the label wording is not what fails; disposition is gate policy; two sharper `actionable` wordings helped the reference and hurt Julia, so `CRITERIA` is unchanged. v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Version:** 0.13 (previous label logged)
+**Date:** 2026-12-19
+**Changes:** v0.13: the shadow log records each event's app process, whether its window changed, and the rules' label of the previous kept event of that process; `summary` counts how often that label matched the rules, the model and the owner's marks (9.4, 9.7). Nothing decides on it. v0.12: Gemini Decision 2 as an offline reference on the synthetic set only (`labelled_eval.py --reference gemini`, 9.8): labels 97% against Julia's 32-40%, so the label wording is not what fails; disposition is gate policy; two sharper `actionable` wordings helped the reference and hurt Julia, so `CRITERIA` is unchanged. v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -342,8 +342,9 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   dir 700, files 600). **No captured text.**
 - Keys, all always present: `raw_id`, `ts_ms` (when written), `bundle_id`, `mode`,
   `rules_label`, `rules_confidence`, `model_label`, `model_confidence`, `probabilities`,
-  `model`, `ms`, `agree`, `late`, `error`. Without an answer the model's keys and `agree` are
-  null. `error` is exception type names only (`JuliaError/TimeoutError`), since a message can
+  `model`, `ms`, `agree`, `late`, `error`, `pid`, `window_changed`, `prev_label`, `prev_ms`.
+  Without an answer the model's keys and `agree` are null. Lines written before v0.13 lack the
+  last four; readers treat a missing key as unknown. `error` is exception type names only (`JuliaError/TimeoutError`), since a message can
   repeat what the server sent. `late` (`on` only): the gate had stopped waiting; a late answer is
   still logged, with its true latency.
 - **One event can have several lines.** It is decided and asked again after a failed store, and
@@ -417,6 +418,19 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
 - **Markov prior (O10):** the previous event from the same source (bundle, window) as a
   signal for the next: e.g. pass the previous label into the model's `state`, or let the
   rules keep a label when the window is unchanged. Measure in shadow first.
+- **Measuring it (v0.13, built).** The source is the app process (`bundle_id`, `pid`), the
+  gate's own unit for `window_changed`; no title is hashed or logged, since a hash of a
+  guessable title is the title. For every event the rules do not drop, `SecondOpinionAnswerer`
+  remembers its rules label (in memory, the last `PREV_MAX` = 64 processes). A logged question
+  carries the previous one's label (`prev_label`), the gap (`prev_ms`), and `window_changed`.
+  An event decided again keeps its own previous. `seesaw second-opinion summary` splits by
+  same window / window changed and counts previous = rules, previous = model, and, on marked
+  disagreements with a single right label, previous right against rules right and model
+  right. Counts, not rates: the log only holds the events the rules were unsure of.
+- **Where a prior may help, and where not.** Labels within an unchanged window, and the tie
+  when the rules and the model disagree. Never `disposition` (policy, 68/68 by rules) and not
+  `actionable`: what matters there is change, a new message in the same window, which a
+  same-as-before prior pushes against.
 
 ### 9.8 Offline reference: Gemini Decision 2 (2026-12-18)
 - **Why:** to tell whether Julia's misses come from our questions and criteria or from the model.

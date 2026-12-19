@@ -9,13 +9,16 @@ the ``label`` question alone, on one worker thread:
 A model that fails, is late or falls behind costs a counter (``counters``, heartbeat), never an
 event. The queue holds captured text in memory only; the log (``OpinionSink``) is given ids,
 labels and numbers.
+
+Each logged question also carries the rules' label of the previous kept event from the same app
+process (DESIGN 9.7): data for measuring a Markov prior offline. Nothing here uses it to decide.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from queue import Empty, Full, Queue
@@ -34,6 +37,8 @@ DEADLINE_S = 0.04
 QUEUE_MAX = 32
 METHOD_MAX = 128
 """The contract's limit on ``second_opinion.method``; a longer model name is cut."""
+PREV_MAX = 64
+"""App processes whose last kept label is remembered; the least recently seen is forgotten."""
 
 
 class SecondModel(Answerer, Protocol):
@@ -57,6 +62,22 @@ class Asked:
     elapsed_ms: float
     late: bool
     """``on``: the gate had stopped waiting, so the event went out without this answer."""
+    pid: int | None = None
+    window_changed: bool | None = None
+    """Title, document or URL differs from the previous event of the same app process."""
+    prev_label: str | None = None
+    """The rules' label of the previous event of the same app process that was not dropped."""
+    prev_ms: int | None = None
+    """Milliseconds from that event to this one, by their capture times."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Seen:
+    raw_id: str
+    label: str
+    ts_ms: int
+    before: _Seen | None
+    """What was seen before it: an event decided again keeps its own previous."""
 
 
 class OpinionSink(Protocol):
@@ -70,6 +91,7 @@ class _Job:
     state: GateState
     question: Question
     rules: Answer
+    prev: _Seen | None = None
     done: threading.Event = field(default_factory=threading.Event)
     abandoned: bool = False
     """``on`` gave up waiting: already counted as an error, and nobody reads the answer."""
@@ -102,6 +124,8 @@ class SecondOpinionAnswerer:
         self._pending = 0
         self._closed = False
         self._queue: Queue[_Job | None] = Queue(QUEUE_MAX)
+        self._seen: OrderedDict[tuple[str, int], _Seen] = OrderedDict()
+        """Gate thread only: per (bundle id, pid), the last event that was not dropped."""
         # Daemon: a model call in flight must not hold up the gate's exit.
         self._worker = threading.Thread(target=self._work, name="second-opinion", daemon=True)
         self._worker.start()
@@ -130,8 +154,9 @@ class SecondOpinionAnswerer:
     def answer(self, state: GateState, questions: Mapping[str, Question]) -> Mapping[str, Answer]:
         self.last_opinion = None
         answers = self._primary.answer(state, questions)
+        prev = self._previous(state, answers)
         if self._unsure(answers) and not self._closed:
-            job = _Job(state, questions["label"], answers["label"])
+            job = _Job(state, questions["label"], answers["label"], prev)
             if self._mode == "on":
                 self.last_opinion = self._wait_for(job)
             elif not self._submit(job):
@@ -151,6 +176,20 @@ class SecondOpinionAnswerer:
             with self._lock:
                 self._pending -= 1
         self._queue.put_nowait(None)
+
+    def _previous(self, state: GateState, answers: Mapping[str, Answer]) -> _Seen | None:
+        """The previous kept event of this app process; remembers this one if it is kept."""
+        event = state.event
+        key = (event.app.bundle_id, event.app.pid)
+        last = self._seen.get(key)
+        prev = last.before if last is not None and last.raw_id == event.id else last
+        dropped = "disposition" in answers and answers["disposition"]["choice"] == "drop"
+        if "label" in answers and not dropped:
+            self._seen[key] = _Seen(event.id, answers["label"]["choice"], event.ts_ms, prev)
+            self._seen.move_to_end(key)
+            if len(self._seen) > PREV_MAX:
+                self._seen.popitem(last=False)
+        return prev
 
     def _unsure(self, answers: Mapping[str, Answer]) -> bool:
         if "label" not in answers or answers["label"]["confidence"] >= self._below:
@@ -218,6 +257,10 @@ class SecondOpinionAnswerer:
                             error=error,
                             elapsed_ms=elapsed_ms,
                             late=late,
+                            pid=event.app.pid,
+                            window_changed=job.state.window_changed,
+                            prev_label=job.prev.label if job.prev else None,
+                            prev_ms=event.ts_ms - job.prev.ts_ms if job.prev else None,
                         )
                     )
                 except Exception:  # a full disk must not stop the worker

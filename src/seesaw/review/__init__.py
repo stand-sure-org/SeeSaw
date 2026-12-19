@@ -244,4 +244,37 @@ def summarize(lines: Sequence[Mapping[str, Any]], marks: Mapping[str, Mark]) -> 
         test += f"; too few to decide (under {MIN_DISCORDANT})"
     out.append(test)
     out.append("both useful is the case for on, whatever the test says (DESIGN 9.6)")
+    out.extend(_previous(lines, marks))
     return "\n".join(out) + "\n"
+
+
+def _previous(lines: Sequence[Mapping[str, Any]], marks: Mapping[str, Mark]) -> list[str]:
+    """DESIGN 9.7: would the previous kept label of the same app process have helped? Counts
+    only: the log holds the events the rules were unsure of, not every event."""
+    logged = [x for x in lines if "prev_label" in x]
+    if not logged:
+        return ["previous label: not logged yet"]
+    known = [x for x in logged if isinstance(x.get("prev_label"), str)]
+    out = [
+        f"previous label (same app process): {len(known)} of {len(lines)} events, "
+        f"{len(logged) - len(known)} first, {len(lines) - len(logged)} not logged"
+    ]
+    for name, changed in (("same window", False), ("window changed", True)):
+        group = [x for x in known if x.get("window_changed") is changed]
+        rules = sum(1 for x in group if x["prev_label"] == x["rules_label"])
+        model = sum(1 for x in group if x["prev_label"] == x.get("model_label"))
+        out.append(f"  {name} {len(group)}: previous = rules {rules}, = model {model}")
+    right: Counter[str] = Counter()
+    for x in known:
+        mark = marks.get(x["raw_id"])
+        if mark is None or mark.verdict not in ("rules", "model"):
+            continue  # both or neither: no single right label
+        truth = mark.rules_label if mark.verdict == "rules" else mark.model_label
+        right["marked"] += 1
+        right[mark.verdict] += 1
+        right["previous"] += x["prev_label"] == truth
+    out.append(
+        f"  marked {right['marked']}: previous right {right['previous']}, "
+        f"rules right {right['rules']}, model right {right['model']}"
+    )
+    return out

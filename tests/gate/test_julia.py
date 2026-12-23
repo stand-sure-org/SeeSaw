@@ -19,6 +19,8 @@ from seesaw.gate.julia import (
     TEXT_MAX,
     JuliaAnswerer,
     JuliaError,
+    _options,
+    _question,
     render_state,
 )
 from seesaw.gate.questions import LABELS, QUESTIONS, GateState
@@ -204,6 +206,33 @@ def test_window_fields_are_cut_when_they_alone_overflow() -> None:
     )
     assert size(r) <= STATE_BYTES_MAX
     assert r["text"] == ""
+
+
+def test_fields_never_cut_are_bounded_by_the_contract() -> None:
+    # app and bundle_id are not cut: RawEvent caps them at 255 characters (Name), so with the
+    # window shares they leave the text room, whatever the other fields hold.
+    wide = "\U0001f600" * 255
+    r = render_state(
+        state(
+            app=wide,
+            bundle_id=wide,
+            text="\u4e2d" * TEXT_MAX,
+            title="\u4e2d" * 1024,
+            document="\u4e2d" * 1024,
+            url="https://e.com/" + "\u4e2d" * 2000,
+        )
+    )
+    assert size(r) <= STATE_BYTES_MAX
+    assert len(r["text"]) > 0
+
+
+def test_every_question_fits_the_room_the_state_leaves() -> None:
+    # Byte-level BPE: tokens <= bytes. 8,192 is the sidecar's -ub; 256 bytes are left for the
+    # server's own framing of state and question.
+    for name, q in QUESTIONS.items():
+        for options in (_options(name, q), tuple(reversed(_options(name, q)))):
+            asked = json.dumps({name: _question(name, q, options)}, ensure_ascii=False)
+            assert len(asked.encode()) <= 8192 - STATE_BYTES_MAX - 256, name
 
 
 def test_state_without_text() -> None:

@@ -264,7 +264,8 @@ owned_text() {
   local plist="$AGENTS/$1.plist" text program info
   text=$(plist_xml "$plist")
   printf '%s\n' "$text"
-  program=$(grep -A1 '<key>Program</key>' <<<"$text" | sed -n 's:.*<string>\(.*\)</string>.*:\1:p')
+  # No Program (a hand-edited plist): not a launcher, so the plist alone is compared.
+  program=$(grep -A1 '<key>Program</key>' <<<"$text" | sed -n 's:.*<string>\(.*\)</string>.*:\1:p' || true)
   case "$program" in
   */Contents/MacOS/cygnus-launcher)
     info="${program%/MacOS/cygnus-launcher}/Info.plist"

@@ -972,3 +972,14 @@ def test_a_launcher_app_without_its_info_plist_says_so(rig: Rig) -> None:
     done = _install(rig)
     assert done.returncode != 0
     assert "launcher app has no Info.plist" in done.stderr
+
+
+def test_an_owned_plist_without_program_is_compared_not_a_silent_exit(rig: Rig) -> None:
+    """PR #82 review: AssociatedBundleIdentifiers with ProgramArguments only (hand-edited)."""
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    doc = rig.plist(GATE) | {"AssociatedBundleIdentifiers": [GATE]}
+    (rig.agents / f"{GATE}.plist").write_bytes(plistlib.dumps(doc))
+    done = _install(rig)
+    assert done.returncode == 0, done.stderr
+    assert "AssociatedBundleIdentifiers" in rig.plist(GATE)  # left as it was

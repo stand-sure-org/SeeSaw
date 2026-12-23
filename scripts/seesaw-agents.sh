@@ -56,7 +56,7 @@
 # --no-second-opinion) refuses up front (exit 2, nothing changed): `pyxis uninstall` first.
 #
 # --dry-run prints every command that would change something, and changes nothing.
-# Tools come from PATH (launchctl, uv, ditto, codesign, mv), so tests can stub them.
+# Tools come from PATH (launchctl, uv, ditto, codesign, mv, plutil), so tests can stub them.
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true # bash 5.2: & in a replacement stays literal
 
@@ -254,25 +254,37 @@ refuse_pyxis_owned() {
   exit 2
 }
 
-# An owned plist's text, and for a pyxis launcher its app's Info.plist (CygnusLaunch holds
-# the arguments). pyxis writes XML plists, so grep can read them.
+# An owned plist as XML, and for a pyxis launcher its app's Info.plist too (CygnusLaunch
+# holds the arguments). plutil converts, so a binary plist reads the same.
+plist_xml() {
+  plutil -convert xml1 -o - -- "$1" 2>/dev/null || die "$1: not a plist plutil can read"
+}
+
 owned_text() {
-  local plist="$AGENTS/$1.plist" program
-  cat "$plist"
-  program=$(grep -A1 '<key>Program</key>' "$plist" | sed -n 's:.*<string>\(.*\)</string>.*:\1:p')
+  local plist="$AGENTS/$1.plist" text program info
+  text=$(plist_xml "$plist")
+  printf '%s\n' "$text"
+  program=$(grep -A1 '<key>Program</key>' <<<"$text" | sed -n 's:.*<string>\(.*\)</string>.*:\1:p')
   case "$program" in
-  */Contents/MacOS/cygnus-launcher) cat "${program%/MacOS/cygnus-launcher}/Info.plist" 2>/dev/null || true ;;
+  */Contents/MacOS/cygnus-launcher)
+    info="${program%/MacOS/cygnus-launcher}/Info.plist"
+    [ -f "$info" ] || die "$1: its pyxis launcher app has no Info.plist ($info); reinstall it with pyxis"
+    plist_xml "$info"
+    ;;
   esac
 }
 
 # An option that would change a plist pyxis owns is never ignored: refuse (exit 2) up front
 # and name the manifest field to change instead.
 refuse_owned_drift() {
-  local problems="" text
+  local problems="" text asks=0
   if pyxis_owned "$GATE_LABEL"; then
     text=$(owned_text "$GATE_LABEL")
-    if [ "$SECOND_OPINION" = 0 ] && grep -q SEESAW_GATE_SECOND_OPINION <<<"$text"; then
+    if grep -q SEESAW_GATE_SECOND_OPINION <<<"$text"; then asks=1; fi
+    if [ "$SECOND_OPINION" = 0 ] && [ "$asks" = 1 ]; then
       problems="$problems  --no-second-opinion: remove SEESAW_GATE_SECOND_OPINION from [launchd.environment] in $(pyxis_manifest "$GATE_LABEL")\n"
+    elif [ "$SECOND_OPINION" = 1 ] && [ "$asks" = 0 ]; then
+      problems="$problems  the second opinion is on, but the gate does not ask: add SEESAW_GATE_SECOND_OPINION = \"shadow\" to [launchd.environment] in $(pyxis_manifest "$GATE_LABEL"), or pass --no-second-opinion\n"
     fi
     if ! grep -qF "<string>$FNOX</string>" <<<"$text"; then
       problems="$problems  --fnox $FNOX: set it in [app] arguments in $(pyxis_manifest "$GATE_LABEL")\n"
@@ -286,7 +298,8 @@ refuse_owned_drift() {
   fi
   if pyxis_owned "$CAPTURE_LABEL"; then
     local has=0
-    if grep -q '<key>RunAtLoad</key>' "$AGENTS/$CAPTURE_LABEL.plist"; then has=1; fi
+    text=$(plist_xml "$AGENTS/$CAPTURE_LABEL.plist")
+    if grep -q '<true/>' <<<"$(grep -A1 '<key>RunAtLoad</key>' <<<"$text")"; then has=1; fi
     if [ "$AUTOSTART" != "$has" ]; then
       problems="$problems  capture autostart: run_at_load and keep_alive in $(pyxis_manifest "$CAPTURE_LABEL") say $([ "$has" = 1 ] && echo on || echo off); pass --enable-capture-autostart only if on\n"
     fi

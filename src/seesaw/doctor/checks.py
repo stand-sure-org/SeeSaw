@@ -668,19 +668,22 @@ class _Doctor:
 
 
 def _launched(doc: Mapping[str, Any]) -> str:
-    """The executable launchd starts: ``ProgramArguments[0]``, else ``Program`` (pyxis)."""
+    """The executable launchd starts: ``Program`` when set (pyxis), else ``ProgramArguments[0]``."""
+    if program := doc.get("Program"):
+        return str(program)
     args = doc.get("ProgramArguments") or []
-    return str(args[0]) if args else str(doc.get("Program") or "")
+    return str(args[0]) if args else ""
 
 
 def _command(doc: Mapping[str, Any]) -> tuple[list[str], str]:
-    """The command an agent runs, and a problem if it cannot be read. A pyxis-wrapped agent's
-    ``Program`` is a launcher whose app holds the arguments in ``CygnusLaunch``."""
-    if args := doc.get("ProgramArguments"):
-        return [str(a) for a in args], ""
+    """The command an agent runs, and a problem if it cannot be read. A pyxis launcher in
+    ``Program`` always wins: it execs its app's ``CygnusLaunch`` arguments, whatever
+    ``ProgramArguments`` says."""
     program = str(doc.get("Program") or "")
     m = _LAUNCHER.fullmatch(program)
     if m is None:
+        if args := doc.get("ProgramArguments"):
+            return [str(a) for a in args], ""
         return ([program] if program else []), ""
     info = Path(m[1]) / "Contents" / "Info.plist"
     try:

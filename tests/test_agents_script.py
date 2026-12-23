@@ -98,6 +98,13 @@ MV = (
     + 'exec /bin/mv "$@"\n'
 )
 CODESIGN = STUB + 'exit "${FAKE_CODESIGN_EXIT:-0}"\n'
+# plutil -convert xml1 -o - -- FILE, as on macOS (CI has no plutil): binary or XML in, XML out.
+PLUTIL = (
+    f"#!{sys.executable}\n"
+    "import plistlib, sys\n"
+    "with open(sys.argv[-1], 'rb') as f:\n"
+    "    sys.stdout.buffer.write(plistlib.dumps(plistlib.load(f)))\n"
+)
 
 
 @dataclass
@@ -197,6 +204,7 @@ def rig(tmp_path: Path) -> Rig:
         ("ditto", DITTO),
         ("codesign", CODESIGN),
         ("mv", MV),
+        ("plutil", PLUTIL),
     ):
         _stub(bin_dir, name, body)
     # The venv's seesaw (uv is a stub, so it builds nothing): the real CLI, this interpreter;
@@ -904,6 +912,7 @@ def test_removing_an_agent_pyxis_owns_refuses_before_changing_anything(
         (("--enable-capture-autostart",), CAPTURE, (), "run_at_load"),
         ((), CAPTURE, ("--enable-capture-autostart",), "run_at_load"),
         ((), GATE, ("--fnox", "/opt/other/fnox"), "--fnox"),
+        (("--no-second-opinion",), GATE, (), "SEESAW_GATE_SECOND_OPINION"),
     ],
 )
 def test_an_option_that_would_change_a_plist_pyxis_owns_refuses(
@@ -921,3 +930,45 @@ def test_an_option_that_would_change_a_plist_pyxis_owns_refuses(
     assert f"seesaw-{owned.rsplit('.', 1)[1]}.pyxis.toml" in done.stderr
     assert _tree(rig.home) == before
     assert rig.launchctl_changes() == []
+
+
+def _launcher(rig: Rig, label: str, *, binary: bool) -> Path:
+    """Owned as pyxis wrap mode installs it: Program is a launcher whose app holds the
+    arguments; the Info.plist binary or XML. Returns that Info.plist."""
+    doc = rig.plist(label)
+    app = rig.home / "Applications" / "Cygnus" / f"{label}.app"
+    launcher = app / "Contents" / "MacOS" / "cygnus-launcher"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text("")
+    info = app / "Contents" / "Info.plist"
+    fmt = plistlib.FMT_BINARY if binary else plistlib.FMT_XML
+    launch = {
+        "CFBundleIdentifier": label,
+        "CygnusLaunch": {"arguments": doc.pop("ProgramArguments")},
+    }
+    info.write_bytes(plistlib.dumps(launch, fmt=fmt))
+    doc |= {"Program": str(launcher), "AssociatedBundleIdentifiers": [label]}
+    (rig.agents / f"{label}.plist").write_bytes(plistlib.dumps(doc))
+    return info
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_a_launcher_app_holds_the_arguments_install_compares(rig: Rig, binary: bool) -> None:
+    """PR #82 review: the launcher's Info.plist is read through plutil, binary or XML."""
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    _launcher(rig, GATE, binary=binary)
+    _launcher(rig, SIDECAR, binary=binary)
+    assert _install(rig).returncode == 0
+    done = _install(rig, "--fnox", "/opt/other/fnox")
+    assert done.returncode == 2
+    assert "--fnox /opt/other/fnox" in done.stderr
+
+
+def test_a_launcher_app_without_its_info_plist_says_so(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    _launcher(rig, GATE, binary=False).unlink()
+    done = _install(rig)
+    assert done.returncode != 0
+    assert "launcher app has no Info.plist" in done.stderr

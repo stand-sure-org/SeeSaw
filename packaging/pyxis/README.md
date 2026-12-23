@@ -1,6 +1,6 @@
 # pyxis manifests
 
-[pyxis](~/services/pyxis) puts a launchd agent in a signed app (team WYDW5YU7D6), so Login
+pyxis (`~/services/pyxis`) puts a launchd agent in a signed app (team WYDW5YU7D6), so Login
 Items shows a name, an icon and a developer instead of "fnox" or "Unknown Developer".
 
 | Manifest | Mode | What launchd runs |

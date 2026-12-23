@@ -983,3 +983,28 @@ def test_a_launcher_without_usable_arguments_is_red(rig: Rig, info: bytes) -> No
     check = by_name(rig.run())["launchd.gate"]
     assert check.status is Status.FAIL
     assert "CygnusLaunch" in check.detail
+
+
+def test_a_launcher_in_program_wins_over_program_arguments_for_capture(rig: Rig) -> None:
+    """PR #82 review: launchd runs Program; the bundle in ProgramArguments is not what runs."""
+    path = rig.agents / "com.standsure.seesaw.capture.plist"
+    doc = plistlib.loads(path.read_bytes())
+    pyxis(rig, "com.standsure.seesaw.capture")
+    wrapped = plistlib.loads(path.read_bytes())
+    path.write_bytes(plistlib.dumps(wrapped | {"ProgramArguments": doc["ProgramArguments"]}))
+    check = by_name(rig.run())["launchd.capture"]
+    assert check.status is Status.FAIL
+    assert "bundle executable" in check.detail
+
+
+def test_a_launcher_in_program_is_read_even_with_program_arguments(rig: Rig) -> None:
+    path = rig.agents / "com.standsure.seesaw.gate.plist"
+    args = plistlib.loads(path.read_bytes())["ProgramArguments"]
+    pyxis(rig, "com.standsure.seesaw.gate")
+    app = rig.home / "Applications" / "Cygnus" / "com.standsure.seesaw.gate.app"
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({}))
+    wrapped = plistlib.loads(path.read_bytes())
+    path.write_bytes(plistlib.dumps(wrapped | {"ProgramArguments": args}))
+    check = by_name(rig.run())["launchd.gate"]
+    assert check.status is Status.FAIL
+    assert "CygnusLaunch" in check.detail

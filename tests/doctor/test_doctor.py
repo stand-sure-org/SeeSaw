@@ -914,3 +914,54 @@ def test_an_unexpected_probe_error_shows_its_type_only(rig: Rig) -> None:
     assert "secret detail" not in everything(report)
     assert by_name(report)["sidecar.model"].status is Status.FAIL
     assert by_name(report)["sidecar.server"].status is Status.FAIL
+
+
+# --- agents wrapped by pyxis (packaging/pyxis) ---------------------------------------------------
+
+
+def pyxis(rig: Rig, label: str, *, wrap: bool = True) -> None:
+    """Rewrite an installed plist as `pyxis install` does: ``Program`` instead of
+    ``ProgramArguments``; with ``wrap``, a launcher .app holds the arguments."""
+    path = rig.agents / f"{label}.plist"
+    doc = plistlib.loads(path.read_bytes())
+    args = doc.pop("ProgramArguments")
+    if wrap:
+        app = rig.home / "Applications" / "Cygnus" / f"{label}.app"
+        launcher = app / "Contents" / "MacOS" / "cygnus-launcher"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_text("")
+        info = {"CFBundleIdentifier": label, "CygnusLaunch": {"arguments": args}}
+        (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps(info))
+        doc["Program"] = str(launcher)
+    else:
+        doc["Program"] = args[0]
+    doc["AssociatedBundleIdentifiers"] = [label]
+    path.write_bytes(plistlib.dumps(doc))
+
+
+def test_a_machine_wrapped_by_pyxis_is_all_green(rig: Rig) -> None:
+    shadow(rig)
+    pyxis(rig, "com.standsure.seesaw.gate")
+    pyxis(rig, SIDECAR)
+    pyxis(rig, "com.standsure.seesaw.capture", wrap=False)
+    report = rig.run()
+    bad = [(c.name, c.status, c.detail) for c in report.checks if c.status is not Status.OK]
+    assert [b for b in bad if b[1] in (Status.WARN, Status.FAIL)] == []
+    assert by_name(report)["bundle.identity"].status is Status.OK
+
+
+def test_a_wrapper_without_its_app_is_red(rig: Rig) -> None:
+    pyxis(rig, "com.standsure.seesaw.gate")
+    app = rig.home / "Applications" / "Cygnus" / "com.standsure.seesaw.gate.app"
+    (app / "Contents" / "Info.plist").unlink()
+    check = by_name(rig.run())["launchd.gate"]
+    assert check.status is Status.FAIL
+    assert "CygnusLaunch" in check.detail
+
+
+def test_capture_wrapped_instead_of_named_is_red(rig: Rig) -> None:
+    """TCC follows the bundle: capture must be pyxis bundle mode, never a launcher."""
+    pyxis(rig, "com.standsure.seesaw.capture")
+    check = by_name(rig.run())["launchd.capture"]
+    assert check.status is Status.FAIL
+    assert "bundle executable" in check.detail

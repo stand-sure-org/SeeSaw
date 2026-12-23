@@ -837,3 +837,61 @@ def test_every_command_it_prints_survives_a_pasted_path(rig: Rig) -> None:
             check=True,
         ).stdout
         assert word == first
+
+
+# --- plists owned by pyxis (packaging/pyxis) ---------------------------------------------------
+
+
+def _pyxis(rig: Rig, *labels: str) -> dict[str, bytes]:
+    """Rewrite installed plists as `pyxis install` does; their bytes, to check nothing writes."""
+    out = {}
+    for label in labels:
+        doc = rig.plist(label)
+        doc["Program"] = doc.pop("ProgramArguments")[0]
+        doc["AssociatedBundleIdentifiers"] = [label]
+        path = rig.agents / f"{label}.plist"
+        path.write_bytes(plistlib.dumps(doc))
+        out[label] = path.read_bytes()
+    return out
+
+
+def test_a_plist_pyxis_owns_is_not_rewritten_but_load_still_restarts_it(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    owned = _pyxis(rig, GATE, CAPTURE)
+    done = _install(rig, "--load", loaded=f"{GATE} {CAPTURE} {SIDECAR}")
+    assert done.returncode == 0, done.stderr
+    assert {label: (rig.agents / f"{label}.plist").read_bytes() for label in owned} == owned
+    assert "AssociatedBundleIdentifiers" not in rig.plist(SIDECAR)  # not pyxis's: rendered
+    domain = f"gui/{os.getuid()}"
+    assert rig.lines("launchctl") == [
+        f"launchctl bootout {domain}/{SIDECAR}",
+        f"launchctl bootstrap {domain} {rig.agents}/{SIDECAR}.plist",
+        f"launchctl bootout {domain}/{GATE}",
+        f"launchctl bootstrap {domain} {rig.agents}/{GATE}.plist",
+        f"launchctl bootout {domain}/{CAPTURE}",
+        f"launchctl bootstrap {domain} {rig.agents}/{CAPTURE}.plist",
+    ]
+    assert "packaging/pyxis/seesaw-gate.pyxis.toml" in done.stdout
+    assert "packaging/pyxis/seesaw-capture.pyxis.toml" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "label"),
+    [(("uninstall",), CAPTURE), (("install", "--no-second-opinion", "--load"), SIDECAR)],
+)
+def test_removing_an_agent_pyxis_owns_refuses_before_changing_anything(
+    rig: Rig, args: tuple[str, ...], label: str
+) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    _pyxis(rig, label)
+    rig.log.unlink()
+    before = _tree(rig.home)
+    tools = ("--fnox", rig.env["FNOX_ARG"]) if args[0] == "install" else ()
+    done = rig.run(*args, *tools, loaded=f"{GATE} {CAPTURE} {SIDECAR}")
+    assert done.returncode == 2
+    assert "pyxis uninstall" in done.stderr
+    assert label in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []

@@ -1,0 +1,26 @@
+# Imported by `pyxis import` from the live com.standsure.seesaw.gate plist.
+
+[app]
+id = "com.standsure.seesaw.gate"
+name = "NMIL SeeSaw Gate"
+icon = "seesaw-gate.png"
+arguments = ["/opt/homebrew/bin/fnox","exec","--","~/Library/Application Support/SeeSaw/venv/bin/seesaw","gate"]
+
+[launchd]
+label = "com.standsure.seesaw.gate"
+working_directory = "/"
+log_path = "~/Library/Logs/SeeSaw/gate.stderr.log"
+run_at_load = true
+throttle_interval = 10
+process_type = "Background"
+umask = 63
+exit_timeout = 30
+
+[launchd.keep_alive]
+successful_exit = false
+
+[launchd.environment]
+SEESAW_GATE_SECOND_OPINION = "shadow"
+SEESAW_NATS_URL = "nats://127.0.0.1:4222"
+SEESAW_LOG_FILE = "~/Library/Logs/SeeSaw/gate.log"
+

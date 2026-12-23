@@ -1,0 +1,20 @@
+# Imported by `pyxis import` from the live com.standsure.seesaw.sidecar plist.
+
+[app]
+id = "com.standsure.seesaw.sidecar"
+name = "NMIL SeeSaw Sidecar"
+icon = "seesaw-sidecar.png"
+arguments = ["~/Library/Application Support/SeeSaw/venv/bin/seesaw","sidecar","run","--llama-server","/opt/homebrew/bin/llama-server"]
+
+[launchd]
+label = "com.standsure.seesaw.sidecar"
+working_directory = "/"
+log_path = "~/Library/Logs/SeeSaw/sidecar.stderr.log"
+run_at_load = true
+throttle_interval = 10
+process_type = "Background"
+umask = 63
+
+[launchd.keep_alive]
+crashed = true
+

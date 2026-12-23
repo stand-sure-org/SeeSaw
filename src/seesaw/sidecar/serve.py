@@ -21,8 +21,11 @@ def command(llama_server: str, models: Path, lock: Lock) -> list[str]:
         llama_server,
         *("-m", str(models / lock.local_name)),
         *("--alias", lock.alias),
-        *("-b", "2048"),  # a decision model reads its whole input in one batch
-        *("-ub", "2048"),
+        # An encoder reads each sequence in one micro-batch, so it must hold the whole context
+        # (8,192): at 2,048 dense text failed "too large to process". The gate keeps the state
+        # under STATE_BYTES_MAX. About 900 MB resident at this size, against 180 MB.
+        *("-b", "8192"),
+        *("-ub", "8192"),
         *("--host", str(at.hostname)),
         *("--port", str(at.port)),
         # Requests hold captured text. By default any web page may call the server and /slots

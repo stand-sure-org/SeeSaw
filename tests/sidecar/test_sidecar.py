@@ -392,7 +392,9 @@ def test_the_command_serves_where_the_gate_asks_and_nothing_else(tmp_path: Path)
     assert opts["-m"] == str(tmp_path / DEFAULT.local_name)
     assert opts["--alias"] == DEFAULT.alias
     assert f"http://{opts['--host']}:{opts['--port']}" == DEFAULT_SECOND_OPINION_URL
-    assert (opts["-b"], opts["-ub"]) == ("2048", "2048")
+    # An encoder reads a sequence in one micro-batch: it must hold the model's whole context
+    # (8,192), or a long input fails "too large to process" (seen 2026-12-23).
+    assert (opts["-b"], opts["-ub"]) == ("8192", "8192")
     # Privacy: no /slots (it shows requests), no page on another origin, nothing fetched, and
     # the log level that quotes no request (level 2 quotes a malformed one).
     assert opts["--cors-origins"] == "localhost"

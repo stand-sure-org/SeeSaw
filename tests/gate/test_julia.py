@@ -13,7 +13,16 @@ from typing import Any
 import pytest
 from gate_fakes import event
 
-from seesaw.gate.julia import CRITERIA, TEXT_MAX, JuliaAnswerer, JuliaError, render_state
+from seesaw.gate.julia import (
+    CRITERIA,
+    STATE_BYTES_MAX,
+    TEXT_MAX,
+    JuliaAnswerer,
+    JuliaError,
+    _options,
+    _question,
+    render_state,
+)
 from seesaw.gate.questions import LABELS, QUESTIONS, GateState
 
 Reply = Callable[[dict[str, Any]], tuple[int, bytes]]
@@ -152,6 +161,78 @@ def test_state_text_is_capped() -> None:
     r = render_state(state(text="x" * (TEXT_MAX + 50)))
     assert len(r["text"]) == TEXT_MAX
     assert r["text_truncated"] is True
+
+
+def size(rendered: dict[str, Any]) -> int:
+    return len(json.dumps(rendered, ensure_ascii=False).encode())
+
+
+def test_ascii_text_at_the_cap_is_sent_whole() -> None:
+    # The cap is in bytes so it bounds tokens; ordinary text under TEXT_MAX is not cut by it.
+    long_url = "https://e.com/" + "u" * 2000
+    r = render_state(state(text="x" * TEXT_MAX, title="t" * 1024, url=long_url))
+    assert r["text"] == "x" * TEXT_MAX
+    assert size(r) <= STATE_BYTES_MAX
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\u4e2d" * TEXT_MAX,  # CJK: 3 bytes a character, measured 2.1 tokens a character
+        "\U0001f600" * TEXT_MAX,  # 4 bytes a character
+        "\x01" * TEXT_MAX,  # JSON escapes it as 6 bytes
+    ],
+    ids=["cjk", "emoji", "control"],
+)
+def test_state_fits_the_byte_budget_whatever_the_text(text: str) -> None:
+    # Byte-level BPE: tokens <= bytes, so the budget keeps every sequence inside the
+    # sidecar's batch (measured 2026-12-23: 4,000 CJK characters were 8,549 tokens).
+    wide = "\u4e2d" * 1024
+    r = render_state(state(text=text, title=wide, document=wide, url="https://e.com/" + "u" * 2000))
+    assert size(r) <= STATE_BYTES_MAX
+    assert len(r["text"]) > 0
+    assert text.startswith(r["text"])
+    assert r["text_truncated"] is True
+
+
+def test_window_fields_are_cut_when_they_alone_overflow() -> None:
+    r = render_state(
+        state(
+            text=None,
+            title="\u4e2d" * 1024,
+            document="\U0001f600" * 1024,
+            url="https://e.com/" + "\u4e2d" * 2000,
+        )
+    )
+    assert size(r) <= STATE_BYTES_MAX
+    assert r["text"] == ""
+
+
+def test_fields_never_cut_are_bounded_by_the_contract() -> None:
+    # app and bundle_id are not cut: RawEvent caps them at 255 characters (Name), so with the
+    # window shares they leave the text room, whatever the other fields hold.
+    wide = "\U0001f600" * 255
+    r = render_state(
+        state(
+            app=wide,
+            bundle_id=wide,
+            text="\u4e2d" * TEXT_MAX,
+            title="\u4e2d" * 1024,
+            document="\u4e2d" * 1024,
+            url="https://e.com/" + "\u4e2d" * 2000,
+        )
+    )
+    assert size(r) <= STATE_BYTES_MAX
+    assert len(r["text"]) > 0
+
+
+def test_every_question_fits_the_room_the_state_leaves() -> None:
+    # Byte-level BPE: tokens <= bytes. 8,192 is the sidecar's -ub; 256 bytes are left for the
+    # server's own framing of state and question.
+    for name, q in QUESTIONS.items():
+        for options in (_options(name, q), tuple(reversed(_options(name, q)))):
+            asked = json.dumps({name: _question(name, q, options)}, ensure_ascii=False)
+            assert len(asked.encode()) <= 8192 - STATE_BYTES_MAX - 256, name
 
 
 def test_state_without_text() -> None:

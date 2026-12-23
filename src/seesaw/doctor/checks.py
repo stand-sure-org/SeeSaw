@@ -685,6 +685,8 @@ def _command(doc: Mapping[str, Any]) -> tuple[list[str], str]:
         if args := doc.get("ProgramArguments"):
             return [str(a) for a in args], ""
         return ([program] if program else []), ""
+    if not Path(program).is_file():
+        return [], f"{program} is missing, so launchd cannot start it (reinstall it with pyxis)"
     info = Path(m[1]) / "Contents" / "Info.plist"
     try:
         with info.open("rb") as f:

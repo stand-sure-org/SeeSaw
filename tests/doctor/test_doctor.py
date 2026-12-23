@@ -1008,3 +1008,13 @@ def test_a_launcher_in_program_is_read_even_with_program_arguments(rig: Rig) -> 
     check = by_name(rig.run())["launchd.gate"]
     assert check.status is Status.FAIL
     assert "CygnusLaunch" in check.detail
+
+
+def test_a_launcher_whose_executable_is_gone_is_red(rig: Rig) -> None:
+    """PR #82 review nit: the Info.plist alone does not make an app launchd can start."""
+    pyxis(rig, "com.standsure.seesaw.gate")
+    app = rig.home / "Applications" / "Cygnus" / "com.standsure.seesaw.gate.app"
+    (app / "Contents" / "MacOS" / "cygnus-launcher").unlink()
+    check = by_name(rig.run())["launchd.gate"]
+    assert check.status is Status.FAIL
+    assert "cygnus-launcher" in check.detail

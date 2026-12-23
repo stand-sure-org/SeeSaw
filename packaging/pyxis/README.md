@@ -17,7 +17,10 @@ They were drafted with `pyxis import` from the plists `scripts/seesaw-agents.sh`
 `seesaw-agents.sh install` still updates the venv, the model and the app, and `--load` still
 restarts the agents, but it leaves these plists alone. An option that would change one (the
 second-opinion mode, capture autostart, `--fnox`, `--llama-server`) has to go in the manifest,
-followed by `pyxis install` of that manifest. `uninstall` and `--no-second-opinion` refuse
+followed by `pyxis install` of that manifest. The installer refuses (exit 2) rather than ignore such an option. In particular the capture
+manifest has `run_at_load = true`, so **every routine install after the cutover must pass
+`--enable-capture-autostart`**, for example `scripts/seesaw-agents.sh install --load
+--enable-capture-autostart`. `uninstall` and `--no-second-opinion` refuse
 until `deno task pyxis uninstall <manifest> --restore` has taken the agent back.
 
 **Order.** `seesaw doctor` reads `Program` and the launcher's `CygnusLaunch` arguments only

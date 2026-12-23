@@ -71,6 +71,8 @@ HEARTBEAT_SLACK_S = 5.0
 CAPTURE_COUNTERS = ("scrub_error", "publish_error")
 GATE_COUNTERS = ("scrub_failure",)
 _BUNDLE_EXE = re.compile(r"(.+\.app)/Contents/MacOS/[^/]+")
+_LAUNCHER = re.compile(r"(.+\.app)/Contents/MacOS/cygnus-launcher")
+"""pyxis's launcher (packaging/pyxis): it execs ``CygnusLaunch.arguments`` from its app."""
 _QUIET_EXITS = (None, "0", "(never exited)")
 INSTALL = "scripts/seesaw-agents.sh install"
 AX_PANE = (
@@ -202,21 +204,29 @@ class _Doctor:
         if doc is None:
             self.add(name, Status.FAIL, problem)
             return None
-        args = doc.get("ProgramArguments") or []
-        program = str(args[0]) if args else ""
         if capture:
             self.autostart = doc.get("RunAtLoad") is True
-            if not _BUNDLE_EXE.fullmatch(program) or "fnox" in program:
+            program = _launched(doc)  # what launchd runs, not what a wrapper would exec
+            if (
+                not _BUNDLE_EXE.fullmatch(program)
+                or _LAUNCHER.fullmatch(program)
+                or "fnox" in program
+            ):
                 self.add(
                     name,
                     Status.FAIL,
-                    f"ProgramArguments[0] must be the bundle executable (TCC stays with the "
+                    f"the program must be the bundle executable (TCC stays with the "
                     f"bundle), not {program or 'nothing'}",
                 )
                 return doc
-        elif not args or args[-1] != "gate":
-            self.add(name, Status.FAIL, "ProgramArguments must end in `seesaw gate`")
-            return doc
+        else:
+            args, problem = _command(doc)
+            if problem:
+                self.add(name, Status.FAIL, problem)
+                return doc
+            if not args or args[-1] != "gate":
+                self.add(name, Status.FAIL, "ProgramArguments must end in `seesaw gate`")
+                return doc
         try:
             state = self.deps.launchd.state(label)
         except Exception as exc:
@@ -304,7 +314,10 @@ class _Doctor:
         if plist is None:
             self.add(name, Status.FAIL, problem)
             return
-        args = [str(a) for a in plist.get("ProgramArguments") or []]
+        args, problem = _command(plist)
+        if problem:
+            self.add(name, Status.FAIL, problem)
+            return
         if args[1:4] != ["sidecar", "run", "--llama-server"] or len(args) != 5:
             self.add(name, Status.FAIL, "ProgramArguments must be `seesaw sidecar run ...`")
             return
@@ -384,8 +397,7 @@ class _Doctor:
     def app_path(capture_plist: dict[str, Any] | None) -> Path | None:
         if capture_plist is None:
             return None
-        args = capture_plist.get("ProgramArguments") or []
-        m = _BUNDLE_EXE.fullmatch(str(args[0])) if args else None
+        m = _BUNDLE_EXE.fullmatch(_launched(capture_plist))
         return Path(m[1]) if m else None
 
     def identity(self, app: Path) -> bool:
@@ -653,3 +665,33 @@ class _Doctor:
             )
         else:
             self.add("secure_input", Status.OK, "off")
+
+
+def _launched(doc: Mapping[str, Any]) -> str:
+    """The executable launchd starts: ``Program`` when set (pyxis), else ``ProgramArguments[0]``."""
+    if program := doc.get("Program"):
+        return str(program)
+    args = doc.get("ProgramArguments") or []
+    return str(args[0]) if args else ""
+
+
+def _command(doc: Mapping[str, Any]) -> tuple[list[str], str]:
+    """The command an agent runs, and a problem if it cannot be read. A pyxis launcher in
+    ``Program`` always wins: it execs its app's ``CygnusLaunch`` arguments, whatever
+    ``ProgramArguments`` says."""
+    program = str(doc.get("Program") or "")
+    m = _LAUNCHER.fullmatch(program)
+    if m is None:
+        if args := doc.get("ProgramArguments"):
+            return [str(a) for a in args], ""
+        return ([program] if program else []), ""
+    info = Path(m[1]) / "Contents" / "Info.plist"
+    try:
+        with info.open("rb") as f:
+            launch = plistlib.load(f).get("CygnusLaunch") or {}
+        args = launch.get("arguments") if isinstance(launch, dict) else None
+    except Exception as exc:
+        return [], f"{info}: unreadable ({type(exc).__name__}), so no CygnusLaunch arguments"
+    if not isinstance(args, list) or not args:
+        return [], f"{info}: no CygnusLaunch arguments (reinstall it with pyxis)"
+    return [str(a) for a in args], ""

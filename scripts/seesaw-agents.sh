@@ -48,8 +48,15 @@
 # uninstall: bootout the agents and remove their plists. The app, the venv, the model,
 # capture.toml and the logs stay (listed at the end).
 #
+# pyxis (packaging/pyxis/*.pyxis.toml) can own a plist instead: it wraps gate and sidecar in a
+# signed launcher app, names the capture bundle, and locks the plist (chflags uchg). A plist
+# with AssociatedBundleIdentifiers is pyxis's: install never writes it (options that would
+# change it, such as --enable-capture-autostart, go in its manifest: install refuses them,
+# exit 2), but --load still boots it out and in again, so the agent runs the new venv or app. Removing one (uninstall,
+# --no-second-opinion) refuses up front (exit 2, nothing changed): `pyxis uninstall` first.
+#
 # --dry-run prints every command that would change something, and changes nothing.
-# Tools come from PATH (launchctl, uv, ditto, codesign, mv), so tests can stub them.
+# Tools come from PATH (launchctl, uv, ditto, codesign, mv, plutil), so tests can stub them.
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true # bash 5.2: & in a replacement stays literal
 
@@ -60,6 +67,7 @@ APP_NAME="SeeSaw Capture"
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 LAUNCHD_SRC="$ROOT/packaging/launchd"
+PYXIS_SRC="$ROOT/packaging/pyxis"
 SUPPORT="$HOME/Library/Application Support/SeeSaw"
 LOG_DIR="$HOME/Library/Logs/SeeSaw"
 VENV="$SUPPORT/venv"
@@ -222,6 +230,88 @@ fetch_model() {
   fi
 }
 
+# True if pyxis wrote this plist (it marks every one with AssociatedBundleIdentifiers).
+pyxis_owned() {
+  [ -f "$AGENTS/$1.plist" ] && grep -q AssociatedBundleIdentifiers "$AGENTS/$1.plist"
+}
+
+pyxis_manifest() {
+  echo "$PYXIS_SRC/seesaw-${1##*.}.pyxis.toml"
+}
+
+# Refuse (exit 2) before anything changes if pyxis owns any of these labels' plists.
+refuse_pyxis_owned() {
+  local label owned=""
+  for label in "$@"; do
+    if pyxis_owned "$label"; then owned="$owned $label"; fi
+  done
+  [ -n "$owned" ] || return 0
+  echo "seesaw-agents: pyxis owns the plist of:$owned; this would remove it. Take it out" >&2
+  echo "  with pyxis first, from ~/services/pyxis:" >&2
+  for label in $owned; do
+    echo "  deno task pyxis uninstall $(printf '%q' "$(pyxis_manifest "$label")") --restore" >&2
+  done
+  exit 2
+}
+
+# An owned plist as XML, and for a pyxis launcher its app's Info.plist too (CygnusLaunch
+# holds the arguments). plutil converts, so a binary plist reads the same.
+plist_xml() {
+  plutil -convert xml1 -o - -- "$1" 2>/dev/null || die "$1: not a plist plutil can read"
+}
+
+owned_text() {
+  local plist="$AGENTS/$1.plist" text program info
+  text=$(plist_xml "$plist")
+  printf '%s\n' "$text"
+  # No Program (a hand-edited plist): not a launcher, so the plist alone is compared.
+  program=$(grep -A1 '<key>Program</key>' <<<"$text" | sed -n 's:.*<string>\(.*\)</string>.*:\1:p' || true)
+  case "$program" in
+  */Contents/MacOS/cygnus-launcher)
+    info="${program%/MacOS/cygnus-launcher}/Info.plist"
+    [ -f "$info" ] || die "$1: its pyxis launcher app has no Info.plist ($info); reinstall it with pyxis"
+    plist_xml "$info"
+    ;;
+  esac
+}
+
+# An option that would change a plist pyxis owns is never ignored: refuse (exit 2) up front
+# and name the manifest field to change instead.
+refuse_owned_drift() {
+  local problems="" text asks=0
+  if pyxis_owned "$GATE_LABEL"; then
+    text=$(owned_text "$GATE_LABEL")
+    if grep -q SEESAW_GATE_SECOND_OPINION <<<"$text"; then asks=1; fi
+    if [ "$SECOND_OPINION" = 0 ] && [ "$asks" = 1 ]; then
+      problems="$problems  --no-second-opinion: remove SEESAW_GATE_SECOND_OPINION from [launchd.environment] in $(pyxis_manifest "$GATE_LABEL")\n"
+    elif [ "$SECOND_OPINION" = 1 ] && [ "$asks" = 0 ]; then
+      problems="$problems  the second opinion is on, but the gate does not ask: add SEESAW_GATE_SECOND_OPINION = \"shadow\" to [launchd.environment] in $(pyxis_manifest "$GATE_LABEL"), or pass --no-second-opinion\n"
+    fi
+    if ! grep -qF "<string>$FNOX</string>" <<<"$text"; then
+      problems="$problems  --fnox $FNOX: set it in [app] arguments in $(pyxis_manifest "$GATE_LABEL")\n"
+    fi
+  fi
+  if [ "$SECOND_OPINION" = 1 ] && pyxis_owned "$SIDECAR_LABEL"; then
+    text=$(owned_text "$SIDECAR_LABEL")
+    if ! grep -qF "<string>$LLAMA_SERVER</string>" <<<"$text"; then
+      problems="$problems  --llama-server $LLAMA_SERVER: set it in [app] arguments in $(pyxis_manifest "$SIDECAR_LABEL")\n"
+    fi
+  fi
+  if pyxis_owned "$CAPTURE_LABEL"; then
+    local has=0
+    text=$(plist_xml "$AGENTS/$CAPTURE_LABEL.plist")
+    if grep -q '<true/>' <<<"$(grep -A1 '<key>RunAtLoad</key>' <<<"$text")"; then has=1; fi
+    if [ "$AUTOSTART" != "$has" ]; then
+      problems="$problems  capture autostart: run_at_load and keep_alive in $(pyxis_manifest "$CAPTURE_LABEL") say $([ "$has" = 1 ] && echo on || echo off); pass --enable-capture-autostart only if on\n"
+    fi
+  fi
+  [ -n "$problems" ] || return 0
+  echo "seesaw-agents: these options would change plists pyxis owns, which install never writes:" >&2
+  printf '%b' "$problems" >&2
+  echo "  Change the manifest, then pyxis install it (claude.pyxis, with the owner's OK)." >&2
+  exit 2
+}
+
 # bootout (if loaded) and remove the plist.
 remove_agent() {
   if is_loaded "$1"; then
@@ -277,12 +367,20 @@ install_app() {
 }
 
 install_plist() {
-  local label="$1" template="$2" staging="$3"
-  render "$template" "$staging/$label.plist"
+  local label="$1" template="$2" staging="$3" owned=0
+  if pyxis_owned "$label"; then
+    owned=1
+    echo "seesaw-agents: $label: plist left as pyxis wrote it; it is set by"
+    echo "  $(pyxis_manifest "$label")"
+  else
+    render "$template" "$staging/$label.plist"
+  fi
   if [ "$LOAD" = 1 ] && is_loaded "$label" && ! stopped "$label"; then
     bootout "$label"
   fi
-  run install -m 644 "$staging/$label.plist" "$AGENTS/$label.plist"
+  if [ "$owned" = 0 ]; then
+    run install -m 644 "$staging/$label.plist" "$AGENTS/$label.plist"
+  fi
   if [ "$LOAD" = 1 ]; then
     run launchctl bootstrap "$DOMAIN" "$AGENTS/$label.plist"
   fi
@@ -300,6 +398,10 @@ on_exit() {
 # --no-second-opinion stops a loaded sidecar, and only --load tells the gate.
 # Checked first, so a refusal changes nothing.
 refuse_unsafe_stops() {
+  if [ "$SECOND_OPINION" = 0 ]; then
+    refuse_pyxis_owned "$SIDECAR_LABEL"
+  fi
+  refuse_owned_drift
   if venv_needs_recreate; then
     VENV_RECREATE=1
   fi
@@ -388,6 +490,7 @@ cmd_install() {
 }
 
 cmd_uninstall() {
+  refuse_pyxis_owned "$CAPTURE_LABEL" "$GATE_LABEL" "$SIDECAR_LABEL"
   for label in "$CAPTURE_LABEL" "$GATE_LABEL" "$SIDECAR_LABEL"; do
     remove_agent "$label"
   done
@@ -398,6 +501,7 @@ cmd_status() {
   for label in "$GATE_LABEL" "$CAPTURE_LABEL" "$SIDECAR_LABEL"; do
     echo "== $label"
     if [ -e "$AGENTS/$label.plist" ]; then echo "plist: $AGENTS/$label.plist"; else echo "plist: missing"; fi
+    if pyxis_owned "$label"; then echo "owned by pyxis: $(pyxis_manifest "$label")"; fi
     if is_loaded "$label"; then
       launchctl print "$DOMAIN/$label" | grep -E '^\s*(state|pid|runs|last exit code) =' || true
     else

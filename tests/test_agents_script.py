@@ -98,6 +98,13 @@ MV = (
     + 'exec /bin/mv "$@"\n'
 )
 CODESIGN = STUB + 'exit "${FAKE_CODESIGN_EXIT:-0}"\n'
+# plutil -convert xml1 -o - -- FILE, as on macOS (CI has no plutil): binary or XML in, XML out.
+PLUTIL = (
+    f"#!{sys.executable}\n"
+    "import plistlib, sys\n"
+    "with open(sys.argv[-1], 'rb') as f:\n"
+    "    sys.stdout.buffer.write(plistlib.dumps(plistlib.load(f)))\n"
+)
 
 
 @dataclass
@@ -197,6 +204,7 @@ def rig(tmp_path: Path) -> Rig:
         ("ditto", DITTO),
         ("codesign", CODESIGN),
         ("mv", MV),
+        ("plutil", PLUTIL),
     ):
         _stub(bin_dir, name, body)
     # The venv's seesaw (uv is a stub, so it builds nothing): the real CLI, this interpreter;
@@ -837,3 +845,141 @@ def test_every_command_it_prints_survives_a_pasted_path(rig: Rig) -> None:
             check=True,
         ).stdout
         assert word == first
+
+
+# --- plists owned by pyxis (packaging/pyxis) ---------------------------------------------------
+
+
+def _pyxis(rig: Rig, *labels: str) -> dict[str, bytes]:
+    """Rewrite installed plists as `pyxis install` does; their bytes, to check nothing writes."""
+    out = {}
+    for label in labels:
+        doc = rig.plist(label)
+        doc["Program"] = doc.pop("ProgramArguments")[0]
+        doc["AssociatedBundleIdentifiers"] = [label]
+        path = rig.agents / f"{label}.plist"
+        path.write_bytes(plistlib.dumps(doc))
+        out[label] = path.read_bytes()
+    return out
+
+
+def test_a_plist_pyxis_owns_is_not_rewritten_but_load_still_restarts_it(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    owned = _pyxis(rig, GATE, CAPTURE)
+    done = _install(rig, "--load", loaded=f"{GATE} {CAPTURE} {SIDECAR}")
+    assert done.returncode == 0, done.stderr
+    assert {label: (rig.agents / f"{label}.plist").read_bytes() for label in owned} == owned
+    assert "AssociatedBundleIdentifiers" not in rig.plist(SIDECAR)  # not pyxis's: rendered
+    domain = f"gui/{os.getuid()}"
+    assert rig.lines("launchctl") == [
+        f"launchctl bootout {domain}/{SIDECAR}",
+        f"launchctl bootstrap {domain} {rig.agents}/{SIDECAR}.plist",
+        f"launchctl bootout {domain}/{GATE}",
+        f"launchctl bootstrap {domain} {rig.agents}/{GATE}.plist",
+        f"launchctl bootout {domain}/{CAPTURE}",
+        f"launchctl bootstrap {domain} {rig.agents}/{CAPTURE}.plist",
+    ]
+    assert "packaging/pyxis/seesaw-gate.pyxis.toml" in done.stdout
+    assert "packaging/pyxis/seesaw-capture.pyxis.toml" in done.stdout
+
+
+@pytest.mark.parametrize(
+    ("args", "label"),
+    [(("uninstall",), CAPTURE), (("install", "--no-second-opinion", "--load"), SIDECAR)],
+)
+def test_removing_an_agent_pyxis_owns_refuses_before_changing_anything(
+    rig: Rig, args: tuple[str, ...], label: str
+) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    _pyxis(rig, label)
+    rig.log.unlink()
+    before = _tree(rig.home)
+    tools = ("--fnox", rig.env["FNOX_ARG"]) if args[0] == "install" else ()
+    done = rig.run(*args, *tools, loaded=f"{GATE} {CAPTURE} {SIDECAR}")
+    assert done.returncode == 2
+    assert "pyxis uninstall" in done.stderr
+    assert label in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+
+
+@pytest.mark.parametrize(
+    ("first", "owned", "again", "named"),
+    [
+        ((), GATE, ("--no-second-opinion", "--load"), "SEESAW_GATE_SECOND_OPINION"),
+        (("--enable-capture-autostart",), CAPTURE, (), "run_at_load"),
+        ((), CAPTURE, ("--enable-capture-autostart",), "run_at_load"),
+        ((), GATE, ("--fnox", "/opt/other/fnox"), "--fnox"),
+        (("--no-second-opinion",), GATE, (), "SEESAW_GATE_SECOND_OPINION"),
+    ],
+)
+def test_an_option_that_would_change_a_plist_pyxis_owns_refuses(
+    rig: Rig, first: tuple[str, ...], owned: str, again: tuple[str, ...], named: str
+) -> None:
+    """PR #82 review: never ignore an option silently; it belongs in the manifest."""
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig, *first).returncode == 0
+    _pyxis(rig, owned)
+    rig.log.unlink()
+    before = _tree(rig.home)
+    done = _install(rig, *again)
+    assert done.returncode == 2, done.stdout
+    assert named in done.stderr
+    assert f"seesaw-{owned.rsplit('.', 1)[1]}.pyxis.toml" in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []
+
+
+def _launcher(rig: Rig, label: str, *, binary: bool) -> Path:
+    """Owned as pyxis wrap mode installs it: Program is a launcher whose app holds the
+    arguments; the Info.plist binary or XML. Returns that Info.plist."""
+    doc = rig.plist(label)
+    app = rig.home / "Applications" / "Cygnus" / f"{label}.app"
+    launcher = app / "Contents" / "MacOS" / "cygnus-launcher"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text("")
+    info = app / "Contents" / "Info.plist"
+    fmt = plistlib.FMT_BINARY if binary else plistlib.FMT_XML
+    launch = {
+        "CFBundleIdentifier": label,
+        "CygnusLaunch": {"arguments": doc.pop("ProgramArguments")},
+    }
+    info.write_bytes(plistlib.dumps(launch, fmt=fmt))
+    doc |= {"Program": str(launcher), "AssociatedBundleIdentifiers": [label]}
+    (rig.agents / f"{label}.plist").write_bytes(plistlib.dumps(doc))
+    return info
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_a_launcher_app_holds_the_arguments_install_compares(rig: Rig, binary: bool) -> None:
+    """PR #82 review: the launcher's Info.plist is read through plutil, binary or XML."""
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    _launcher(rig, GATE, binary=binary)
+    _launcher(rig, SIDECAR, binary=binary)
+    assert _install(rig).returncode == 0
+    done = _install(rig, "--fnox", "/opt/other/fnox")
+    assert done.returncode == 2
+    assert "--fnox /opt/other/fnox" in done.stderr
+
+
+def test_a_launcher_app_without_its_info_plist_says_so(rig: Rig) -> None:
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    _launcher(rig, GATE, binary=False).unlink()
+    done = _install(rig)
+    assert done.returncode != 0
+    assert "launcher app has no Info.plist" in done.stderr
+
+
+def test_an_owned_plist_without_program_is_compared_not_a_silent_exit(rig: Rig) -> None:
+    """PR #82 review: AssociatedBundleIdentifiers with ProgramArguments only (hand-edited)."""
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig).returncode == 0
+    doc = rig.plist(GATE) | {"AssociatedBundleIdentifiers": [GATE]}
+    (rig.agents / f"{GATE}.plist").write_bytes(plistlib.dumps(doc))
+    done = _install(rig)
+    assert done.returncode == 0, done.stderr
+    assert "AssociatedBundleIdentifiers" in rig.plist(GATE)  # left as it was

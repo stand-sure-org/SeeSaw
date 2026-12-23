@@ -1,0 +1,24 @@
+# Imported by `pyxis import` from the live com.standsure.seesaw.capture plist.
+
+[app]
+id = "com.standsure.seesaw.capture"
+bundle = "~/Applications/SeeSaw Capture.app"   # built and signed by scripts/build-capture-app.sh
+team = "WYDW5YU7D6"
+
+[launchd]
+label = "com.standsure.seesaw.capture"
+working_directory = "/"
+log_path = "~/Library/Logs/SeeSaw/capture.stderr.log"
+run_at_load = true
+throttle_interval = 10
+process_type = "Interactive"
+umask = 63
+exit_timeout = 30
+limit_load_to_session_type = "Aqua"
+
+[launchd.keep_alive]
+crashed = true
+
+[launchd.environment]
+SEESAW_LOG_FILE = "~/Library/Logs/SeeSaw/capture.log"
+

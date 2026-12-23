@@ -965,3 +965,21 @@ def test_capture_wrapped_instead_of_named_is_red(rig: Rig) -> None:
     check = by_name(rig.run())["launchd.capture"]
     assert check.status is Status.FAIL
     assert "bundle executable" in check.detail
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        plistlib.dumps({"CygnusLaunch": "not a table"}),
+        plistlib.dumps({"CygnusLaunch": {"arguments": []}}),
+        plistlib.dumps({"CygnusLaunch": {"arguments": "seesaw gate"}}),
+        b"not a plist",
+    ],
+)
+def test_a_launcher_without_usable_arguments_is_red(rig: Rig, info: bytes) -> None:
+    pyxis(rig, "com.standsure.seesaw.gate")
+    app = rig.home / "Applications" / "Cygnus" / "com.standsure.seesaw.gate.app"
+    (app / "Contents" / "Info.plist").write_bytes(info)
+    check = by_name(rig.run())["launchd.gate"]
+    assert check.status is Status.FAIL
+    assert "CygnusLaunch" in check.detail

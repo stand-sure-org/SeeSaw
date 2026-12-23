@@ -895,3 +895,29 @@ def test_removing_an_agent_pyxis_owns_refuses_before_changing_anything(
     assert label in done.stderr
     assert _tree(rig.home) == before
     assert rig.launchctl_changes() == []
+
+
+@pytest.mark.parametrize(
+    ("first", "owned", "again", "named"),
+    [
+        ((), GATE, ("--no-second-opinion", "--load"), "SEESAW_GATE_SECOND_OPINION"),
+        (("--enable-capture-autostart",), CAPTURE, (), "run_at_load"),
+        ((), CAPTURE, ("--enable-capture-autostart",), "run_at_load"),
+        ((), GATE, ("--fnox", "/opt/other/fnox"), "--fnox"),
+    ],
+)
+def test_an_option_that_would_change_a_plist_pyxis_owns_refuses(
+    rig: Rig, first: tuple[str, ...], owned: str, again: tuple[str, ...], named: str
+) -> None:
+    """PR #82 review: never ignore an option silently; it belongs in the manifest."""
+    rig.fake_app(rig.home / "Applications")
+    assert _install(rig, *first).returncode == 0
+    _pyxis(rig, owned)
+    rig.log.unlink()
+    before = _tree(rig.home)
+    done = _install(rig, *again)
+    assert done.returncode == 2, done.stdout
+    assert named in done.stderr
+    assert f"seesaw-{owned.rsplit('.', 1)[1]}.pyxis.toml" in done.stderr
+    assert _tree(rig.home) == before
+    assert rig.launchctl_changes() == []

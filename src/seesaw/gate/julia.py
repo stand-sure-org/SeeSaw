@@ -28,7 +28,13 @@ from seesaw.gate.questions import Answer, GateState, Question
 
 METHOD = "julia-1"
 TEXT_MAX = 4000
-"""Characters of event text sent as state (about 1,000 tokens; the model's limit is 8,192)."""
+"""Characters of event text sent as state (about 1,000 tokens of English; the limit is 8,192)."""
+STATE_BYTES_MAX = 7168
+"""UTF-8 bytes of the state as sent. Its tokenizer is byte-level BPE, so tokens <= bytes: this
+leaves about 1,000 of the sidecar's 8,192-token batch for a question. Characters do not bound
+tokens: 4,000 CJK characters were 8,549 (measured 2026-12-23)."""
+WINDOW_BYTES = {"title": 512, "document": 512, "url": 1024}
+"""Over budget, the window fields are cut to these shares first, so the text keeps the rest."""
 REV = "~rev"
 NOUL_OPTIONS = ("action_needed", "no_action")
 
@@ -67,10 +73,10 @@ class CallStats:
 
 
 def render_state(state: GateState) -> dict[str, Any]:
-    """The event as Julia's ``state`` object (DESIGN 5)."""
+    """The event as Julia's ``state`` object (DESIGN 5), cut to ``STATE_BYTES_MAX``."""
     ev = state.event
     text = ev.text.value if ev.text else ""
-    return {
+    rendered = {
         "app": ev.app.name,
         "bundle_id": ev.app.bundle_id,
         "adapter": ev.adapter.id,
@@ -84,6 +90,41 @@ def render_state(state: GateState) -> dict[str, Any]:
         "window_changed": state.window_changed,
         "text_changed": state.text_changed,
     }
+    return _fit(rendered)
+
+
+def _size(rendered: Mapping[str, Any]) -> int:
+    return len(json.dumps(rendered, ensure_ascii=False).encode())
+
+
+def _fit(rendered: dict[str, Any]) -> dict[str, Any]:
+    """Over budget: the window fields to their shares, then the tail of the text, then the
+    window fields again. Each cut keeps the share of a value's bytes that its JSON can keep
+    (escapes make the two differ), and always drops something, so the loops end."""
+    if _size(rendered) <= STATE_BYTES_MAX:
+        return rendered
+    text = rendered["text"]
+    for key, share in WINDOW_BYTES.items():
+        if rendered[key]:
+            rendered[key] = _cut(rendered[key], share)
+    for key in ("text", *WINDOW_BYTES):
+        while (over := _size(rendered) - STATE_BYTES_MAX) > 0 and rendered[key]:
+            rendered[key] = _shrink(rendered[key], over)
+    if rendered["text"] != text:
+        rendered["text_truncated"] = True
+    return rendered
+
+
+def _cut(value: str, nbytes: int) -> str:
+    return value.encode()[: max(0, nbytes)].decode(errors="ignore")
+
+
+def _shrink(value: str, over: int) -> str:
+    """``value`` less about ``over`` bytes of its JSON."""
+    raw = len(value.encode())
+    sent = len(json.dumps(value, ensure_ascii=False).encode()) - 2  # without the quotes
+    keep = raw * max(0, sent - over) // sent
+    return _cut(value, min(keep, raw - 1))
 
 
 class JuliaAnswerer:

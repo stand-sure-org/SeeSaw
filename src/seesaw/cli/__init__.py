@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import random
 import sys
 from collections.abc import Sequence
 
@@ -246,6 +247,7 @@ def _second_opinion(
     show_marked: bool = False,
     limit: int = 20,
     url: str | None = None,
+    shuffle: bool = False,
 ) -> int:
     """julia-eval DESIGN 9.6. ``review`` reads payloads as seesaw-consumer (get only)."""
     import time
@@ -297,7 +299,13 @@ def _second_opinion(
     async def show() -> str:
         async with kv.open_payloads(url, CONSUMER, password) as payloads:
             return await review.render_review(
-                lines, marks, payloads, now_ms=now_ms, show_marked=show_marked, limit=limit
+                lines,
+                marks,
+                payloads,
+                now_ms=now_ms,
+                show_marked=show_marked,
+                limit=limit,
+                rng=random.Random() if shuffle else None,  # noqa: S311 (an order, not a secret)
             )
 
     try:
@@ -408,6 +416,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     rv.add_argument("--all", action="store_true", help="also list the ones already marked")
     rv.add_argument("--limit", type=_positive, default=20, help="how many to show (default 20)")
     rv.add_argument(
+        "--shuffle",
+        action="store_true",
+        help="random order, so one session samples across apps instead of one burst",
+    )
+    rv.add_argument(
         "--url", default=None, help="NATS URL (default: $SEESAW_NATS_URL, then [nats] url)"
     )
     mk = steps.add_parser("mark", help="record which label was right for one disagreement")
@@ -423,6 +436,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             show_marked=getattr(args, "all", False),
             limit=getattr(args, "limit", 20),
             url=getattr(args, "url", None),
+            shuffle=getattr(args, "shuffle", False),
         )
     if args.command == "sidecar":
         return _sidecar(args.action, getattr(args, "llama_server", None))

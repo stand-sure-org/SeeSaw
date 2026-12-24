@@ -26,6 +26,7 @@ from seesaw.review import (
     read_marks,
     render_review,
     summarize,
+    wilson,
 )
 
 HOUR_MS = 3_600_000
@@ -224,6 +225,22 @@ async def test_review_lists_the_oldest_first_and_skips_marked_ones() -> None:
     assert "B  marked rules" in everything
 
 
+async def test_review_can_shuffle_so_a_session_is_not_one_burst() -> None:
+    import random
+
+    lines = [line(f"E{i}") for i in range(30)]
+    store = Payloads({f"E{i}": payload(f"E{i}") for i in range(30)})
+    plain = await render_review(lines, {}, store, now_ms=NOW_MS, limit=5)
+    seeded = random.Random(7)  # noqa: S311 (an order, not a secret)
+    mixed = await render_review(lines, {}, store, now_ms=NOW_MS, limit=5, rng=seeded)
+    seeded = random.Random(7)  # noqa: S311
+    again = await render_review(lines, {}, store, now_ms=NOW_MS, limit=5, rng=seeded)
+    assert mixed == again
+    assert mixed != plain
+    assert mixed.count("seesaw second-opinion mark ") == 5
+    assert "25 more with text" in mixed
+
+
 async def test_review_stops_at_the_limit_and_says_how_many_are_left() -> None:
     lines = [line(f"E{i}") for i in range(5)]
     store = Payloads({f"E{i}": payload(f"E{i}") for i in range(5)})
@@ -327,6 +344,48 @@ def test_summary_tests_rules_against_model_and_reports_both_useful_apart() -> No
     assert "rules right 1, model right 9, both useful 2, neither 1" in out
     assert f"McNemar (exact): p = {2 * 11 / 1024:.3f}" in out
     assert "too few" not in out
+
+
+def test_wilson_interval_matches_the_textbook() -> None:
+    lo, hi = wilson(9, 15)
+    assert (round(lo, 3), round(hi, 3)) == (0.357, 0.802)
+    assert wilson(0, 0) == (0.0, 1.0)
+
+
+def test_summary_gives_the_case_for_on_with_its_interval() -> None:
+    # Model right + both useful, over all marks: how often the second label earns its place.
+    from seesaw.review import Mark
+
+    verdicts = ["model"] * 3 + ["both"] * 6 + ["rules"] * 5 + ["neither"]
+    marks = {f"K{i}": Mark(f"K{i}", v, "prose", "code", NOW_MS) for i, v in enumerate(verdicts)}
+    out = summarize([], marks)
+    assert "second label useful (model right or both useful): 9 of 15 (60%), 95% CI 36-80%" in out
+
+
+def test_summary_counts_marks_by_app_so_one_app_cannot_hide() -> None:
+    from seesaw.review import Mark
+
+    snagit = "com.TechSmith.Snagit"
+    lines = [line("S1", bundle_id=snagit), line("S2", bundle_id=snagit)]
+    lines.append(line("T1", bundle_id="abnerworks.Typora"))
+    marks = {
+        "S1": Mark("S1", "rules", "prose", "other", NOW_MS),
+        "S2": Mark("S2", "rules", "prose", "other", NOW_MS),
+        "T1": Mark("T1", "both", "prose", "code", NOW_MS),
+        "GONE": Mark("GONE", "model", "prose", "code", NOW_MS),
+    }
+    out = summarize(lines, marks)
+    assert "marks by app:" in out
+    assert "  com.TechSmith.Snagit 2: rules 2" in out
+    assert "  abnerworks.Typora 1: both 1" in out
+    assert "  (not in the log) 1: model 1" in out
+    assert out.index("com.TechSmith.Snagit") < out.index("abnerworks.Typora")
+
+
+def test_summary_counts_answers_inside_the_on_deadline() -> None:
+    lines = [line("A", ms=12.0), line("B", ms=40.0), line("C", ms=41.0), line("D", ms=900.0)]
+    out = summarize(lines, {})
+    assert "inside the on deadline (40 ms): 2 of 4 answered (50%)" in out
 
 
 def test_summary_with_few_marks_says_it_is_too_early() -> None:

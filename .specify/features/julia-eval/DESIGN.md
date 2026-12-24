@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.14 (inputs fit the batch)
-**Date:** 2026-12-23
-**Changes:** v0.14: the shadow log showed 10 of 495 questions refused as too large (up to 2,801 tokens against a 2,048 batch); the sidecar runs at `-b 8192 -ub 8192` and the gate cuts the state to 7,168 UTF-8 bytes (sections 5 and 9.3.1). v0.13: the shadow log records each event's app process, whether its window changed, and the rules' label of the previous kept event of that process; `summary` counts how often that label matched the rules, the model and the owner's marks (9.4, 9.7). Nothing decides on it. v0.12: Gemini Decision 2 as an offline reference on the synthetic set only (`labelled_eval.py --reference gemini`, 9.8): labels 97% against Julia's 32-40%, so the label wording is not what fails; disposition is gate policy; two sharper `actionable` wordings helped the reference and hurt Julia, so `CRITERIA` is unchanged. v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Version:** 0.15 (the case for on, measured)
+**Date:** 2026-12-24
+**Changes:** v0.15: `summary` adds the share of answers inside the `on` deadline, the second label's usefulness (model right or both useful, over all marks) with a 95% Wilson interval, and marks by app; `review --shuffle` samples across bursts (9.6.1). v0.14: the shadow log showed 10 of 495 questions refused as too large (up to 2,801 tokens against a 2,048 batch); the sidecar runs at `-b 8192 -ub 8192` and the gate cuts the state to 7,168 UTF-8 bytes (sections 5 and 9.3.1). v0.13: the shadow log records each event's app process, whether its window changed, and the rules' label of the previous kept event of that process; `summary` counts how often that label matched the rules, the model and the owner's marks (9.4, 9.7). Nothing decides on it. v0.12: Gemini Decision 2 as an offline reference on the synthetic set only (`labelled_eval.py --reference gemini`, 9.8): labels 97% against Julia's 32-40%, so the label wording is not what fails; disposition is gate policy; two sharper `actionable` wordings helped the reference and hurt Julia, so `CRITERIA` is unchanged. v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -421,6 +421,20 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   labels, time; never text. A later mark for the same event replaces the earlier one on
   reading. The name is not a daily file's, so the 30-day prune keeps it, and the summary counts
   verdicts whose log lines have gone.
+
+- **The case for `on`, measured (v0.15).** McNemar counts only the marks where one side was
+  right, and so says nothing about `both`. `summary` therefore also prints:
+  - the second label's usefulness, (model right + both useful) over all marks, with a 95%
+    Wilson interval (15 marks on 2026-12-24: 9, 60%, CI 36-80%). This is a share of
+    *disagreements*; of all answered events it is about that times the disagreement rate;
+  - the share of answered calls inside the `on` deadline (40 ms): 50% on 2026-12-24. It is a
+    ceiling, since in `on` time queued behind another call counts too. A useful label that
+    misses the deadline is not published, so this halves the value of `on` as it stands;
+  - marks by app, because captures come in bursts: 3 of the first 5 "rules right" were one
+    app, and marks in one burst are not independent.
+  `review --shuffle` lists the disagreements that still have text in random order, so one
+  session samples across apps. Log order stays the default, because neighbouring events can
+  help in judging one.
 
 ### 9.7 Later (not in S1-S4)
 - **Markov prior (O10):** the previous event from the same source (bundle, window) as a

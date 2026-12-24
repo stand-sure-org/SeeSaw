@@ -319,7 +319,8 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
     are left for a question. Over budget, title and document are cut to 512 bytes and the URL to
     1,024, then the text's tail (which sets `text_truncated`), then the window fields again.
     ASCII text of 4,000 characters is never cut. Measured on this M5 Max: worst cases 0.6-0.9
-    s for all six sequences (inside the 2 s timeout); about 900 MB resident against 180 MB.
+    s for all six sequences idle, 2.2-2.9 s under load (load average 7), so the call timeout is 5 s
+    (was 2 s); about 900 MB resident against 180 MB.
 - **LaunchAgent** `com.standsure.seesaw.sidecar`: no fnox, no environment, RunAtLoad,
   `KeepAlive {Crashed: true}`, so a wrong hash, a missing `llama-server` or a taken port stays
   stopped instead of restarting every 10 s. `llama-server` is an absolute path in the plist

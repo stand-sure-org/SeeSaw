@@ -60,9 +60,10 @@ SECOND_OPINION = EVENTS.define(3027, "gate_second_opinion", logging.INFO, "secon
 SECOND_OPINION_DIR = "second-opinion"
 """Under ``support_dir()`` (julia-eval DESIGN 9.4)."""
 
-SECOND_OPINION_CALL_TIMEOUT_S = 2.0
+SECOND_OPINION_CALL_TIMEOUT_S = 5.0
 """Socket timeout of one model call. Longer than any ``on`` deadline: the worker, not the gate,
-waits it out, so a slow model's true latency is seen (julia-eval DESIGN 9.5)."""
+waits it out, so a slow model's true latency is seen (julia-eval DESIGN 9.5). 5 s: at -ub 8192
+the densest states (4,000 CJK or hex characters) took 2.2-2.9 s under load (2026-12-24)."""
 INITIAL_CONNECT_ATTEMPTS = 2
 """Fail fast at start (launchd restarts the gate); once connected, reconnect forever: a NATS
 restart can take over a minute (DESIGN 9.5 measured 68 s)."""

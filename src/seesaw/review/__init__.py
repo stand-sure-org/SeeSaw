@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import random
 import stat
 from collections import Counter
 from collections.abc import Mapping, Sequence
@@ -22,6 +23,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol, get_args
 
+from seesaw.gate.second import DEADLINE_S
 from seesaw.nats.topology import TOPOLOGY
 from seesaw.settings import support_dir
 
@@ -133,9 +135,14 @@ async def render_review(
     now_ms: int,
     show_marked: bool = False,
     limit: int = LIMIT,
+    rng: random.Random | None = None,
 ) -> str:
-    """The disagreements with text, oldest first, each with the command that marks it."""
+    """The disagreements with text, oldest first, each with the command that marks it. With
+    ``rng``, in random order: captures come in bursts from one app, so a session read in log
+    order judges one burst, and its marks are not independent."""
     todo = [x for x in disagreements(lines) if show_marked or x["raw_id"] not in marks]
+    if rng is not None:
+        rng.shuffle(todo)
     if not todo:
         return "No disagreements to review.\n"
     shown: list[str] = []
@@ -206,6 +213,16 @@ def mcnemar_p(b: int, c: int) -> float:
     return min(1.0, 2 * tail)
 
 
+def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """Wilson score interval of ``k`` of ``n`` (95% at the default ``z``)."""
+    if n == 0:
+        return 0.0, 1.0
+    p = k / n
+    centre = (p + z * z / (2 * n)) / (1 + z * z / n)
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / (1 + z * z / n)
+    return max(0.0, centre - half), min(1.0, centre + half)
+
+
 def _percentile(values: Sequence[float], q: float) -> float:
     ordered = sorted(values)
     return ordered[max(0, math.ceil(q * len(ordered)) - 1)]
@@ -224,6 +241,13 @@ def summarize(lines: Sequence[Mapping[str, Any]], marks: Mapping[str, Mark]) -> 
         out.append(
             f"latency p50 {_percentile(ms, 0.5):.1f} ms, p95 {_percentile(ms, 0.95):.1f} ms, "
             f"max {max(ms):.1f} ms (Julia 1 measured {REFERENCE_P50_MS} ms p50)"
+        )
+        # The call alone: in on, time queued behind another call counts too, so this is a ceiling.
+        deadline_ms = DEADLINE_S * 1000
+        inside = sum(1 for m in ms if m <= deadline_ms)
+        out.append(
+            f"inside the on deadline ({deadline_ms:.0f} ms): {inside} of {len(ms)} answered "
+            f"({round(100 * inside / len(ms))}%)"
         )
     else:
         out.append("no answers yet")
@@ -244,8 +268,29 @@ def summarize(lines: Sequence[Mapping[str, Any]], marks: Mapping[str, Mark]) -> 
         test += f"; too few to decide (under {MIN_DISCORDANT})"
     out.append(test)
     out.append("both useful is the case for on, whatever the test says (DESIGN 9.6)")
+    if marks:
+        useful = v["model"] + v["both"]
+        lo, hi = wilson(useful, len(marks))
+        out.append(
+            f"second label useful (model right or both useful): {useful} of {len(marks)} "
+            f"({round(100 * useful / len(marks))}%), 95% CI {round(100 * lo)}-{round(100 * hi)}%"
+        )
+        out.extend(_by_app(lines, marks))
     out.extend(_previous(lines, marks))
     return "\n".join(out) + "\n"
+
+
+def _by_app(lines: Sequence[Mapping[str, Any]], marks: Mapping[str, Mark]) -> list[str]:
+    """Marks per app, most first: one bursty app can carry a small sample."""
+    app = {x["raw_id"]: x.get("bundle_id") or "(no app)" for x in lines}
+    per: dict[str, Counter[str]] = {}
+    for m in marks.values():
+        per.setdefault(app.get(m.raw_id, "(not in the log)"), Counter())[m.verdict] += 1
+    out = ["marks by app:"]
+    for name, c in sorted(per.items(), key=lambda kv: (-sum(kv[1].values()), kv[0])):
+        parts = ", ".join(f"{v} {c[v]}" for v in VERDICTS if c[v])
+        out.append(f"  {name} {sum(c.values())}: {parts}")
+    return out
 
 
 def _previous(lines: Sequence[Mapping[str, Any]], marks: Mapping[str, Mark]) -> list[str]:

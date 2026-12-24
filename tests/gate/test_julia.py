@@ -208,6 +208,25 @@ def test_window_fields_are_cut_when_they_alone_overflow() -> None:
     assert r["text"] == ""
 
 
+def test_escaped_window_fields_do_not_starve_the_text() -> None:
+    # gemini review of #84: shares counted in raw bytes let "\x01" (6 JSON bytes) window
+    # fields fill the budget, so a short text was cut to nothing first.
+    short = "AssertionError: test failed"
+    ctl = "\x01"
+    r = render_state(
+        state(
+            text=short + "x" * TEXT_MAX,
+            title=ctl * 1024,
+            document=ctl * 1024,
+            url="https://e.com/" + ctl * 2000,
+        )
+    )
+    assert size(r) <= STATE_BYTES_MAX
+    assert r["text"].startswith(short)
+    for key, share in (("title", 512), ("document", 512), ("url", 1024)):
+        assert len(json.dumps(r[key]).encode()) - 2 <= share, key
+
+
 def test_fields_never_cut_are_bounded_by_the_contract() -> None:
     # app and bundle_id are not cut: RawEvent caps them at 255 characters (Name), so with the
     # window shares they leave the text room, whatever the other fields hold.

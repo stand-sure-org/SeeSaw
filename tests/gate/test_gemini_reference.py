@@ -107,6 +107,8 @@ def test_refuses_a_synthetic_title_with_other_text() -> None:
 
 
 def test_accepts_every_synthetic_event() -> None:
+    """Also the guard that every row fits ``STATE_BYTES_MAX``: the fingerprint cuts text only at
+    ``TEXT_MAX``, so a row ``render_state`` must cut further is refused here. Keep rows small."""
     rows = le.rows()
     fake = FakeOpener(*[reply() for _ in rows])
     a = answerer(fake)

@@ -30,11 +30,13 @@ METHOD = "julia-1"
 TEXT_MAX = 4000
 """Characters of event text sent as state (about 1,000 tokens of English; the limit is 8,192)."""
 STATE_BYTES_MAX = 7168
-"""UTF-8 bytes of the state as sent. Its tokenizer is byte-level BPE, so tokens <= bytes: this
-leaves about 1,000 of the sidecar's 8,192-token batch for a question. Characters do not bound
-tokens: 4,000 CJK characters were 8,549 (measured 2026-12-23)."""
+"""UTF-8 bytes of the state as sent. Its tokenizer is byte-level BPE, so tokens <= bytes plus a
+few (a leading metaspace, digit-run boundaries: 500 digits are 501 tokens). The largest
+question with its framing is 116 tokens, so about 900 of the sidecar's 8,192-token batch
+stay free. Characters do not bound tokens: 4,000 CJK characters were 8,549 (2026-12-23)."""
 WINDOW_BYTES = {"title": 512, "document": 512, "url": 1024}
-"""Over budget, the window fields are cut to these shares first, so the text keeps the rest."""
+"""Over budget, the window fields are cut to these shares of JSON bytes first, so the text
+keeps the rest even when a window field is mostly escapes."""
 REV = "~rev"
 NOUL_OPTIONS = ("action_needed", "no_action")
 
@@ -105,8 +107,8 @@ def _fit(rendered: dict[str, Any]) -> dict[str, Any]:
         return rendered
     text = rendered["text"]
     for key, share in WINDOW_BYTES.items():
-        if rendered[key]:
-            rendered[key] = _cut(rendered[key], share)
+        while rendered[key] and (over := _sent(rendered[key]) - share) > 0:
+            rendered[key] = _shrink(rendered[key], over)
     for key in ("text", *WINDOW_BYTES):
         while (over := _size(rendered) - STATE_BYTES_MAX) > 0 and rendered[key]:
             rendered[key] = _shrink(rendered[key], over)
@@ -119,10 +121,15 @@ def _cut(value: str, nbytes: int) -> str:
     return value.encode()[: max(0, nbytes)].decode(errors="ignore")
 
 
+def _sent(value: str) -> int:
+    """Bytes of ``value`` as a JSON string, without the quotes."""
+    return len(json.dumps(value, ensure_ascii=False).encode()) - 2
+
+
 def _shrink(value: str, over: int) -> str:
     """``value`` less about ``over`` bytes of its JSON."""
     raw = len(value.encode())
-    sent = len(json.dumps(value, ensure_ascii=False).encode()) - 2  # without the quotes
+    sent = _sent(value)
     keep = raw * max(0, sent - over) // sent
     return _cut(value, min(keep, raw - 1))
 

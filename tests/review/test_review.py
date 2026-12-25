@@ -388,7 +388,7 @@ def test_summary_counts_answers_inside_the_on_deadline() -> None:
     at = round(DEADLINE_S * 1000)
     ms = [12.0, float(at), at + 1.0, at * 10.0]
     out = summarize([line(k, ms=m) for k, m in zip("ABCD", ms, strict=True)], {})
-    assert f"inside the on deadline ({at} ms): 2 of 4 answered (50%)" in out
+    assert f"inside the default on deadline ({at} ms): 2 of 4 answered (50%)" in out
 
 
 def test_summary_with_few_marks_says_it_is_too_early() -> None:

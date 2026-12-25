@@ -39,7 +39,9 @@ WAIT_BUDGET_S = 2.5
 """``on``: the most waiting in any ``BUDGET_WINDOW_S``. The gate handles one message at a
 time, so back-to-back waits in a burst delay the tick that releases held events; with the
 default NATS timeouts a hold has 2.75 s to spare inside ``ack_wait`` (``check_timing``)."""
-BUDGET_WINDOW_S = 10.0
+BUDGET_WINDOW_S = 30.0
+"""As long as ``ack_wait``, so the budget bounds all waiting over any hold, not over a
+shorter span that a hold could contain several of (review of #89)."""
 QUEUE_MAX = 32
 METHOD_MAX = 128
 """The contract's limit on ``second_opinion.method``; a longer model name is cut."""
@@ -221,8 +223,9 @@ class SecondOpinionAnswerer:
         if allowed <= 0 or not self.idle or not self._submit(job):
             self._count("dropped")
             return None
-        job.done.wait(allowed)
-        self._waits.append((now, self._clock() - now))
+        answered = job.done.wait(allowed)
+        # A wait that ran out is charged its allowance exactly, so the budget is exact.
+        self._waits.append((now, min(allowed, self._clock() - now) if answered else allowed))
         with self._lock:
             if not job.done.is_set():
                 job.abandoned = True

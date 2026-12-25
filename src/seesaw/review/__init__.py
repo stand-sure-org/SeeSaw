@@ -246,8 +246,8 @@ def summarize(lines: Sequence[Mapping[str, Any]], marks: Mapping[str, Mark]) -> 
         deadline_ms = round(DEADLINE_S * 1000, 6)  # 0.07 * 1000 is 70.00000000000001
         inside = sum(1 for m in ms if m <= deadline_ms)
         out.append(
-            f"inside the on deadline ({deadline_ms:.0f} ms): {inside} of {len(ms)} answered "
-            f"({round(100 * inside / len(ms))}%)"
+            f"inside the default on deadline ({deadline_ms:.0f} ms): {inside} of {len(ms)} "
+            f"answered ({round(100 * inside / len(ms))}%)"
         )
     else:
         out.append("no answers yet")

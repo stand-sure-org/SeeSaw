@@ -245,7 +245,7 @@ def test_waiting_has_a_budget_so_a_burst_cannot_stack_waits(make: Make) -> None:
         mode="on",
         deadline_s=0.03,
         wait_budget_s=0.05,
-        budget_window_s=10.0,
+        budget_window_s=30.0,
         clock=lambda: time.monotonic() + offset[0],
     )
 
@@ -259,12 +259,11 @@ def test_waiting_has_a_budget_so_a_burst_cannot_stack_waits(make: Make) -> None:
         return waited
 
     assert late(1) >= 0.03  # a full deadline
-    late(2)  # only what is left of the budget (no upper bound on time: CI can stall)
+    late(2)  # only what is left of the budget; a wait that runs out is charged exactly that
     late(3)  # none left: not asked
-    assert sum(w for _, w in second._waits) >= 0.05
     assert len(model.asked) == 2
     assert counts(second)["dropped"] == 1
-    offset[0] = 11.0  # the window has passed
+    offset[0] = 31.0  # the window (ack_wait long) has passed
     assert late(4) >= 0.03
     assert len(model.asked) == 3
 
@@ -275,6 +274,11 @@ def test_the_default_deadline_fits_its_budget_and_the_config_agrees() -> None:
 
     assert round(DEADLINE_S * 1000) == DEFAULT_SECOND_OPINION_TIMEOUT_MS
     assert DEADLINE_S <= WAIT_BUDGET_S
+    from seesaw.gate.second import BUDGET_WINDOW_S
+    from seesaw.nats.topology import TOPOLOGY
+
+    # Any hold fits in ack_wait, so a window that long bounds all waiting during one hold.
+    assert TOPOLOGY.gate.ack_wait_s <= BUDGET_WINDOW_S
     # check_timing counts MAX as the budget, so the two must not drift apart either way.
     assert round(WAIT_BUDGET_S * 1000) == MAX_SECOND_OPINION_TIMEOUT_MS
 

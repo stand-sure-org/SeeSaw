@@ -1,8 +1,8 @@
 # Decision: SeeSaw capture + gate (v1)
 
-**Version:** 1.2 (Developer ID)
-**Date:** 2026-12-02
-**Changes:** v1.2: R4 signing is Developer ID (account approved). v1.1: Owner resolutions R1-R5 for DESIGN §15 findings F1-F3, signing, and adapters; Arc dropped from D6.
+**Version:** 1.3 (D9 known apps)
+**Date:** 2026-12-25
+**Changes:** v1.3: D9 known-apps list (new apps are captured: owner; the rest proposed), with a note on the evidence. v1.2: R4 signing is Developer ID (account approved). v1.1: Owner resolutions R1-R5 for DESIGN §15 findings F1-F3, signing, and adapters; Arc dropped from D6.
 
 ## Use Case
 
@@ -34,6 +34,7 @@ availability) are **unverified** and must be researched before being relied on.
 | D6 | **v1 adapters:** generic fallback + **terminals** (Ghostty, iTerm2) + **browsers** (Chrome, Safari; other Chromium browsers by config). Rider/Xcode and Slack/Electron are later. | Owner priority. Arc dropped 2026-12-02: its vendor announced it is shutting down. |
 | D7 | **Privacy rules in capture (deterministic, never a model):** skip secure text fields and anything captured while secure keyboard input is on; configurable app denylist; secret scrubbing (gitleaks-style patterns) on captured text. The password-manager clipboard rule (`org.nspasteboard.ConcealedType` / `TransientType`) is recorded for when clipboard capture is added. | Nothing sensitive may reach the bus, even with short retention. |
 | D8 | **Claim-check KV retention: 24 hours.** | Lets ypka and workers hydrate payloads after sleep or time away; anything durable is copied downstream. |
+| D9 | **Known-apps list: one entry per app, keyed by bundle id.** Each entry has a **role** (what the app is for), a **policy** (`capture` or `ignore`) and where the role came from (`owner`, `builtin` or `model`). `ignore` acts in capture, before any AX read, like the denylist (D7). **An app with no entry is captured** and reported as new; a setting to ignore new apps instead comes later. The built-in denylist stays separate and no entry can lift it. A local model may suggest a new app's role from its metadata, never from captured text, and **never sets the policy** (D7: privacy rules are never a model). An owner's role always wins. The role is sent to the second-opinion model only if a shadow A/B shows it helps. | New apps captured, toggle later: decided (owner, 2026-12-25). The rest: proposed. The owner needs to choose which sources are captured, and the second opinion gets an app's name but not its purpose. See the note on D9. |
 
 ## Owner Resolutions (2026-12-02, after spec review)
 
@@ -44,6 +45,33 @@ availability) are **unverified** and must be researched before being relied on.
 | R3 | F3 (system-wide secure input) | **Deferred.** v1 keeps the strict rule and makes the state visible; a user toggle is likely later. |
 | R4 | Signing | **Developer ID Application** (Apple Developer account approved 2026-12-02; supersedes the interim `fnox-signing-cert`). No TCC grants exist yet (S1 not started), so there is nothing to re-grant. The identity is passed by SHA-1 hash from `SEESAW_SIGN_IDENTITY` (fnox), never by name: one identity can appear in several keychains, and codesign rejects an ambiguous name. Notarisation credentials also live in fnox. Bundle id **`com.standsure.seesaw.capture` confirmed** (2026-12-02). |
 | R5 | F6 (acceptance installs) | iTerm2 installed (bundle id `com.googlecode.iterm2` verified). Arc removed from scope (see D6). Its successor **Dia** (diabrowser.com, Chromium-based) is a candidate via the Chromium-by-config path; it isn't installed yet and its bundle id is unverified. |
+
+## Note on D9: who can name an app's role
+
+Measured 2026-12-25 on 37 installed apps from the second-opinion log. Each model picked one role
+from a fixed list, given the app's name, bundle id, declared category and document types. One run,
+scored against an answer key Claude wrote, so gaps of one or two apps mean nothing.
+
+| Source | Right | Notes |
+|---|---|---|
+| `LSApplicationCategoryType` | not scored | Too coarse: Typora, Snagit, Finder and Mail are all `productivity` |
+| Julia 1 (the running sidecar) | 15 of 37 | Defaults to `code_editor`; wrong on 5 of 13 answers at 0.9 confidence or more |
+| `llama3.2` (3B) | 27 of 37 | |
+| `qwen3:4b` | 33 of 37 | |
+| `qwen3:8b` | 33 of 37 | |
+| `gemma4` | 32 of 37 | |
+
+- **It is a one-off per app**, off the capture and gate paths, so a model need not stay loaded.
+  Median call: 0.4 s or less once loaded.
+- **A model does not reliably say "unknown".** For two invented apps, one answer in eight was
+  `unknown`. So a suggestion is marked `model` until the owner confirms it.
+- **Why the role may help the second opinion:** on Typora the rules said `prose` for 145 of 164
+  events and the model agreed on 4 of them.
+- **Risk:** if rules and model both use the role, they agree more without being more right.
+  Hence the A/B, judged on the owner's marks and not on agreement.
+
+Open: the model and its runtime (Ollama is on the owner's Mac but is not a SeeSaw dependency), where
+the list lives, and whether it absorbs the gate's `TERMINAL_BUNDLES` and `CHAT_BUNDLES`.
 
 ## Constraints Carried From Planning
 

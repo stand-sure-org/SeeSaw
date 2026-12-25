@@ -2,7 +2,7 @@
 
 **Version:** 1.3 (D9 known apps)
 **Date:** 2026-12-25
-**Changes:** v1.3: D9 known-apps list (new apps are captured: owner; the rest proposed), with a note on the evidence. v1.2: R4 signing is Developer ID (account approved). v1.1: Owner resolutions R1-R5 for DESIGN §15 findings F1-F3, signing, and adapters; Arc dropped from D6.
+**Changes:** v1.3: D9 known-apps list (owner, 2026-12-25), with a note on the evidence. v1.2: R4 signing is Developer ID (account approved). v1.1: Owner resolutions R1-R5 for DESIGN §15 findings F1-F3, signing, and adapters; Arc dropped from D6.
 
 ## Use Case
 
@@ -34,7 +34,7 @@ availability) are **unverified** and must be researched before being relied on.
 | D6 | **v1 adapters:** generic fallback + **terminals** (Ghostty, iTerm2) + **browsers** (Chrome, Safari; other Chromium browsers by config). Rider/Xcode and Slack/Electron are later. | Owner priority. Arc dropped 2026-12-02: its vendor announced it is shutting down. |
 | D7 | **Privacy rules in capture (deterministic, never a model):** skip secure text fields and anything captured while secure keyboard input is on; configurable app denylist; secret scrubbing (gitleaks-style patterns) on captured text. The password-manager clipboard rule (`org.nspasteboard.ConcealedType` / `TransientType`) is recorded for when clipboard capture is added. | Nothing sensitive may reach the bus, even with short retention. |
 | D8 | **Claim-check KV retention: 24 hours.** | Lets ypka and workers hydrate payloads after sleep or time away; anything durable is copied downstream. |
-| D9 | **Known-apps list: one entry per app, keyed by bundle id.** Each entry has a **role** (what the app is for), a **policy** (`capture` or `ignore`) and where the role came from (`owner`, `builtin` or `model`). `ignore` acts in capture, before any AX read, like the denylist (D7). **An app with no entry is captured** and reported as new; a setting to ignore new apps instead comes later. The built-in denylist stays separate and no entry can lift it. A local model may suggest a new app's role from its metadata, never from captured text, and **never sets the policy** (D7: privacy rules are never a model). An owner's role always wins. The role is sent to the second-opinion model only if a shadow A/B shows it helps. | New apps captured, toggle later: decided (owner, 2026-12-25). The rest: proposed. The owner needs to choose which sources are captured, and the second opinion gets an app's name but not its purpose. See the note on D9. |
+| D9 | **Known-apps list: one entry per app, keyed by bundle id.** Each entry has a **role** (what the app is for), a **policy** (`capture` or `ignore`) and where the role came from (`owner`, `builtin` or `model`). `ignore` acts in capture, before any AX read, like the denylist (D7). **An app with no entry is captured** and reported as new; a setting to ignore new apps instead comes later. The built-in denylist stays separate and no entry can lift it. A local model may suggest a new app's role from its metadata, never from captured text, and **never sets the policy** (D7: privacy rules are never a model). An owner's role always wins. The role is sent to the second-opinion model only if a shadow A/B shows it helps. | Decided (owner, 2026-12-25). The owner needs to choose which sources are captured, and the second opinion gets an app's name but not its purpose. See the note on D9. |
 
 ## Owner Resolutions (2026-12-02, after spec review)
 

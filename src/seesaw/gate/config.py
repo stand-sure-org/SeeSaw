@@ -52,8 +52,10 @@ SECOND_OPINION_URL_ENV = "SEESAW_GATE_SECOND_OPINION_URL"
 SECOND_OPINION_TIMEOUT_ENV = "SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS"
 
 DEFAULT_SECOND_OPINION_URL = "http://127.0.0.1:8731"
-DEFAULT_SECOND_OPINION_TIMEOUT_MS = 40
-"""NFR-P8."""
+DEFAULT_SECOND_OPINION_TIMEOUT_MS = 1500
+"""NFR-P8, revised 2026-12-24: ``seesaw.gate.second.DEADLINE_S``."""
+MAX_SECOND_OPINION_TIMEOUT_MS = 2500
+"""No more than ``seesaw.gate.second.WAIT_BUDGET_S``: one wait cannot exceed the budget."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,8 +70,9 @@ class SecondOpinionConfig:
 
     @property
     def decide_wait_ms(self) -> int:
-        """How much longer the model can make one ``handle`` (``check_timing``)."""
-        return self.timeout_ms if self.mode == "on" else 0
+        """How much longer the model can delay a tick (``check_timing``): in ``on`` the wait
+        budget, since a burst can put several waits before one tick."""
+        return MAX_SECOND_OPINION_TIMEOUT_MS if self.mode == "on" else 0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> SecondOpinionConfig | None:
@@ -92,7 +95,7 @@ class SecondOpinionConfig:
                 int,
                 DEFAULT_SECOND_OPINION_TIMEOUT_MS,
                 lo=1,
-                hi=500,
+                hi=MAX_SECOND_OPINION_TIMEOUT_MS,
             ),
         )
 

@@ -1,8 +1,8 @@
 # Spec: SeeSaw capture + gate (v1)
 
-**Version:** 1.4 (memo latency with fixed buckets)
-**Date:** 2026-12-04
-**Changes:** v1.4: AC1.3 and NFR-P2 measure memo latency from the gate's decision to publish; text events wait for their aggregation bucket (FR-032), so their raw-to-memo latency is up to the 5 s window plus 250 ms. These targets predated v1.3. v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
+**Version:** 1.5 (second-opinion wait)
+**Date:** 2026-12-25
+**Changes:** v1.5: NFR-P8 revised from 40 ms to a 1.5 s wait within a 2.5 s-per-10 s budget (owner decision 2026-12-24: memos feed periodic summaries; julia-eval DESIGN v0.16). v1.4: AC1.3 and NFR-P2 measure memo latency from the gate's decision to publish; text events wait for their aggregation bucket (FR-032), so their raw-to-memo latency is up to the 5 s window plus 250 ms. These targets predated v1.3. v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
 
 This spec says WHAT and WHY. Technology, threading, and NATS configuration live in `DESIGN.md`; sequencing in `PLAN.md`.
 Items marked **[target]** are budgets to be validated by a benchmark increment, not measurements.
@@ -143,7 +143,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 | NFR-P5 | Capture RSS <= 200 MiB; gate (heuristic) RSS <= 150 MiB. |
 | NFR-P6 | Event rate ceiling 2/s sustained per process (excess dropped oldest-first with a counter). |
 | NFR-P7 | Scrubber: <= 25 ms for 8 KiB text on Apple Silicon (prototype measured ~6.5 ms for 5 KiB over 221 patterns, unoptimised). |
-| NFR-P8 | (Later) Julia 1 sidecar decision <= 40 ms for <= 1200-token state: measured 8-25 ms warm on an M5 Max with llama.cpp Q8_0 (single-prompt probe; see DESIGN research R1). |
+| NFR-P8 | (Later; revised v1.5, source: owner decision 2026-12-24) In `on`, the gate waits at most 1.5 s for the Julia 1 sidecar's label, and at most 2.5 s in any 10 s, so every hold stays inside `ack_wait`. Memos feed periodic summaries, so seconds are not seen by a consumer. Was <= 40 ms (single-prompt probe, 8-25 ms warm, DESIGN research R1); live, only 50% of answers met it under load. |
 
 ### Reliability
 - NFR-R1 No event loss between capture and gate for outages shorter than the raw retention (default 1 h) when NATS is up; if NATS is down, bounded loss is acceptable and counted.

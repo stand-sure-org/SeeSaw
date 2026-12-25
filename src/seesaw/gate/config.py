@@ -14,6 +14,7 @@ from typing import Literal, TypeVar, cast
 
 from seesaw.gate.julia import check_url
 from seesaw.gate.model import ModelConfig
+from seesaw.gate.second import WAIT_BUDGET_S
 from seesaw.nats.accounts import GATE
 from seesaw.nats.topology import TOPOLOGY, Topology
 from seesaw.settings import (  # ConfigError: re-exported for the CLI
@@ -54,8 +55,8 @@ SECOND_OPINION_TIMEOUT_ENV = "SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS"
 DEFAULT_SECOND_OPINION_URL = "http://127.0.0.1:8731"
 DEFAULT_SECOND_OPINION_TIMEOUT_MS = 1500
 """NFR-P8, revised 2026-12-24: ``seesaw.gate.second.DEADLINE_S``."""
-MAX_SECOND_OPINION_TIMEOUT_MS = 2500
-"""No more than ``seesaw.gate.second.WAIT_BUDGET_S``: one wait cannot exceed the budget."""
+MAX_SECOND_OPINION_TIMEOUT_MS = round(WAIT_BUDGET_S * 1000)
+"""The wait budget: one wait cannot exceed it, and ``check_timing`` counts it."""
 
 
 @dataclass(frozen=True, slots=True)

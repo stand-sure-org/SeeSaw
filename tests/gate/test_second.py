@@ -260,12 +260,24 @@ def test_waiting_has_a_budget_so_a_burst_cannot_stack_waits(make: Make) -> None:
 
     assert late(1) >= 0.03  # a full deadline
     late(2)  # only what is left of the budget; a wait that runs out is charged exactly that
+    assert [round(w, 6) for _, w in second._waits] == [0.03, 0.02]
     late(3)  # none left: not asked
     assert len(model.asked) == 2
     assert counts(second)["dropped"] == 1
     offset[0] = 31.0  # the window (ack_wait long) has passed
     assert late(4) >= 0.03
     assert len(model.asked) == 3
+
+
+def test_a_sliver_of_budget_does_not_tie_up_the_model(make: Make) -> None:
+    model = FakeModel("code", hold=True)
+    second = make(model, mode="on", deadline_s=0.03, wait_budget_s=0.04)
+    second.answer(unsure(1), QUESTIONS)  # waits 0.03, leaves 0.01: under half a deadline
+    model.release.set()
+    eventually(lambda: second.idle)
+    second.answer(unsure(2), QUESTIONS)
+    assert len(model.asked) == 1
+    assert counts(second)["dropped"] == 1
 
 
 def test_the_default_deadline_fits_its_budget_and_the_config_agrees() -> None:

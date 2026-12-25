@@ -39,6 +39,9 @@ WAIT_BUDGET_S = 2.5
 """``on``: the most waiting in any ``BUDGET_WINDOW_S``. The gate handles one message at a
 time, so back-to-back waits in a burst delay the tick that releases held events; with the
 default NATS timeouts a hold has 2.75 s to spare inside ``ack_wait`` (``check_timing``)."""
+MIN_WAIT_SHARE = 0.5
+"""A wait shorter than this share of a full one (the deadline, or the budget if smaller) is
+not started."""
 BUDGET_WINDOW_S = 30.0
 """As long as ``ack_wait``, so the budget bounds all waiting over any hold, not over a
 shorter span that a hold could contain several of (review of #89)."""
@@ -128,6 +131,7 @@ class SecondOpinionAnswerer:
         self._below = below
         self._deadline_s = deadline_s
         self._budget_s = wait_budget_s
+        self._full_wait_s = min(deadline_s, wait_budget_s)
         self._window_s = budget_window_s
         self._clock = clock
         self._waits: deque[tuple[float, float]] = deque()
@@ -219,8 +223,9 @@ class SecondOpinionAnswerer:
             self._waits.popleft()
         allowed = min(self._deadline_s, self._budget_s - sum(w for _, w in self._waits))
         # Busy with an earlier, late call: queueing behind it would miss the deadline anyway.
-        # Out of budget: a burst is stacking waits, so this event keeps the rules' label alone.
-        if allowed <= 0 or not self.idle or not self._submit(job):
+        # Out of budget, or a sliver too short to be answered in (it would only tie up the
+        # worker): a burst is stacking waits, so this event keeps the rules' label alone.
+        if allowed < self._full_wait_s * MIN_WAIT_SHARE or not self.idle or not self._submit(job):
             self._count("dropped")
             return None
         answered = job.done.wait(allowed)

@@ -73,6 +73,11 @@ scored against an answer key Claude wrote, so gaps of one or two apps mean nothi
 Open: the model and its runtime (Ollama is on the owner's Mac but is not a SeeSaw dependency), where
 the list lives, and whether it absorbs the gate's `TERMINAL_BUNDLES` and `CHAT_BUNDLES`.
 
+Also open (owner idea, 2026-12-25): use the files the owner saves in an app as evidence. Their
+**type** needs no new access when the event already carries `window.document`, so try it first.
+Their **content** is a new capture source: it can hold text that was never on screen, and may need
+file permissions capture does not have. It needs its own decision, with D7's scrubbing applied.
+
 ## Constraints Carried From Planning
 
 - No TSDB or database in front of the bus; analytics are async consumers after NATS.

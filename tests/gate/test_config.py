@@ -146,7 +146,7 @@ def test_second_opinion_is_off_unless_set(extra: dict[str, str]) -> None:
 def test_second_opinion_defaults(mode: str) -> None:
     second = GateConfig.from_env(_env(**{MODE: mode})).second_opinion
     assert second is not None
-    assert (second.mode, second.url, second.timeout_ms) == (mode, "http://127.0.0.1:8731", 40)
+    assert (second.mode, second.url, second.timeout_ms) == (mode, "http://127.0.0.1:8731", 1500)
 
 
 def test_second_opinion_overrides() -> None:
@@ -166,7 +166,7 @@ def test_second_opinion_overrides() -> None:
         (SECOND_URL, "file:///etc/passwd"),
         (SECOND_URL, "http://127.0.0.1:notaport"),
         (SECOND_TIMEOUT, "0"),
-        (SECOND_TIMEOUT, "501"),
+        (SECOND_TIMEOUT, "2501"),
         (SECOND_TIMEOUT, "fast"),
     ],
 )
@@ -181,7 +181,8 @@ def test_only_on_makes_the_gate_wait_for_the_model() -> None:
         assert second is not None
         return second.decide_wait_ms
 
-    assert (wait_ms("shadow"), wait_ms("on")) == (0, 75)
+    # In on, the budget: a burst can put several waits before one tick, whatever one wait is.
+    assert (wait_ms("shadow"), wait_ms("on")) == (0, 2500)
 
 
 def test_the_wait_for_the_model_counts_against_ack_wait() -> None:
@@ -193,6 +194,12 @@ def test_the_wait_for_the_model_counts_against_ack_wait() -> None:
     check_timing(0.25, 5.0, TOPOLOGY, model, decide_wait_ms=200)
     with pytest.raises(ConfigError, match="ack_wait"):
         check_timing(0.25, 5.0, TOPOLOGY, model, decide_wait_ms=201)
+
+
+def test_on_with_every_default_fits_inside_ack_wait() -> None:
+    second = GateConfig.from_env(_env(**{MODE: "on"})).second_opinion
+    assert second is not None
+    check_timing(0.25, 5.0, TOPOLOGY, ModelConfig(), decide_wait_ms=second.decide_wait_ms)
 
 
 async def test_serve_checks_the_timing_with_the_wait_before_connecting() -> None:

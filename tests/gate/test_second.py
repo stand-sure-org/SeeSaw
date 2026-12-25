@@ -235,6 +235,66 @@ def test_a_late_answer_is_not_given_to_the_next_event(make: Make) -> None:
     assert second.last_opinion.label == "web_page"
 
 
+def test_waiting_has_a_budget_so_a_burst_cannot_stack_waits(make: Make) -> None:
+    # The gate handles one message at a time: back-to-back waits delay the tick, and a hold
+    # must end inside ack_wait (check_timing counts the budget, not one deadline).
+    offset = [0.0]
+    model = FakeModel("code", hold=True)
+    second = make(
+        model,
+        mode="on",
+        deadline_s=0.03,
+        wait_budget_s=0.05,
+        budget_window_s=30.0,
+        clock=lambda: time.monotonic() + offset[0],
+    )
+
+    def late(n: int) -> float:
+        started = time.monotonic()
+        second.answer(unsure(n), QUESTIONS)
+        waited = time.monotonic() - started
+        model.release.set()
+        eventually(lambda: second.idle)
+        model.release.clear()
+        return waited
+
+    assert late(1) >= 0.03  # a full deadline
+    late(2)  # only what is left of the budget; a wait that runs out is charged exactly that
+    assert [round(w, 6) for _, w in second._waits] == [0.03, 0.02]
+    late(3)  # none left: not asked
+    assert len(model.asked) == 2
+    assert counts(second)["dropped"] == 1
+    offset[0] = 31.0  # the window (ack_wait long) has passed
+    assert late(4) >= 0.03
+    assert len(model.asked) == 3
+
+
+def test_a_sliver_of_budget_does_not_tie_up_the_model(make: Make) -> None:
+    model = FakeModel("code", hold=True)
+    second = make(model, mode="on", deadline_s=0.03, wait_budget_s=0.04)
+    second.answer(unsure(1), QUESTIONS)  # waits 0.03, leaves 0.01: under half a deadline
+    model.release.set()
+    eventually(lambda: second.idle)
+    second.answer(unsure(2), QUESTIONS)
+    assert len(model.asked) == 1
+    assert counts(second)["dropped"] == 1
+
+
+def test_the_default_deadline_fits_its_budget_and_the_config_agrees() -> None:
+    from seesaw.gate.config import DEFAULT_SECOND_OPINION_TIMEOUT_MS, MAX_SECOND_OPINION_TIMEOUT_MS
+    from seesaw.gate.second import DEADLINE_S, WAIT_BUDGET_S
+
+    assert round(DEADLINE_S * 1000) == DEFAULT_SECOND_OPINION_TIMEOUT_MS
+    assert DEADLINE_S <= WAIT_BUDGET_S
+    from seesaw.gate.second import BUDGET_WINDOW_S
+    from seesaw.nats.topology import TOPOLOGY
+
+    # Any hold fits in ack_wait, so a window that long bounds all waiting during one hold.
+    assert TOPOLOGY.gate.ack_wait_s <= BUDGET_WINDOW_S
+    # check_timing counts MAX as the budget, so the two must not drift apart either way.
+    assert round(WAIT_BUDGET_S * 1000) == MAX_SECOND_OPINION_TIMEOUT_MS
+
+
 # --- failures ----------------------------------------------------------------------------
 
 

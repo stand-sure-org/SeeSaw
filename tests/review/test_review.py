@@ -383,9 +383,12 @@ def test_summary_counts_marks_by_app_so_one_app_cannot_hide() -> None:
 
 
 def test_summary_counts_answers_inside_the_on_deadline() -> None:
-    lines = [line("A", ms=12.0), line("B", ms=40.0), line("C", ms=41.0), line("D", ms=900.0)]
-    out = summarize(lines, {})
-    assert "inside the on deadline (40 ms): 2 of 4 answered (50%)" in out
+    from seesaw.gate.second import DEADLINE_S
+
+    at = round(DEADLINE_S * 1000)
+    ms = [12.0, float(at), at + 1.0, at * 10.0]
+    out = summarize([line(k, ms=m) for k, m in zip("ABCD", ms, strict=True)], {})
+    assert f"inside the default on deadline ({at} ms): 2 of 4 answered (50%)" in out
 
 
 def test_summary_with_few_marks_says_it_is_too_early() -> None:

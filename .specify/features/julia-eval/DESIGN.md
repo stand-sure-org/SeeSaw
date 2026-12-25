@@ -374,7 +374,8 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   deliberate: the log records the true latency, so a slow model is measured, not just
   reported as failed.
 - **`on` waits, up to a deadline:** `SEESAW_GATE_SECOND_OPINION_TIMEOUT_MS`, default 1500, at
-  most 2500 (NFR-P8, revised v0.16; was 40). Memos feed periodic summaries, so a wait of
+  most 2500 (NFR-P8, revised v0.16; was 40). The deadline bounds the whole call; `urllib`'s
+  timeout is per socket operation, so the gate waits on the worker's result instead. Memos feed periodic summaries, so a wait of
   seconds costs nothing a consumer sees; at 40 ms only 50% of live answers arrived in time
   (p50 40 ms, p95 393 ms under load). The bound that matters is `ack_wait` (30 s): the gate
   handles one message at a time, so back-to-back waits in a burst delay the tick that
@@ -383,10 +384,8 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
   counts as `second_opinion_dropped`. `check_timing` counts the budget, not one deadline:
   with the default NATS timeouts the longest hold is 6 s + 0.25 s + 4 x 5 s + 1 s = 27.25 s,
   leaving 2.75 s. Notifications that must be fast are ypka's to design (the rules' label is
-  there at once). It bounds the whole call; `urllib`'s timeout is per socket operation, so the
-  gate waits on the worker's result instead. If the worker is still busy with an earlier
-  call, the event is not asked, and that counts as `second_opinion_dropped`. `check_timing`
-  counts the deadline against `ack_wait` (`on` only). Julia 1, label alone in both orders:
+  there at once). If the worker is still busy with an earlier
+  call, the event is not asked, and that counts as `second_opinion_dropped`. Julia 1, label alone in both orders:
   p50 8.8 ms, max 10.7 ms (68 synthetic events). A model slower than the deadline (Lev,
   Kev-4B, OpenJev) is only usable in `shadow` unless the owner raises it.
 - On a timeout or `JuliaError` the rules' answer stands alone, `second_opinion_error` counts in

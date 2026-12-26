@@ -1,8 +1,8 @@
 # Decision: SeeSaw capture + gate (v1)
 
-**Version:** 1.3 (D9 known apps)
-**Date:** 2026-12-25
-**Changes:** v1.3: D9 known-apps list (owner, 2026-12-25), with a note on the evidence. v1.2: R4 signing is Developer ID (account approved). v1.1: Owner resolutions R1-R5 for DESIGN §15 findings F1-F3, signing, and adapters; Arc dropped from D6.
+**Version:** 1.4 (D9: role not sent)
+**Date:** 2026-12-26
+**Changes:** v1.4: note on D9, the role is not sent to the current model (owner, 2026-12-26). v1.3: D9 known-apps list (owner, 2026-12-25), with a note on the evidence. v1.2: R4 signing is Developer ID (account approved). v1.1: Owner resolutions R1-R5 for DESIGN §15 findings F1-F3, signing, and adapters; Arc dropped from D6.
 
 ## Use Case
 
@@ -69,6 +69,9 @@ scored against an answer key Claude wrote, so gaps of one or two apps mean nothi
   events and the model agreed on 4 of them.
 - **Risk:** if rules and model both use the role, they agree more without being more right.
   Hence the A/B, judged on the owner's marks and not on agreement.
+- **Result, 2026-12-26 (owner agreed to park it):** the role is not sent to Julia 1. An offline
+  replay came before the A/B and showed no clear effect outside Zellij, which the rules now label
+  (julia-eval DESIGN 9.9). The role stays in the list for the owner and for a later model.
 
 Open: the model and its runtime (Ollama is on the owner's Mac but is not a SeeSaw dependency), where
 the list lives, and whether it absorbs the gate's `TERMINAL_BUNDLES` and `CHAT_BUNDLES`.

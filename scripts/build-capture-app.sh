@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build and sign the SeeSaw Capture app bundle (PLAN K9b; DESIGN 10). The OWNER runs this:
 # it signs with the Developer ID whose SHA-1 hash is SEESAW_SIGN_IDENTITY (from the
-# environment, else `fnox get SEESAW_SIGN_IDENTITY`; never printed).
+# environment, else `fnox get SEESAW_SIGN_IDENTITY` where fnox.toml is: this checkout, or for
+# a worktree without one, the main checkout; never printed).
 #
 #   scripts/build-capture-app.sh [--dry-run]
 #
@@ -72,6 +73,19 @@ normalize() {
   awk '{ n = tolower($1); gsub(/[-_.]+/, "-", n); print n " " $2 }' | sort
 }
 
+# Where fnox finds this repo's secrets. fnox.toml is not in git, so a worktree has none of
+# its own and uses the main checkout's.
+fnox_dir() {
+  local common
+  if [ ! -f "$ROOT/fnox.toml" ] &&
+    common=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+    [ -f "${common%/*}/fnox.toml" ]; then
+    echo "${common%/*}"
+  else
+    echo "$ROOT"
+  fi
+}
+
 # Step 1. Writes $REQ; prints the seesaw wheel's version.
 pin_requirements() {
   case "$PINNED" in *'"'* | *\\*) die "path not usable in a TOML string: $PINNED" ;; esac
@@ -124,7 +138,7 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   identity=${SEESAW_SIGN_IDENTITY:-}
   if [ -z "$identity" ]; then
-    identity=$(cd / && "$FNOX" get SEESAW_SIGN_IDENTITY) ||
+    identity=$(cd "$(fnox_dir)" && "$FNOX" get SEESAW_SIGN_IDENTITY) ||
       { echo "build-capture-app: set SEESAW_SIGN_IDENTITY or store it in fnox" >&2; exit 1; }
   fi
   # A SHA-1 hash, never a name: a name can match the same certificate once per keychain.
@@ -132,6 +146,8 @@ else
     echo "build-capture-app: SEESAW_SIGN_IDENTITY must be the 40-hex SHA-1 of the Developer ID" >&2
     exit 1
   fi
+  # `security find-identity` prints upper case, and Briefcase compares the text.
+  identity=$(tr 'a-f' 'A-F' <<<"$identity")
 fi
 
 pin_requirements

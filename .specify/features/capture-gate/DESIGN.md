@@ -227,7 +227,7 @@ Arc is out of scope (vendor shutting down, DECISION D6). Other Chromium browsers
 - **Deferred.** FR-003's "on timeout drop the frame and count `ax_timeout`" and the 30 s quarantine stay with K5/K6: today a `timeout` extraction is published with `ax.health = "timeout"`. The extraction-wide node budget and 400 ms deadline (`AxReader.budget`, DESIGN 4 sketch) are K5's. Browser routes are K4 (terminal routes: K3, below). Loading `overrides` from config is K9.
 
 **Terminal adapter as built (K3, 2026-12-07; `src/seesaw/capture/adapters/terminal.py`, pure code, fake trees only).**
-- **Routes.** `TERMINAL_BUNDLE_IDS` = `com.mitchellh.ghostty`, `com.googlecode.iterm2`, `com.apple.Terminal`. `default_registry()` maps all three to one `TerminalAdapter` (the registry rejects two adapter objects with one id). `dev.zellij.Zellij`, Zellij's own macOS app, was added on 2026-12-26 (owner): it fell to `generic` and the gate labelled it `other`. Over the 24 h before, its 208 memos had a title and no text; whether the terminal adapter finds any text there is not yet checked. The gate's `TERMINAL_BUNDLES` holds the same four, and a test compares the two. An override can still send one of them to `generic`.
+- **Routes.** `TERMINAL_BUNDLE_IDS` = `com.mitchellh.ghostty`, `com.googlecode.iterm2`, `com.apple.Terminal`. `default_registry()` maps all three to one `TerminalAdapter` (the registry rejects two adapter objects with one id). `dev.zellij.Zellij`, Zellij's own macOS app, was added on 2026-12-26 (owner): it fell to `generic` and the gate labelled it `other`. Over the 24 h before, its 208 memos had a title and no text; whether the terminal adapter finds any text there, or a label that is not terminal text, is **unverified**: record its real AX tree after the next capture update (the golden case assumes one). The gate's `TERMINAL_BUNDLES` holds the same four, and a test compares the two. An override can still send one of them to `generic`.
 - **Shared focus resolution.** Window title, `AXDocument` and the focused element (the reader's, else the bounded walk for `AXFocused`) moved from the generic adapter into `base.resolve_focus`, with the same timeout rules: the first `TIMED_OUT` anywhere ends the extraction's AX calls. The K2 assertions are unchanged over the refactor (`hostile_tree` moved to `ax_fakes`; the `default_registry` routes assertion now lists the terminals).
 - **Text.** The secure check comes first (`secure_field`, nothing read). Then `AXSelectedText`: a non-blank string is the text (`selected_text`), kept by its head with the generic 64 KiB `clip_text` rule, and `AXValue` is never read (AC2.1). A blank or non-`str` selection falls through to the buffer, `AXValue` then `AXText` (`terminal_tail`). A timeout anywhere in that cascade ends it, with no fall-through.
 - **Tail** (`base.clip_tail`, `TailLimits(max_lines=60, max_bytes=8192)`, AC2.2). Trailing blank rows (the empty screen below the prompt) are trimmed first and do not count as truncation. Only a window of the last `2 * (max_bytes + 1)` characters is split into lines, so a multi-megabyte scrollback is sliced once, never split whole; the factor 2 covers CRLF -> LF at most halving the window. Then the newest 60 lines are kept, then whole leading lines are dropped until the text is at most 8 KiB of UTF-8 (bytes, not characters). If the newest line alone is over the cap, it is cut at whitespace keeping the end, so a token is never split (a straddling secret leaves neither prefix nor suffix). With no whitespace to cut at, the text is dropped (`text_unbounded`, the K2 owner rule). Any cut sets `truncated` and notes `text_clipped`. A Hypothesis property checks that every tail is a suffix of the trimmed buffer, starts after whitespace, has at most 60 lines and 8 KiB, and is `truncated` exactly when something was cut.
@@ -833,6 +833,8 @@ Order, short-circuiting; each stage is independently unit-tested with a "nothing
 **File.** `known-apps.toml` next to `capture.toml` in `support_dir()`, mode 600, read with the same rules (regular file, own uid, no group or other access). It is a separate file because a command writes it, while the owner edits `capture.toml` by hand. The repo is public, so the owner's list is never committed.
 
 ```toml
+version = 1                 # missing means 1; any other value is an error that names it
+
 [apps."com.example.notes"]
 role = "note taking"        # 1 to 60 characters, one line
 policy = "capture"          # or "ignore"
@@ -852,7 +854,7 @@ An unknown key, policy or source is an error, and so are two ids that differ onl
 **Command.** `seesaw apps`:
 - `list`: entries, with a mark where the denylist overrides one;
 - `new`: ids from `capture_new_app` lines in `capture.log` and its rotated files, less those with an entry now;
-- `set <bundle-id> [--role TEXT] [--policy capture|ignore]`: writes a temporary file and renames it, so capture never reads half a file. The id and role are checked by the parser's own rules first (one line, no control characters), and strings are written escaped, never pasted into a template. The new text is parsed again and must equal the intended entries before the rename. A bad value exits 2 and leaves the file unchanged. `source` becomes `owner` when a role is given. For a denylisted id it writes the entry and says it has no effect. For `ignore` to `capture` it says a restart is needed.
+- `set <bundle-id> [--role TEXT] [--policy capture|ignore]`: writes a temporary file and renames it, so capture never reads half a file. The id and role are checked by the parser's own rules first (one line, no control characters), and strings are written escaped, never pasted into a template. The new text is parsed again and must equal the intended entries before the rename. A bad value exits 2 and leaves the file unchanged. The whole read, check, write and rename holds an exclusive `flock` on `known-apps.lock` beside it, so two runs cannot drop each other's entry. An id that differs only in case from an entry updates that entry. `source` becomes `owner` when a role is given. For a denylisted id it writes the entry and says it has no effect. For `ignore` to `capture` it says a restart is needed.
 
 **Not in this design.**
 - **Sending the role to the second-opinion model.** That waits for the shadow A/B in D9, judged on the owner's marks (increment A3). The role does not enter the raw event, memo or payload; if it ever does, it is an optional field under 7.4.
@@ -868,6 +870,9 @@ An unknown key, policy or source is an error, and so are two ids that differ onl
 6. `capture_new_app` appears once per app and run, and never for a denylisted or ignored one.
 7. An `ignore` entry for `com.Example.Notes` blocks `com.example.notes`: the same assertions as test 1.
 8. `set` with a quote, a backslash or an emoji in the role round-trips. With a newline, or a quote in the id, it exits 2 and the file's bytes do not change.
+9. `version = 2` stops the start with a message naming the version; a file with no version parses as 1.
+10. Two `set` runs at once for different ids leave both entries.
+11. `set com.Example.Notes` on a file holding `com.example.notes` updates it: still one entry.
 
 ## 6. Window crops (degraded AX only; D5)
 

@@ -74,6 +74,8 @@ When AX yields no usable text for an allowed app, a single window crop is captur
 - **AC5.4** Captured text and titles/URLs pass the secret scrubber; matches are replaced with `[REDACTED:<rule_id>]`; only rule ids and counts are recorded, never the secret.
 - **AC5.5** A planted corpus of secrets (all vendored gitleaks rule examples + project fixtures) never appears in raw events, payloads, memos, logs or crops-metadata. The gate re-scrubs as defence in depth.
 - **AC5.6** Known limit, documented: image crops cannot be scrubbed (see DESIGN "Findings that challenge decisions", F1). Mitigations are AC4.1 (c)(d) and denylist.
+- **AC5.7** (FR-027) Given an app with policy `ignore`, when it sends signals, then it has no observer, and there is no AX read, no event and no crop. A denylisted app stays blocked whatever its entry says.
+- **AC5.8** (FR-028) Given an app with no entry, when it is first captured in a run, then its event is published and it is reported as new exactly once.
 
 ### US6 - Consumer contract (P1)
 ypka (or any consumer) can rely on the memo and payload formats without reading SeeSaw code.
@@ -99,7 +101,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-004** Resolve an adapter by `CFBundleIdentifier`; use the generic adapter when none matches.
 - **FR-005** Adapters return a normalized `Extraction` (title, document, url, text, text_source, ax_health); raw AX objects never leave the adapter layer.
 - **FR-006** Generic adapter: title, `AXDocument`, focused-element text via `AXSelectedText` then `AXValue`, bounded.
-- **FR-007** Terminal adapter (bundle ids: `com.mitchellh.ghostty`, `com.googlecode.iterm2`, optionally `com.apple.Terminal`, and `dev.zellij.Zellij` (owner, 2026-12-26)): selected text first, else last-N-lines (AC2.2).
+- **FR-007** Terminal adapter (bundle ids: `com.mitchellh.ghostty`, `com.googlecode.iterm2`, optionally `com.apple.Terminal`, and `dev.zellij.Zellij` (owner, 2026-12-26; what its AX tree exposes is unverified)): selected text first, else last-N-lines (AC2.2).
 - **FR-008** Browser adapter (`com.google.Chrome`, `com.apple.Safari`; other Chromium bundle ids by config): title, URL from the web area, selected text, bounded excerpt, Chromium accessibility wake, URL sanitisation (AC3.1).
 - **FR-009** Text limits: excerpt <= 8 KiB (config), title <= 512 chars, URL <= 2048 chars.
 - **FR-010** Compute `ax_health` in {`ok`, `partial`, `degraded`, `empty`, `timeout`} with reasons.

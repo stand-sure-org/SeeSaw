@@ -575,7 +575,13 @@ def test_every_setting_is_either_reloaded_live_or_named_by_restart_keys() -> Non
     live or is not in the file."""
     import dataclasses
 
-    live_or_not_in_file = {"denylist_extra", "nats.password", "overridden"}
+    live_or_not_in_file = {
+        "denylist_extra",
+        "known_apps.apps",  # its own file, reloaded live (DESIGN 5.2)
+        "known_apps.folded",
+        "nats.password",
+        "overridden",
+    }
     samples: dict[type, object] = {
         bool: True,
         int: 7,

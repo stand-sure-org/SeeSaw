@@ -27,8 +27,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import re
-import stat
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -47,14 +45,19 @@ from seesaw.capture.service import CaptureConfig
 from seesaw.fnox import DEFAULT_FNOX
 from seesaw.log import EVENTS, MAX_FIELD_STR, parse_level
 from seesaw.nats.accounts import CAPTURE
+from seesaw.privacy import known_apps
 from seesaw.privacy.denylist import Denylist
+from seesaw.privacy.known_apps import KnownApps
 from seesaw.settings import (
     NATS_URL_ENV,
     ConfigError,
     check_nats_url,
     check_range,
+    read_owner_file,
     resolve_nats_url,
+    shown_key,
     support_dir,
+    toml_error,
 )
 
 log = logging.getLogger(__name__)
@@ -92,6 +95,13 @@ RELOAD_FAILED = EVENTS.define(
     "denylist reload failed ({error}: {reason}); keeping the last good denylist",
 )
 
+KNOWN_APPS = EVENTS.define(
+    4048,
+    "capture_known_apps_loaded",
+    logging.INFO,
+    "known-apps list: {apps} entries, {ignored} ignored",
+)
+
 DEFAULT_URL = "nats://127.0.0.1:4222"
 """Loopback by address, not ``localhost`` (DESIGN 9.3)."""
 PASSWORD_ENV = CAPTURE.auth_env
@@ -106,8 +116,6 @@ MAX_URL_CHARS = 2048
 HEARTBEAT_ENV = "SEESAW_CAPTURE_HEARTBEAT_S"
 """Issue #48: the environment layer for ``[nats] heartbeat_s``."""
 MAX_PATH_CHARS = 1024
-_KEY_SHOWN = 64
-"""Longest key echoed in a message (a key is named, but never at any length)."""
 
 _DEFAULT_LIMITS = Limits()
 _DEFAULT_CROPS = CropConfig()
@@ -160,6 +168,8 @@ class CaptureSettings:
     """``[log] level``, lower case (one of ``seesaw.log.LEVELS``); None means unset. The
     lowest layer: ``--log-level`` and ``SEESAW_LOG_LEVEL`` win (``seesaw.log.resolve_level``).
     Read at start only: change it, then ``launchctl kickstart -k`` capture."""
+    known_apps: KnownApps = KnownApps()  # noqa: RUF009 - frozen dataclass, safe as a default
+    """The known-apps list beside the file (DESIGN 5.2), from ``load`` only."""
     overridden: frozenset[str] = frozenset()
     """Issue #48 / PR #53 review: the file keys an argument or the environment overrode at
     ``load``. Editing them in the file changes nothing, even after a restart, so a reload
@@ -171,6 +181,10 @@ class CaptureSettings:
     def denylist(self) -> Denylist:
         """The built-in default plus this file's additions (add-only)."""
         return Denylist.default().with_extra(self.denylist_extra)
+
+    def effective_denylist(self) -> Denylist:
+        """What capture enforces: ``denylist`` plus every app the owner's list ignores."""
+        return self.denylist().with_extra(self.known_apps.ignored)
 
     def registry(self) -> AdapterRegistry:
         return default_registry(
@@ -199,7 +213,10 @@ def load(
     (the CLI's ``--url``), then ``SEESAW_NATS_URL``, then ``[nats] url``; and
     ``SEESAW_CAPTURE_HEARTBEAT_S`` over ``[nats] heartbeat_s``. Raises ``ConfigError``
     before anything starts, or whatever ``fetch`` raises (``PasswordUnavailable``)."""
-    settings = read_settings(path)
+    settings = replace(
+        read_settings(path), known_apps=known_apps.load(path.with_name(known_apps.FILE_NAME))
+    )
+    KNOWN_APPS(log, apps=len(settings.known_apps.apps), ignored=len(settings.known_apps.ignored))
     password = env.get(PASSWORD_ENV, "")
     if not password and fetch is not None:
         password = fetch(settings.fnox)
@@ -229,7 +246,7 @@ def read_settings(path: Path, *, missing_ok: bool = True) -> CaptureSettings:
     """The file's settings, without the password. A missing file means the defaults (unless
     ``missing_ok`` is False). The file must be a regular file of at most 64 KiB, owned by
     this user, with no group or other access (mode 600 or stricter)."""
-    text = _read_text(path, missing_ok=missing_ok)
+    text = read_owner_file(path, FILE_NAME, max_bytes=MAX_FILE_BYTES, missing_ok=missing_ok)
     return CaptureSettings() if text is None else parse(text)
 
 
@@ -268,6 +285,22 @@ def reload_settings(path: Path, last_good: Denylist) -> tuple[Denylist, CaptureS
     return denylist, settings
 
 
+def reload_known_apps(path: Path) -> KnownApps | None:
+    """The known-apps list for a hot reload, or None (logged, except for a list that never
+    existed) if it is missing, unreadable or invalid: what is in force stays."""
+    try:
+        known = known_apps.read(path)
+        if known is None:
+            known_apps.check_never_seen(path)
+            return None
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, ConfigError) else "unexpected"
+        RELOAD_FAILED(log, error=type(exc).__name__, reason=reason[:MAX_FIELD_STR])
+        return None
+    KNOWN_APPS(log, apps=len(known.apps), ignored=len(known.ignored))
+    return known
+
+
 def reload_denylist(path: Path, last_good: Denylist) -> tuple[Denylist, bool]:
     """A denylist hot reload: ``(denylist, True)`` = ``last_good`` plus the built-in default
     plus the file's ``[denylist] extra``, or ``(last_good, False)`` if the file is missing,
@@ -282,46 +315,12 @@ def reload_denylist(path: Path, last_good: Denylist) -> tuple[Denylist, bool]:
 # --- reading ------------------------------------------------------------------------------------
 
 
-def _read_text(path: Path, *, missing_ok: bool) -> str | None:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)  # NONBLOCK: a FIFO cannot hang us
-    except FileNotFoundError:
-        if missing_ok:
-            return None
-        raise ConfigError(f"{FILE_NAME} is missing") from None
-    except OSError as exc:
-        raise ConfigError(f"cannot read {FILE_NAME} ({type(exc).__name__})") from None
-    try:
-        st = os.fstat(fd)  # the file we opened, not whatever the path names by now
-        if not stat.S_ISREG(st.st_mode):
-            raise ConfigError(f"{FILE_NAME} must be a regular file")
-        if st.st_mode & 0o077:
-            raise ConfigError(f"{FILE_NAME} must be mode 600 (no access for group or others)")
-        if st.st_uid != os.getuid():
-            raise ConfigError(f"{FILE_NAME} must be owned by the user running capture")
-        data = b""
-        while len(data) <= MAX_FILE_BYTES and (chunk := os.read(fd, MAX_FILE_BYTES + 1)):
-            data += chunk
-    except OSError as exc:
-        raise ConfigError(f"cannot read {FILE_NAME} ({type(exc).__name__})") from None
-    finally:
-        os.close(fd)
-    if len(data) > MAX_FILE_BYTES:
-        raise ConfigError(f"{FILE_NAME} is larger than {MAX_FILE_BYTES // 1024} KiB")
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ConfigError(f"{FILE_NAME} is not UTF-8") from None
-
-
 def parse(text: str) -> CaptureSettings:
     """Validate a ``capture.toml`` document (no file checks, no password)."""
     try:
         doc = tomllib.loads(text)
     except tomllib.TOMLDecodeError as exc:
-        m = re.search(r"line (\d+), column (\d+)", str(exc))
-        where = f" (line {m[1]}, column {m[2]})" if m else ""
-        raise ConfigError(f"{FILE_NAME} is not valid TOML{where}") from None
+        raise toml_error(FILE_NAME, exc) from None
     _known(doc, frozenset(_SCHEMA), "")
     sections: dict[str, dict[str, Any]] = {}
     for name in _SCHEMA:
@@ -429,16 +428,11 @@ def create_default(path: Path) -> bool:
 # --- validators (messages name the key, never the value) ---------------------------------------
 
 
-def _shown(key: str) -> str:
-    cut = "".join(c if c.isprintable() else "?" for c in key[:_KEY_SHOWN])
-    return cut + ("..." if len(key) > _KEY_SHOWN else "")
-
-
 def _known(table: Mapping[str, Any], allowed: frozenset[str], prefix: str) -> None:
     for key in table:
         if key not in allowed:
             hint = f" (the password comes from {PASSWORD_ENV} only)" if key == "password" else ""
-            raise ConfigError(f"unknown key '{prefix}{_shown(key)}'{hint}")
+            raise ConfigError(f"unknown key '{prefix}{shown_key(key)}'{hint}")
 
 
 def _text_ok(value: str, max_chars: int) -> bool:
@@ -470,7 +464,7 @@ def _overrides(value: object) -> tuple[tuple[str, str], ...]:
             )
         if not _text_ok(bundle_id, MAX_BUNDLE_ID_CHARS):
             raise ConfigError(f"{name} has a key that is not a bundle id")
-        key = f'{name}."{_shown(bundle_id)}"'
+        key = f'{name}."{shown_key(bundle_id)}"'
         if not isinstance(adapter_id, str) or adapter_id not in ADAPTER_IDS:
             raise ConfigError(f"{key} names an unknown adapter (one of {sorted(ADAPTER_IDS)})")
         folded = bundle_id.strip().casefold()

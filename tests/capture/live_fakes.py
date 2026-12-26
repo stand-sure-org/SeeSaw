@@ -115,6 +115,7 @@ def fake_live_builder(
             new_id=new_ulid,
             denylist=req.denylist,
             config=CaptureConfig(trailing_ms=trailing_ms, max_wait_ms=max(trailing_ms, 50)),
+            on_published=req.on_published,
         )
         bridge = AsyncBridge(service, req.publisher, req.loop_thread.loop)
         live: FakeLive

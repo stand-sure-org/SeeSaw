@@ -1067,3 +1067,34 @@ def test_crops_turned_on_again_after_the_switch_need_a_restart(
     [m] = [m for m in messages(caplog) if "on restart only" in m]
     assert "crops.enabled" in m
     assert offs == ["off"]
+
+
+# --- the known-apps list (DESIGN 5.2) -------------------------------------------------------------
+
+
+def test_the_known_apps_list_reaches_the_live_capture(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """At start: ``ignore`` is in the denylist capture runs with. While running: a new
+    ``ignore`` arrives by the poll, and the app in front, which has no entry, is reported."""
+    from seesaw.privacy import known_apps
+
+    path = tmp_path / known_apps.FILE_NAME
+    listed = '[apps."com.example.{}"]\npolicy = "ignore"\n'
+
+    def on_run(live: FakeLive) -> None:
+        live.emit()
+        assert wait_for(lambda: bool(r.nc.js.raw))
+        path.write_text(listed.format("later"))
+        path.chmod(0o600)
+        assert wait_for(lambda: "com.example.later" in live.service.denylist)
+        assert r.stop is not None
+        r.stop()
+
+    r = Rig(tmp_path, on_run=on_run)
+    r.settings = replace(r.settings, known_apps=known_apps.parse(listed.format("Diary")))
+    with caplog.at_level("INFO", logger="seesaw"):
+        assert r.run() == 0
+    assert "com.example.diary" in r.live.request.denylist
+    assert "com.example.diary" in r.live.service.denylist  # the reload only added
+    assert len([m for m in caplog.messages if "no entry in the known-apps list" in m]) == 1

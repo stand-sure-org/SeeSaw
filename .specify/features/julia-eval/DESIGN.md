@@ -1,8 +1,8 @@
 # Design: J1 labelling and evaluation
 
-**Version:** 0.16 (on waits up to 1.5 s, within a budget)
-**Date:** 2026-12-25
-**Changes:** v0.16: owner decision 2026-12-24: memos feed periodic summaries, so `on` waits up to 1.5 s (was 40 ms, at which only 50% of answers arrived), within a rolling budget of 2.5 s of waiting per 30 s (the `ack_wait`) so a burst cannot push a hold past `ack_wait` (9.5). Notifications are ypka's to design. v0.15: `summary` adds the share of answers inside the `on` deadline, the second label's usefulness (model right or both useful, over all marks) with a 95% Wilson interval, and marks by app; `review --shuffle` samples across bursts (9.6.1). v0.14: the shadow log showed 10 of 495 questions refused as too large (up to 2,801 tokens against a 2,048 batch); the sidecar runs at `-b 8192 -ub 8192` and the gate cuts the state to 7,168 UTF-8 bytes (sections 5 and 9.3.1). v0.13: the shadow log records each event's app process, whether its window changed, and the rules' label of the previous kept event of that process; `summary` counts how often that label matched the rules, the model and the owner's marks (9.4, 9.7). Nothing decides on it. v0.12: Gemini Decision 2 as an offline reference on the synthetic set only (`labelled_eval.py --reference gemini`, 9.8): labels 97% against Julia's 32-40%, so the label wording is not what fails; disposition is gate policy; two sharper `actionable` wordings helped the reference and hurt Julia, so `CRITERIA` is unchanged. v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
+**Version:** 0.17 (app role and title-only replays)
+**Date:** 2026-12-26
+**Changes:** v0.17: 9.9, two offline replays: the app's role is not sent to the model (capture-gate PLAN A3 parked), and title-only events are still asked. v0.16: owner decision 2026-12-24: memos feed periodic summaries, so `on` waits up to 1.5 s (was 40 ms, at which only 50% of answers arrived), within a rolling budget of 2.5 s of waiting per 30 s (the `ack_wait`) so a burst cannot push a hold past `ack_wait` (9.5). Notifications are ypka's to design. v0.15: `summary` adds the share of answers inside the `on` deadline, the second label's usefulness (model right or both useful, over all marks) with a 95% Wilson interval, and marks by app; `review --shuffle` samples across bursts (9.6.1). v0.14: the shadow log showed 10 of 495 questions refused as too large (up to 2,801 tokens against a 2,048 batch); the sidecar runs at `-b 8192 -ub 8192` and the gate cuts the state to 7,168 UTF-8 bytes (sections 5 and 9.3.1). v0.13: the shadow log records each event's app process, whether its window changed, and the rules' label of the previous kept event of that process; `summary` counts how often that label matched the rules, the model and the owner's marks (9.4, 9.7). Nothing decides on it. v0.12: Gemini Decision 2 as an offline reference on the synthetic set only (`labelled_eval.py --reference gemini`, 9.8): labels 97% against Julia's 32-40%, so the label wording is not what fails; disposition is gate policy; two sharper `actionable` wordings helped the reference and hurt Julia, so `CRITERIA` is unchanged. v0.11: S4 built: `review`, `mark` and `summary` as separate commands, payloads read as seesaw-consumer, the marks file, the summary (9.6.1). v0.10: S3 built: the pinned download, the sidecar's flags and LaunchAgent, the script's options, the doctor's checks (9.3.1). v0.9: S2b built: `on` publishes the second label; the answer is checked against the contract on the worker (9.2). v0.8: S2 built: the log's keys, files, pruning and one line per event on reading (9.4), `second_opinion_log_error` (9.5), aggregated events in the review (9.6). v0.7: S1 built: dropped events are not asked (9.1), counters listed (9.5), the client ignores proxies (section 2). v0.6: PR #68 review: `shadow` runs off the gate path, `on` has a 40 ms deadline (9.5); unset means `off`, bad values exit 2 (9.2); contract rules for the second label (9.2); pinned model revision (9.3). v0.5: section 9 after O10/O11: `on` carries two labels (additive `/1` fields), default `shadow`, review best effort within the TTL, consumer-side judgement, Markov prior noted. v0.4: section 9, second opinion (O9): modes off/shadow/on, trigger, merge rules, config, shadow log, sidecar; sections 3-4 (collector, labelling) superseded. v0.3: loopback-only URL, `last_flips`, error handling (section 2, PR #66 review). v0.2: noul and option-order probe (section 2, Q8); stratified reservoir sampling with weights (3.2); reproducibility fields; McNemar power at n = 200 (6.2); control-arm option (6.3). v0.1: first draft.
 
 ## 1. Shape
 
@@ -506,3 +506,47 @@ the gate errs towards keeping, and when the two disagree it passes both labels o
     unchanged. Any later wording change must be measured on Julia, not only on the reference.
     The second opinion asks only `label`, so `actionable` does not affect the shadow log.
 
+### 9.9 Two offline replays (2026-12-26)
+Stored payloads were sent again to the local sidecar, `label` alone in both orders, with one thing
+changed at a time. Only counts were printed. **"Changed" is not "better":** no live event here was
+marked. The payload does not store `duplicate` or `text_changed`, so the replayed state is close to
+the original, not equal.
+
+**The app's role (capture-gate D9, PLAN A3).** 94 events, 7 apps, at most 40 per app, 70 of them with
+no text. Labels changed against the same event without a role:
+
+| Where the role goes | Real role | Two neutral roles | Wrong role |
+|---|---:|---:|---:|
+| A field in `state` | 23 | 23, 26 | 21 |
+| A sentence in the question | 27 | 16, 14 | 14 |
+| ... Zellij only (40) | 12 | 3, 3 | 4 |
+| ... other apps (54) | 15 | 13, 11 | 10 |
+
+- The neutral roles were "software application" and "general purpose program"; the wrong one was
+  "spreadsheet".
+- As a field, a role that says nothing changes as many labels as the real one. In the question the
+  real role stands out mostly on Zellij, which the rules now label themselves.
+- **Outcome: the role is not sent, and A3 is parked.** Try again if the model is swapped (9.3).
+
+**Is a title enough?** The rules say `other` when an event has almost no text, so the shadow log
+splits on it. Zellij is left out below.
+
+| | Almost no text | With text |
+|---|---:|---:|
+| Shadow log: answered | 427 | 678 |
+| Shadow log: model differs from the rules | 121 (28%) | 669 (99%) |
+| Replay: events | 42 | 33 |
+| Replay: model says `other` | 39 | 12 |
+| Replay: a neutral sentence before the question changes the label | 3, 2 | 10, 12 |
+| Replay: the two option orders disagree | 37 | 23 |
+
+- With only a title the model mostly says `other`, as the rules do. That adds nothing, but it is
+  not a wild guess either: a neutral sentence rarely moves it. The swaying is in events with text.
+- On the synthetic set (68 events, right answers known) the model has 27 right with everything, 17
+  with the text removed, and 7 with the title, document and URL removed too. So a title does tell
+  it something, and the text tells it more. The rules have 62 right.
+- Only 4 of the 121 title-only disagreements are marked: rules 3, both 1.
+- **Outcome: nothing changes.** Skipping these events would drop 121 of 840 disagreements (14%), and
+  four marks cannot show whether that loses anything useful.
+- **Limits.** The replay is small, comes from one day and covers few apps (7 and 3). Its title-only
+  events differed from the rules less often (3 of 42) than the log's did.

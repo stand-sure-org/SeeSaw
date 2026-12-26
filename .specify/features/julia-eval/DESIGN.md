@@ -529,7 +529,9 @@ no text. Labels changed against the same event without a role:
 - **Outcome: the role is not sent, and A3 is parked.** Try again if the model is swapped (9.3).
 
 **Is a title enough?** The rules say `other` when an event has almost no text, so the shadow log
-splits on it. Zellij is left out below.
+splits on it. Zellij is left out below. The 75 replayed events are a separate, later sample from the
+94 above: every asked event of the previous 23.5 hours whose payload was still stored, at most 40
+per app and kind.
 
 | | Almost no text | With text |
 |---|---:|---:|
@@ -546,7 +548,8 @@ splits on it. Zellij is left out below.
   with the text removed, and 7 with the title, document and URL removed too. So a title does tell
   it something, and the text tells it more. The rules have 62 right.
 - Only 4 of the 121 title-only disagreements are marked: rules 3, both 1.
-- **Outcome: nothing changes.** Skipping these events would drop 121 of 840 disagreements (14%), and
-  four marks cannot show whether that loses anything useful.
-- **Limits.** The replay is small, comes from one day and covers few apps (7 and 3). Its title-only
+- **Outcome: nothing changes.** Skipping these events would drop 121 of 840 disagreements (14%; the 840
+  are the table's 121 and 669 plus 50 from Zellij), and four marks cannot show whether that loses anything useful.
+- **Limits.** The replay is small, comes from one day and covers few apps (7 for the
+  events with almost no text, 3 for those with text). Its title-only
   events differed from the rules less often (3 of 42) than the log's did.

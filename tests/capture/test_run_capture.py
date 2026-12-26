@@ -502,6 +502,31 @@ def test_a_failure_after_connecting_closes_the_connection(tmp_path: Path) -> Non
     assert r.stop is None  # never got as far as the signal handlers
 
 
+def test_a_close_that_fails_too_is_logged_and_keeps_the_first_error(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    r = Rig(tmp_path)
+
+    async def broken_close() -> None:
+        raise OSError
+
+    def broken(req: Any) -> FakeLive:
+        r.nc.close = broken_close  # type: ignore[method-assign]
+        raise RuntimeError("AppKit said no")
+
+    deps = CaptureDeps(
+        config_path=r.config_path,
+        scrubber=r.deps.scrubber,
+        connect=r.deps.connect,
+        build_live=broken,
+        install_signals=r.deps.install_signals,
+    )
+    with pytest.raises(RuntimeError, match="AppKit"):
+        run_capture(r.settings, deps)
+    errors = [x.fields for x in caplog.records if x.event == "capture_nats_error"]  # type: ignore[attr-defined]
+    assert errors == [{"error": "OSError", "repeats": 0}]
+
+
 # --- signals -----------------------------------------------------------------------------------
 
 

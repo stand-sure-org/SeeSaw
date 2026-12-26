@@ -842,7 +842,7 @@ source = "owner"            # or "builtin", "model"
 An unknown key, policy or source is an error, and so are two ids that differ only in case. `seesaw.privacy.known_apps` holds the parser and the `KnownApps` value; it does no I/O beyond the read and imports neither PyObjC nor NATS.
 
 **Where it acts.** Only in `seesaw-capture`. The gate is the wrong place: it runs after the AX read.
-- `CaptureSettings.denylist()` stays built-in plus `[denylist] extra`. The effective denylist is that `.with_extra(known.ignored)`. Attach, signal, frame, trust probe, held events and crops already check it.
+- `CaptureSettings.denylist()` stays built-in plus `[denylist] extra`. The effective denylist is that `.with_extra(known.ignored)`. Attach, signal, frame, trust probe, held events and crops already check it. `Denylist` strips and casefolds both sides, so an `ignore` entry matches whatever case macOS reports.
 - **Precedence:** the denylist wins. An entry with `policy = "capture"` for a denylisted app changes nothing, and `seesaw apps` says so.
 - **Start:** no file means no entries. A file that does not parse stops capture with exit 1 and the reason, like a bad `capture.toml`. Starting without it would capture the apps the owner chose to ignore.
 - **Reload:** `DenylistWatcher` polls this file too. As for the denylist (owner decision 2026-12-10), a reload only adds: a new `ignore` applies within 2 s, and changing `ignore` to `capture` waits for a restart. A bad or missing file keeps what is in force.
@@ -852,7 +852,7 @@ An unknown key, policy or source is an error, and so are two ids that differ onl
 **Command.** `seesaw apps`:
 - `list`: entries, with a mark where the denylist overrides one;
 - `new`: ids from `capture_new_app` lines in `capture.log` and its rotated files, less those with an entry now;
-- `set <bundle-id> [--role TEXT] [--policy capture|ignore]`: writes a temporary file and renames it, so capture never reads half a file. `source` becomes `owner` when a role is given. For a denylisted id it writes the entry and says it has no effect. For `ignore` to `capture` it says a restart is needed.
+- `set <bundle-id> [--role TEXT] [--policy capture|ignore]`: writes a temporary file and renames it, so capture never reads half a file. The id and role are checked by the parser's own rules first (one line, no control characters), and strings are written escaped, never pasted into a template. The new text is parsed again and must equal the intended entries before the rename. A bad value exits 2 and leaves the file unchanged. `source` becomes `owner` when a role is given. For a denylisted id it writes the entry and says it has no effect. For `ignore` to `capture` it says a restart is needed.
 
 **Not in this design.**
 - **Sending the role to the second-opinion model.** That waits for the shadow A/B in D9, judged on the owner's marks (increment A3). The role does not enter the raw event, memo or payload; if it ever does, it is an optional field under 7.4.
@@ -866,6 +866,8 @@ An unknown key, policy or source is an error, and so are two ids that differ onl
 4. A bad file stops the start, and keeps the last good list while running.
 5. `set` during a reload never exposes a partial file, and the file is 600 from its creation.
 6. `capture_new_app` appears once per app and run, and never for a denylisted or ignored one.
+7. An `ignore` entry for `com.Example.Notes` blocks `com.example.notes`: the same assertions as test 1.
+8. `set` with a quote, a backslash or an emoji in the role round-trips. With a newline, or a quote in the id, it exits 2 and the file's bytes do not change.
 
 ## 6. Window crops (degraded AX only; D5)
 

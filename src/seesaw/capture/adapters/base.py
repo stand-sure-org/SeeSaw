@@ -241,28 +241,44 @@ def _outside_key_block(before: str, text: str, probe: Probe) -> str | None:
             return None
 
 
+MAX_SPACE_RUN = 16
+"""Keeps four levels of indentation; a longer run is screen padding."""
+
+_PADDING = re.compile(f" {{{MAX_SPACE_RUN + 1},}}")
+
+
+def squeeze_padding(text: str) -> str:
+    """Drop blanks at row ends and shorten longer runs of spaces to ``MAX_SPACE_RUN``. A
+    full-screen program (Zellij, tmux) pads every pane to its width, so a mostly empty screen
+    used up the byte cap and lost its rows. Only spaces and tabs go."""
+    rows = (row.rstrip(" \t") for row in text.split("\n"))
+    return _PADDING.sub(" " * MAX_SPACE_RUN, "\n".join(rows))
+
+
 def clip_tail(value: str, limits: TailLimits, probe: Probe) -> tuple[str | None, bool]:
     """The newest text of a terminal buffer (AC2.2), keeping the END: trailing blank rows are
-    trimmed, then at most ``max_lines`` lines and ``max_bytes`` UTF-8 bytes. Whole leading
-    lines go first; if the newest line alone is over the cap it is cut at whitespace (a token
-    is never cut in two), and with no whitespace to cut at it is dropped (fail closed,
-    ``text_unbounded``). Only a window of ``2 * (max_bytes + 1)`` characters is ever split,
-    so a huge scrollback is never split whole. A tail that would start inside a private-key
-    block loses the block's remainder, or everything (``private_key_cut``). Returns (text,
-    truncated); trimming the blank rows is not truncation."""
+    trimmed and padding is squeezed, then at most ``max_lines`` lines and ``max_bytes`` UTF-8
+    bytes. Whole leading lines go first; if the newest line alone is over the cap it is cut at
+    whitespace (a token is never cut in two), and with no whitespace to cut at it is dropped
+    (fail closed, ``text_unbounded``). Only a window of ``4 * (max_bytes + 1)`` characters is
+    ever split, so a huge scrollback is never split whole. A tail that would start inside a
+    private-key block loses the block's remainder, or everything (``private_key_cut``). Returns
+    (text, truncated); trimming the blank rows and padding is not truncation."""
     value = value.rstrip()
     if not value:
         return None, False
-    # A char is >= 1 byte and CRLF -> LF at most halves the window, so after normalising the
-    # window still holds more than max_bytes whenever anything was left out before it.
-    lo = max(0, len(value) - 2 * (limits.max_bytes + 1))
-    window = value[lo:].replace("\r\n", "\n")
+    # Four times the cap, for the padding: 60 rows of up to 546 columns.
+    lo = max(0, len(value) - 4 * (limits.max_bytes + 1))
+    window = squeeze_padding(value[lo:].replace("\r\n", "\n"))
     rows = window.split("\n")
     truncated = lo > 0
-    partial = False  # whether the kept text may start in the middle of a token
+    # Whether the kept text may start in the middle of a token. The window itself can: squeezed,
+    # it may fit both limits, and then no later cut removes its first, broken token.
+    partial = lo > 0 and not (value[lo - 1].isspace() or value[lo].isspace())
     if len(rows) > limits.max_lines:
         rows = rows[-limits.max_lines :]
         truncated = True
+        partial = False
     text = "\n".join(rows)
     raw = text.encode("utf-8")
     if len(raw) > limits.max_bytes:

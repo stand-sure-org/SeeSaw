@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -29,7 +30,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from planted import github_pat, private_key_block, seeded
 
-from seesaw.capture.adapters.base import Probe, TailLimits, WalkLimits, clip_tail
+from seesaw.capture.adapters.base import Probe, TailLimits, WalkLimits, clip_tail, squeeze_padding
 from seesaw.capture.adapters.generic import GenericAdapter
 from seesaw.capture.adapters.registry import default_registry
 from seesaw.capture.adapters.terminal import TERMINAL_BUNDLE_IDS, TerminalAdapter
@@ -290,6 +291,51 @@ def test_huge_scrollback_is_not_split_whole() -> None:
     assert truncated
 
 
+def test_blank_padding_does_not_use_up_the_byte_cap() -> None:
+    """Zellij in Ghostty, two panes side by side, 232 columns (2026-12-26): 8,038 characters of
+    which 178 were not spaces, cut off at 35 of the screen's rows."""
+    rows = [f"$ left {i:02d}".ljust(115) + "│" + f"$ right {i:02d}".ljust(116) for i in range(56)]
+    text, truncated, reasons = tail("\n".join(rows))
+    assert text is not None
+    assert (truncated, reasons) == (False, ())
+    got = text.split("\n")
+    assert len(got) == 56
+    assert got[0] == "$ left 00" + " " * 16 + "│$ right 00"
+
+
+def test_indentation_up_to_16_spaces_is_kept_and_row_ends_are_trimmed() -> None:
+    value = "def f():   \n" + " " * 16 + "x = 1\n" + " " * 40 + "y\n\tz\t"
+    assert tail(value)[0] == "def f():\n" + " " * 16 + "x = 1\n" + " " * 16 + "y\n\tz"
+
+
+def test_a_window_that_starts_inside_a_token_drops_it_when_padding_shrinks_the_rest() -> None:
+    """Squeezed, the window can fit the cap, so no later cut removes the token's tail."""
+    secret = github_pat(seeded(43))
+    window = 4 * (8192 + 1)
+    after = "\n" + "a" + " " * (window - 12) + "b"
+    value = "old\n" + secret + after
+    assert len(after) < window < len(secret + after)
+    text, truncated, _ = tail(value)
+    assert text == "a" + " " * 16 + "b"
+    assert truncated
+
+
+def test_a_window_starting_on_a_line_boundary_keeps_its_first_line() -> None:
+    window = 4 * (8192 + 1)
+    kept = "first\n" + "a" + " " * (window - 8) + "b"
+    assert len(kept) == window
+    text, truncated, _ = tail("old\n" + kept)
+    assert text == "first\na" + " " * 16 + "b"
+    assert truncated
+
+
+def test_long_runs_of_blanks_take_linear_time() -> None:
+    value = "a" + " \t" * 16_000 + "b" + " " * 32_000 + "c"
+    started = time.perf_counter()
+    assert squeeze_padding(value).endswith("b" + " " * 16 + "c")
+    assert time.perf_counter() - started < 0.1  # about 0.2 ms; a backtracking pattern takes seconds
+
+
 def test_tail_limits_must_be_positive() -> None:
     for bad in ({"max_lines": 0}, {"max_bytes": 0}):
         with pytest.raises(ValueError, match="must be >= 1"):
@@ -302,8 +348,10 @@ def test_custom_tail_limits() -> None:
 
 # --- properties ------------------------------------------------------------------------------
 
-_LINE = st.text(
-    alphabet=st.sampled_from(["a", "Z", "0", " ", "\t", "é", "构", "🙂", "\r"]), max_size=400
+_CHARS = ["a", "Z", "0", " ", "\t", "é", "构", "🙂", "\r"]
+_LINE = st.one_of(
+    st.text(alphabet=st.sampled_from(_CHARS), max_size=400),
+    st.lists(st.sampled_from([*_CHARS, " " * 30, " " * 200]), max_size=40).map("".join),  # padded
 )
 
 
@@ -314,7 +362,7 @@ def test_any_buffer_tail_is_bounded_and_a_suffix_cut_on_whitespace(
 ) -> None:
     value = "\n".join(rows) + "\n" * pad
     text, truncated, _ = tail(value)
-    whole = value.replace("\r\n", "\n").rstrip()
+    whole = squeeze_padding(value.replace("\r\n", "\n")).rstrip()
     if text is None:
         assert not truncated
         return
@@ -498,7 +546,7 @@ def test_no_key_body_reaches_the_published_event(
 
 
 def test_byte_cut_landing_before_whitespace_keeps_the_newest_line() -> None:
-    newest = " tail " + "w " * 40 + "\nend"
+    newest = " tail " + "w " * 40 + "w\nend"
     value = "older\n" + "x" * 30 + newest
     text, truncated, _ = tail(value, TailLimits(max_bytes=len(newest)))
     assert text == newest.lstrip()

@@ -343,6 +343,39 @@ def test_a_long_bundle_id_does_not_break_the_report(caplog: pytest.LogCaptureFix
     assert len(reported(caplog)) == 1
 
 
+async def test_a_failing_report_does_not_hold_up_the_events_behind_it() -> None:
+    def boom(bundle_id: str) -> None:
+        raise RuntimeError
+
+    r = rig(on_published=boom)
+    r.service.on_launch(TERMINAL)
+    for notification in ("activate", "AXTitleChanged"):
+        r.service.signal(TERMINAL.pid, notification)
+        settle(r)
+    queued = r.service.pending()
+    assert queued >= 1
+    assert len(await published(r)) == queued
+    assert r.service.counters()["on_published_error"] == queued
+
+
+def test_a_marker_that_cannot_be_written_holds_nothing_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def refuse(path: Path) -> None:
+        raise ConfigError("cannot write the marker")
+
+    monkeypatch.setattr("seesaw.privacy.known_apps.mark_seen", refuse)
+    live = Live()
+    w = watcher(tmp_path, live)
+    write(tmp_path / FILE_NAME, listed((DIARY, "ignore")))
+    write(tmp_path / "capture.toml", '[denylist]\nextra = ["com.example.Other"]\n')
+    with caplog.at_level(logging.INFO, logger="seesaw"):
+        assert w.check() is True
+    assert DIARY in live.denylist
+    assert "com.example.Other" in live.denylist
+    assert any("cannot write the marker" in m for m in caplog.messages)
+
+
 # --- boundaries ---------------------------------------------------------------------------------
 
 

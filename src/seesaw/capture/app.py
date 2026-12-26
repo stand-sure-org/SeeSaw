@@ -71,7 +71,7 @@ from seesaw.capture.heartbeat import CaptureHeartbeat, CaptureStats, CropStats
 from seesaw.capture.new_apps import NewApps
 from seesaw.capture.ports import CropStore, RawPublisher, Scrubber
 from seesaw.capture.runtime import LoopThread, SystemClock
-from seesaw.log import EVENTS
+from seesaw.log import EVENTS, MAX_FIELD_STR
 from seesaw.nats.accounts import CAPTURE
 from seesaw.nats.client import DEFAULT_PENDING_BYTES, ConnectionEvents
 from seesaw.nats.client import connect as nats_connect
@@ -81,6 +81,7 @@ from seesaw.nats.publish import JsRawPublisher
 from seesaw.nats.topology import HEALTH_CAPTURE, TOPOLOGY
 from seesaw.privacy import known_apps
 from seesaw.privacy.denylist import Denylist
+from seesaw.settings import ConfigError
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +99,12 @@ SHUTDOWN_TIMEOUT = EVENTS.define(
     "capture_shutdown_timeout",
     logging.ERROR,
     "graceful shutdown took longer than {timeout_s} s; cancelled",
+)
+FAILED_MARKER = EVENTS.define(
+    4049,
+    "capture_known_apps_marker_failed",
+    logging.WARNING,
+    "known-apps list applied, but {reason}",
 )
 FAILED = EVENTS.define(4038, "capture_failed", logging.ERROR, "capture failed ({error})")
 NATS_ERROR = EVENTS.define(
@@ -452,7 +459,10 @@ class DenylistWatcher:
         self._submit(partial(self._apply, self._last))
         if self._new_apps is not None:
             self._new_apps.known = known
-        known_apps.mark_seen(self._known_path)  # last: a failure must not undo the ignore
+        try:  # last: a failure must not undo the ignore or hold back the config file's check
+            known_apps.mark_seen(self._known_path)
+        except ConfigError as exc:
+            FAILED_MARKER(log, reason=str(exc)[:MAX_FIELD_STR])
         return True
 
     def _check_config(self) -> bool:

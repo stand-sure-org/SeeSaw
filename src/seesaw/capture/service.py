@@ -611,7 +611,10 @@ class CaptureService:
             self._outbox.pop_if(queued)  # evicted mid-await (overflow): nothing to pop
             self._counters["published"] += 1
             if self._on_published is not None:
-                self._on_published(queued.app.bundle_id)
+                try:
+                    self._on_published(queued.app.bundle_id)
+                except Exception:  # reporting must never hold up the events behind it
+                    self._counters["on_published_error"] += 1
             with self._latency_lock:
                 self._latency.append(self._clock.monotonic_ms() - queued.settled_ms)
             sent += 1

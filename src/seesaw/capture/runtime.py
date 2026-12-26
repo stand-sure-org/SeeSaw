@@ -310,8 +310,11 @@ class CaptureRuntime:
     def app_terminated(self, pid: int) -> None:
         self._worker.submit(partial(self._service.on_terminate, pid))
 
-    def app_activated(self, pid: int) -> None:
+    def app_activated(self, pid: int, app: AppInfo | None = None) -> None:
+        """``app``: a regular app, so the service can add one it does not know."""
         self.ax_notification(pid, "activate")
+        if app is not None:
+            self._worker.submit(partial(self._service.on_front, app))
 
     def app_in_front(self, pid: int) -> None:
         """Start-up seed: the app already in front (no event; E1 row 1.1)."""

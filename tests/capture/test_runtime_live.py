@@ -297,7 +297,7 @@ class _Recorder:
     def app_terminated(self, pid: int) -> None:
         self.seen.append(("terminate", pid, ""))
 
-    def app_activated(self, pid: int) -> None:
+    def app_activated(self, pid: int, app: AppInfo | None = None) -> None:
         self.seen.append(("activate", pid, ""))
 
 

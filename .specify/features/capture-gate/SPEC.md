@@ -74,8 +74,8 @@ When AX yields no usable text for an allowed app, a single window crop is captur
 - **AC5.4** Captured text and titles/URLs pass the secret scrubber; matches are replaced with `[REDACTED:<rule_id>]`; only rule ids and counts are recorded, never the secret.
 - **AC5.5** A planted corpus of secrets (all vendored gitleaks rule examples + project fixtures) never appears in raw events, payloads, memos, logs or crops-metadata. The gate re-scrubs as defence in depth.
 - **AC5.6** Known limit, documented: image crops cannot be scrubbed (see DESIGN "Findings that challenge decisions", F1). Mitigations are AC4.1 (c)(d) and denylist.
-- **AC5.7** (FR-027) Given an app with policy `ignore`, when it sends signals, then it has no observer, and there is no AX read, no event and no crop. A denylisted app stays blocked whatever its entry says.
-- **AC5.8** (FR-028) Given an app with no entry, when it is first captured in a run, then its event is published and it is reported as new exactly once.
+- **AC5.7** (FR-027) (a) Given an app with policy `ignore` when capture starts, when it sends signals, then it has no observer, and there is no AX read, no event and no crop. (b) Given `ignore` is added while capture runs, then the same holds after the next poll (at most 2 s); events already published stay until they expire. A denylisted app stays blocked whatever its entry says.
+- **AC5.8** (FR-028) Given an app with no entry, when its first event in a run is published, then it is reported as new, exactly once in that run.
 
 ### US6 - Consumer contract (P1)
 ypka (or any consumer) can rely on the memo and payload formats without reading SeeSaw code.

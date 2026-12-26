@@ -846,10 +846,10 @@ An unknown key, policy or source is an error, and so are two ids that differ onl
 **Where it acts.** Only in `seesaw-capture`. The gate is the wrong place: it runs after the AX read.
 - `CaptureSettings.denylist()` stays built-in plus `[denylist] extra`. The effective denylist is that `.with_extra(known.ignored)`. Attach, signal, frame, trust probe, held events and crops already check it. `Denylist` strips and casefolds both sides, so an `ignore` entry matches whatever case macOS reports.
 - **Precedence:** the denylist wins. An entry with `policy = "capture"` for a denylisted app changes nothing, and `seesaw apps` says so.
-- **Start:** a list that never existed means no entries. A list that existed and is gone stops capture with exit 1, naming the path and how to reset. The marker is an empty `known-apps.seen` beside it, written by capture after each good read and by `set` after its rename. It is not the lock file, which exists before the first write. To drop the list on purpose, delete both. If the whole support directory is lost the marker goes too; `capture.toml` is lost with it, and that case is not covered. A file that does not parse stops capture with exit 1 and the reason, like a bad `capture.toml`. Starting without it would capture the apps the owner chose to ignore.
+- **Start:** a list that never existed means no entries. A list that existed and is gone stops capture with exit 2, naming the path and how to reset. The marker is an empty `known-apps.seen` beside it, created if absent by capture after a good read and by `set` after its rename. Marker and lock are mode 600. It is not the lock file, which exists before the first write. To drop the list on purpose, delete both. If the whole support directory is lost the marker goes too; `capture.toml` is lost with it, and that case is not covered. A file that does not parse stops capture with exit 2 and the reason: a `ConfigError`, the same path as a bad `capture.toml`. launchd restarts capture only after a crash, so neither case loops. Starting without it would capture the apps the owner chose to ignore.
 - **Reload:** `DenylistWatcher` polls this file too. As for the denylist (owner decision 2026-12-10), a reload only adds: a new `ignore` applies within 2 s through `set_denylist` on the AX worker, which detaches an app already observed. Frames still waiting are dropped by the guard, and held events at flush. **Accepted gap:** until the next poll, up to 2 s, a newly ignored app can still be captured; `set` says so. Changing `ignore` to `capture` waits for a restart. A bad or missing file keeps what is in force.
 
-**New apps (FR-028).** The first time in a run that capture queues an event for an app with no entry, it logs `capture_new_app` (4047) with the bundle id, once per app. Bundle ids are already in this log and are not captured text. No new file is kept.
+**New apps (FR-028).** The first time in a run that capture publishes an event for an app with no entry, it logs `capture_new_app` (4047) with the bundle id, once per app. Bundle ids are already in this log and are not captured text. No new file is kept.
 
 **Command.** `seesaw apps`:
 - `list`: entries, with a mark where the denylist overrides one;
@@ -866,19 +866,20 @@ An unknown key, policy or source is an error, and so are two ids that differ onl
 2. A denylisted id stays blocked when its entry says `capture`.
 3. Adding `ignore` while events are held drops them at flush (issue #42's rule).
 4. A bad file stops the start, and keeps the last good list while running.
-5. `set` during a reload never exposes a partial file, and the file is 600 from its creation.
-6. `capture_new_app` appears once per app and run, and never for a denylisted or ignored one.
+5. `set` during a reload never exposes a partial file, and the file, the lock and the marker are 600 from their creation.
+6. `capture_new_app` appears once per app and run, and never for a denylisted or ignored one. A frame dropped by the scrubber does not count: the app is reported at its first published event.
 7. An `ignore` entry for `com.Example.Notes` blocks `com.example.notes`: the same assertions as test 1.
 8. `set` with a quote, a backslash or an emoji in the role round-trips. With a newline, or a quote in the id, it exits 2 and the file's bytes do not change.
 9. `version = 2` stops the start with a message naming the version; a file with no version parses as 1.
 10. Two `set` runs at once for different ids leave both entries.
 11. `set com.Example.Notes` on a file holding `com.example.notes` updates it: still one entry.
 12. An app already observed, with a debounced frame, a queued frame and a held event, gets an `ignore` by reload: its observer is removed, and there are no further reader calls and no event.
-13. At start, a file with mode 0644, a symlink, a foreign owner and a FIFO each exit 1. So do an unknown key, policy or source, and two ids differing only in case. The message names the key, never the role.
+13. At start, a file with mode 0644, a symlink, a foreign owner and a FIFO each exit 2. So do an unknown key, policy or source, and two ids differing only in case. The message names the key, never the role.
 14. `seesaw.gate` never imports the known-apps module, and no `RawEvent`, memo or payload schema has a `role` field.
-15. A list read on an earlier run and now absent exits 1 and names the path. With neither list nor marker, capture starts with no entries. A crash after the lock is made and before the first rename does not block a start.
+15. A list read on an earlier run and now absent exits 2 and names the path. With neither list nor marker, capture starts with no entries. A crash after the lock is made and before the first rename does not block a start.
 16. `set --policy ignore` prints the 2 s notice. A signal after the next poll makes no reader call.
 17. A log line whose id breaks the id rule is not listed by `new`.
+18. An entry from `model` never changes the role of an `owner` entry, and never sets or changes any policy (FR-029). A last-writer-wins merge must fail this test.
 
 ## 6. Window crops (degraded AX only; D5)
 

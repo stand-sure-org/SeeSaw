@@ -1,8 +1,8 @@
 # Spec: SeeSaw capture + gate (v1)
 
-**Version:** 1.6 (Zellij is a terminal)
+**Version:** 1.7 (known apps)
 **Date:** 2026-12-26
-**Changes:** v1.6: FR-007 adds `dev.zellij.Zellij` (owner, 2026-12-26). v1.5: NFR-P8 revised from 40 ms to a 1.5 s wait within a 2.5 s-per-30 s budget (owner decision 2026-12-24: memos feed periodic summaries; julia-eval DESIGN v0.16). v1.4: AC1.3 and NFR-P2 measure memo latency from the gate's decision to publish; text events wait for their aggregation bucket (FR-032), so their raw-to-memo latency is up to the 5 s window plus 250 ms. These targets predated v1.3. v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
+**Changes:** v1.7: FR-026 to FR-029, the known-apps list (from DECISION 1.3, D9). v1.6: FR-007 adds `dev.zellij.Zellij` (owner, 2026-12-26). v1.5: NFR-P8 revised from 40 ms to a 1.5 s wait within a 2.5 s-per-30 s budget (owner decision 2026-12-24: memos feed periodic summaries; julia-eval DESIGN v0.16). v1.4: AC1.3 and NFR-P2 measure memo latency from the gate's decision to publish; text events wait for their aggregation bucket (FR-032), so their raw-to-memo latency is up to the 5 s window plus 250 ms. These targets predated v1.3. v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
 
 This spec says WHAT and WHY. Technology, threading, and NATS configuration live in `DESIGN.md`; sequencing in `PLAN.md`.
 Items marked **[target]** are budgets to be validated by a benchmark increment, not measurements.
@@ -74,6 +74,8 @@ When AX yields no usable text for an allowed app, a single window crop is captur
 - **AC5.4** Captured text and titles/URLs pass the secret scrubber; matches are replaced with `[REDACTED:<rule_id>]`; only rule ids and counts are recorded, never the secret.
 - **AC5.5** A planted corpus of secrets (all vendored gitleaks rule examples + project fixtures) never appears in raw events, payloads, memos, logs or crops-metadata. The gate re-scrubs as defence in depth.
 - **AC5.6** Known limit, documented: image crops cannot be scrubbed (see DESIGN "Findings that challenge decisions", F1). Mitigations are AC4.1 (c)(d) and denylist.
+- **AC5.7** (FR-027) (a) Given an app with policy `ignore` when capture starts, when it sends signals, then it has no observer, and there is no AX read, no event and no crop. (b) Given `ignore` is added while capture runs, then the same holds after the next poll (at most 2 s); events already published stay until they expire. A denylisted app stays blocked whatever its entry says.
+- **AC5.8** (FR-028) Given an app with no entry, when its first event in a run is published, then it is reported as new, exactly once in that run.
 
 ### US6 - Consumer contract (P1)
 ypka (or any consumer) can rely on the memo and payload formats without reading SeeSaw code.
@@ -99,7 +101,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-004** Resolve an adapter by `CFBundleIdentifier`; use the generic adapter when none matches.
 - **FR-005** Adapters return a normalized `Extraction` (title, document, url, text, text_source, ax_health); raw AX objects never leave the adapter layer.
 - **FR-006** Generic adapter: title, `AXDocument`, focused-element text via `AXSelectedText` then `AXValue`, bounded.
-- **FR-007** Terminal adapter (bundle ids: `com.mitchellh.ghostty`, `com.googlecode.iterm2`, optionally `com.apple.Terminal`, and `dev.zellij.Zellij` (owner, 2026-12-26)): selected text first, else last-N-lines (AC2.2).
+- **FR-007** Terminal adapter (bundle ids: `com.mitchellh.ghostty`, `com.googlecode.iterm2`, optionally `com.apple.Terminal`, and `dev.zellij.Zellij` (owner, 2026-12-26; what its AX tree exposes is unverified)): selected text first, else last-N-lines (AC2.2).
 - **FR-008** Browser adapter (`com.google.Chrome`, `com.apple.Safari`; other Chromium bundle ids by config): title, URL from the web area, selected text, bounded excerpt, Chromium accessibility wake, URL sanitisation (AC3.1).
 - **FR-009** Text limits: excerpt <= 8 KiB (config), title <= 512 chars, URL <= 2048 chars.
 - **FR-010** Compute `ax_health` in {`ok`, `partial`, `degraded`, `empty`, `timeout`} with reasons.
@@ -113,6 +115,10 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-023** Scrub text, title, URL with the vendored gitleaks rule set (pinned version), plus entropy rule, before publishing. **Fail closed:** any scrubber exception or budget overrun drops the frame (text, title, document and URL) and counts `scrub_error`; if the rule set fails to load or compile, capture does not start publishing.
 - **FR-024** Best-effort private-window detection for Chrome/Safari (window attributes/title markers); on uncertainty prefer suppress. Safari also fails closed on its start page and on frames with no focused window (E1 row 3.4). Detection is flagged **unverified** until E1.
 - **FR-025** The password-manager clipboard types (`org.nspasteboard.ConcealedType`, `TransientType`) are recorded as a requirement for the future clipboard feature only; nothing implemented in v1.
+- **FR-026** (D9) Known-apps list: one entry per bundle id with a role, a policy (`capture` or `ignore`) and the role's source (`owner`, `builtin` or `model`), in an owner-only file on this Mac.
+- **FR-027** (D9, D7) An app with policy `ignore` is treated as denylisted by capture: no observer, no AX read, no event, no crop. No entry can lift the denylist (FR-022). A list that is unreadable, or was there before and is missing, stops capture at start; while running, the last good one stays in force. A new `ignore` applies to a running capture within 2 s.
+- **FR-028** (D9) An app with no entry is captured and reported as new.
+- **FR-029** (D9) Only the owner sets a policy. A model may suggest a role, from an app's metadata and never from captured text; its suggestion is marked `model` and never replaces an owner's role.
 
 ### Gate
 - **FR-030** Durable pull consumer on the raw stream; explicit ack; idempotent by event id.

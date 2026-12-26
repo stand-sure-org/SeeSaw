@@ -63,10 +63,12 @@ from seesaw.capture.config import (
     NEEDS_RESTART,
     CaptureSettings,
     NatsSettings,
+    reload_known_apps,
     reload_settings,
     restart_keys,
 )
 from seesaw.capture.heartbeat import CaptureHeartbeat, CaptureStats, CropStats
+from seesaw.capture.new_apps import NewApps
 from seesaw.capture.ports import CropStore, RawPublisher, Scrubber
 from seesaw.capture.runtime import LoopThread, SystemClock
 from seesaw.log import EVENTS
@@ -77,6 +79,7 @@ from seesaw.nats.cropstore import ObjectStoreCropStore
 from seesaw.nats.health import CoreHealth
 from seesaw.nats.publish import JsRawPublisher
 from seesaw.nats.topology import HEALTH_CAPTURE, TOPOLOGY
+from seesaw.privacy import known_apps
 from seesaw.privacy.denylist import Denylist
 
 log = logging.getLogger(__name__)
@@ -199,6 +202,8 @@ class LiveRequest:
     scrubber: Scrubber
     denylist: Denylist
     registry: AdapterRegistry
+    on_published: Callable[[str], None] | None = None
+    """Called with the bundle id of each published text event (FR-028)."""
 
 
 class NatsAuthRejected(Exception):
@@ -333,6 +338,7 @@ def build_live_capture(req: LiveRequest) -> Live:
         adapters=req.registry,
         store=lambda loop: req.store,
         loop_thread=req.loop_thread,
+        on_published=req.on_published,
     )
 
 
@@ -393,7 +399,9 @@ class DenylistWatcher:
     """Step (f). Polls the config file's stat; on a change, ``reload_settings`` from the
     last good denylist (so a reload only adds) and, if it read a valid file, ``submit``s
     ``apply`` (the service's ``set_denylist``) to the AX worker. A missing or bad file keeps
-    the last good denylist; ``reload_settings`` logs each outcome.
+    the last good denylist; ``reload_settings`` logs each outcome. The known-apps list beside
+    it is polled the same way (DESIGN 5.2): its ``ignore`` entries are only ever added, and
+    ``new_apps`` gets the new list.
 
     Issue #44: only the denylist applies live, so a reload also logs, by key name only, the
     settings that differ from ``started`` (those in force) and need a restart. One more
@@ -409,8 +417,12 @@ class DenylistWatcher:
         apply: Callable[[Denylist], None],
         started: CaptureSettings | None = None,
         crops_off: Callable[[], None] | None = None,
+        new_apps: NewApps | None = None,
     ) -> None:
         self._path = path
+        self._known_path = path.with_name(known_apps.FILE_NAME)
+        self._known_key: object = _UNSEEN
+        self._new_apps = new_apps
         self._started = started or CaptureSettings()
         self._crops_off = crops_off
         self._switched_off = False
@@ -423,7 +435,27 @@ class DenylistWatcher:
         self._key: object = _UNSEEN
 
     def check(self) -> bool:
-        """Reload if the file changed since the last check. True if a denylist was applied."""
+        """Reload each file that changed since the last check. True if a denylist was applied.
+        The two are independent: a bad ``capture.toml`` never holds back a new ``ignore``."""
+        known = self._check_known_apps()
+        return self._check_config() or known
+
+    def _check_known_apps(self) -> bool:
+        key = _stat_key(self._known_path)
+        if key == self._known_key:
+            return False
+        self._known_key = key
+        known = reload_known_apps(self._known_path)
+        if known is None:
+            return False
+        self._last = self._last.with_extra(known.ignored)
+        self._submit(partial(self._apply, self._last))
+        if self._new_apps is not None:
+            self._new_apps.known = known
+        known_apps.mark_seen(self._known_path)  # last: a failure must not undo the ignore
+        return True
+
+    def _check_config(self) -> bool:
         key = _stat_key(self._path)
         if key == self._key:
             return False
@@ -556,7 +588,8 @@ def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
     overran or the run failed). Start-up errors raise, before anything runs: a scrubber
     ``RulesError``, a failed first connect, a live-capture build error (the CLI exits 1)."""
     scrubber = deps.scrubber()  # (a) before any connection
-    denylist = config.denylist()
+    denylist = config.effective_denylist()
+    new_apps = NewApps(config.known_apps)
     registry = config.registry()
 
     loop_thread = LoopThread()
@@ -584,6 +617,7 @@ def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
                 scrubber=scrubber,
                 denylist=denylist,
                 registry=registry,
+                on_published=new_apps.published,
             )
         )
     except BaseException:
@@ -610,6 +644,7 @@ def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
         apply=live.service.set_denylist,
         started=config,
         crops_off=None if live.crops is None else live.crops.switch_off,
+        new_apps=new_apps,
     )
     stop = asyncio.Event()
     served = asyncio.run_coroutine_threadsafe(

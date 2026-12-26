@@ -8,6 +8,10 @@ from __future__ import annotations
 
 import ipaddress
 import math
+import os
+import re
+import stat
+import tomllib
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -25,6 +29,60 @@ def support_dir() -> Path:
 
 class ConfigError(ValueError):
     """A missing or invalid setting. The message names the setting, never its value."""
+
+
+KEY_SHOWN = 64
+"""Longest key echoed in a message (a key is named, but never at any length)."""
+
+
+def shown_key(key: str) -> str:
+    cut = "".join(c if c.isprintable() else "?" for c in key[:KEY_SHOWN])
+    return cut + ("..." if len(key) > KEY_SHOWN else "")
+
+
+def toml_error(name: str, exc: tomllib.TOMLDecodeError) -> ConfigError:
+    """A TOML syntax error as a position only: its own message can quote the text."""
+    m = re.search(r"line (\d+), column (\d+)", str(exc))
+    where = f" (line {m[1]}, column {m[2]})" if m else ""
+    return ConfigError(f"{name} is not valid TOML{where}")
+
+
+def read_owner_file(
+    path: Path, name: str, *, max_bytes: int, missing_ok: bool, follow_symlinks: bool = True
+) -> str | None:
+    """The text of a regular file owned by this user, with no group or other access (mode
+    600 or stricter), of at most ``max_bytes``; None if it is missing and ``missing_ok``.
+    Raises ``ConfigError`` naming the file as ``name``."""
+    flags = os.O_RDONLY | os.O_NONBLOCK  # NONBLOCK: a FIFO cannot hang us
+    try:
+        fd = os.open(path, flags if follow_symlinks else flags | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        if missing_ok:
+            return None
+        raise ConfigError(f"{name} is missing") from None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {name} ({type(exc).__name__})") from None
+    try:
+        st = os.fstat(fd)  # the file we opened, not whatever the path names by now
+        if not stat.S_ISREG(st.st_mode):
+            raise ConfigError(f"{name} must be a regular file")
+        if st.st_mode & 0o077:
+            raise ConfigError(f"{name} must be mode 600 (no access for group or others)")
+        if st.st_uid != os.getuid():
+            raise ConfigError(f"{name} must be owned by the user running capture")
+        data = b""
+        while len(data) <= max_bytes and (chunk := os.read(fd, max_bytes + 1)):
+            data += chunk
+    except OSError as exc:
+        raise ConfigError(f"cannot read {name} ({type(exc).__name__})") from None
+    finally:
+        os.close(fd)
+    if len(data) > max_bytes:
+        raise ConfigError(f"{name} is larger than {max_bytes // 1024} KiB")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ConfigError(f"{name} is not UTF-8") from None
 
 
 def check_range[N: (int, float)](name: str, value: N, *, lo: N, hi: N) -> N:

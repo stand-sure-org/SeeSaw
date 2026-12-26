@@ -327,6 +327,7 @@ def build_live(
     store: Callable[[LoopThread], CropStore] | None = None,
     loop_thread: LoopThread | None = None,
     crop_edges: Callable[[], CropEdges] = live_crop_edges,
+    on_published: Callable[[str], None] | None = None,
 ) -> LiveCapture:
     """Wire the live capture on the calling (run-loop) thread. ``publisher`` is given the
     asyncio thread and returns the ``RawPublisher`` to flush to: K9 passes the NATS one;
@@ -393,6 +394,7 @@ def build_live(
         trust_probe=partial(probe_trust, api),
         crops=None if crops is None else crops.request,
         window_of=window_of,
+        on_published=on_published,
     )
     bridge = AsyncBridge(
         service,

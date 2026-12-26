@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 from collections import Counter, deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NoReturn
 
@@ -237,6 +238,7 @@ class CaptureService:
         trust_probe: TrustProbe | None = None,
         crops: CropSink | None = None,
         window_of: WindowLocator | None = None,
+        on_published: Callable[[str], None] | None = None,
     ) -> None:
         """``frames`` (K5) starts one AX frame per capture. Each AX use in it (prepare, the
         secure-field guard before and after the extraction, the extraction) gets a fresh
@@ -254,7 +256,10 @@ class CaptureService:
         ``window_of`` (issue #43) resolves the focused window's ``CGWindowID`` in the same
         frame, after the guard after the extraction (so it never spends that guard's
         reserve), only for a frame that will ask for a crop. Without it a request has no
-        ``window_id``, so no crop."""
+        ``window_id``, so no crop.
+
+        ``on_published`` (FR-028) gets the bundle id of each published text event, on the
+        flushing thread."""
         self._reader = reader
         self._frames = frames
         self._adapters = adapters
@@ -270,6 +275,7 @@ class CaptureService:
         self._probe = trust_probe
         self._crops = crops
         self._window_of = window_of
+        self._on_published = on_published
         self._next_probe_ms = 0.0
         self._probe_turn = 0
         self._revoked_by = ""
@@ -604,6 +610,8 @@ class CaptureService:
                 continue
             self._outbox.pop_if(queued)  # evicted mid-await (overflow): nothing to pop
             self._counters["published"] += 1
+            if self._on_published is not None:
+                self._on_published(queued.app.bundle_id)
             with self._latency_lock:
                 self._latency.append(self._clock.monotonic_ms() - queued.settled_ms)
             sent += 1

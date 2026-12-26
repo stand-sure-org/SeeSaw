@@ -14,12 +14,17 @@ State (all bounded, all driven by the ``now_ms`` the gate passes in; no clock is
 Rule order is dedupe (a repeat of a kept event), then drop (low information), then
 aggregate: a repeat is a ``duplicate`` drop, even if it is also low-information (AC1.4), and
 never adds to an ``aggregate_count``.
+
+Every rule that compares titles compares ``window_title``: a terminal title without its leading
+spinner glyph, which changes about once a second and says nothing about the window (issue #61).
+The event itself, and so the memo, keeps the title as captured.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -27,9 +32,13 @@ from itertools import count
 from typing import Literal
 
 from seesaw.contracts.models import Classification, RawEvent, SecondOpinion
-from seesaw.gate.heuristic import HeuristicAnswerer
+from seesaw.gate.heuristic import TERMINAL_BUNDLES, HeuristicAnswerer
 from seesaw.gate.ports import Decision, Drop, Hold, Publish, Release
 from seesaw.gate.questions import QUESTIONS, Answer, Answerer, GateState
+
+SPINNER_RE = re.compile("^[\u2800-\u28ff◐◑◒◓·✢✳✶✻✽]\\s+(?=\\S)")
+"""A leading progress glyph and the space after it: Braille dots, Claude Code's half circles and
+its stars (``✳`` when idle). A bell (``🔔``) is not one: it asks for attention."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,7 +145,7 @@ class DispositionModel:
             duplicate=not retry and digest in self._seen,
             window_changed=prev is None
             or (prev.title, prev.document, prev.url)
-            != (event.window.title, event.window.document, event.window.url),
+            != (window_title(event), event.window.document, event.window.url),
             text_changed=prev is None or prev.text_digest != _text_digest(event),
         )
         self._remember_window(key, event)
@@ -259,7 +268,7 @@ class DispositionModel:
         key: BucketKey = (
             ("retry", pinned)
             if pinned
-            else (event.app.bundle_id, event.app.pid, event.window.title or "")
+            else (event.app.bundle_id, event.app.pid, window_title(event) or "")
         )
         bucket = self._open.get(key)
         if bucket is not None and now_ms >= bucket.opened_ms + self._cfg.window_ms:
@@ -283,7 +292,7 @@ class DispositionModel:
     def _remember_window(self, key: tuple[str, int], event: RawEvent) -> None:
         self._last.pop(key, None)
         self._last[key] = _Seen(
-            event.window.title, event.window.document, event.window.url, _text_digest(event)
+            window_title(event), event.window.document, event.window.url, _text_digest(event)
         )
         while len(self._last) > self._cfg.last_seen_max:
             self._last.popitem(last=False)
@@ -308,10 +317,18 @@ class DispositionModel:
         )
 
 
+def window_title(event: RawEvent) -> str | None:
+    """The title to compare windows by: a terminal's without its leading spinner glyph."""
+    title = event.window.title
+    if not title or not (event.adapter.id == "terminal" or event.app.bundle_id in TERMINAL_BUNDLES):
+        return title
+    return SPINNER_RE.sub("", title)
+
+
 def _digest(event: RawEvent) -> str:
     parts = [
         event.app.bundle_id,
-        event.window.title,
+        window_title(event),
         event.window.url,
         event.text.value if event.text else None,
     ]

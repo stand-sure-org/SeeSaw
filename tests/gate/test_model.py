@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+import pytest
 from gate_fakes import event, ulid
 
 from seesaw.contracts.models import SecondOpinion
@@ -87,6 +88,62 @@ def test_aggregate_takes_the_winners_classification() -> None:
     assert release.winner_id == ulid(2)
     assert release.classification.label == "terminal_output"
     assert release.classification.method == "heuristic-v1"
+
+
+# --- terminal title spinners (issue #61) -----------------------------------------------------
+
+SAME_TEXT = "the same screen of build output as before"
+
+
+@pytest.mark.parametrize(("before", "after"), ["◐◑", "✳◐", "⠋⠙", "✻✽", "·✢"])
+def test_a_terminal_title_that_changes_only_its_spinner_is_the_same_window(
+    before: str, after: str
+) -> None:
+    m = heuristic_model()
+    m.decide(text(1, title=f"{before} fix the gate"), T0)
+    m.decide(text(2, title=f"{after} fix the gate"), T0 + 1000)
+    m.decide(text(3, title="fix the gate"), T0 + 2000)
+    (release,) = m.tick(T0 + 5000)
+    assert release.held_ids == (ulid(1), ulid(2), ulid(3))
+    assert release.winner_id == ulid(3)
+
+
+def test_a_spinner_tick_with_the_same_text_is_a_duplicate() -> None:
+    m = heuristic_model()
+    m.decide(text(1, title="◐ fix the gate", text=SAME_TEXT), T0)
+    assert m.decide(text(2, title="◑ fix the gate", text=SAME_TEXT), T0 + 6000) == Drop("duplicate")
+
+
+def test_a_spinner_tick_with_no_text_is_no_window_change() -> None:
+    m = heuristic_model()
+    assert m.decide(text(1, title="◐ fix the gate", text=None), T0) == Hold()
+    # Past the dedupe window, so only the window rule can drop it.
+    assert m.decide(text(2, title="◑ fix the gate", text=None), T0 + 31000) == Drop("low_info")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("◐ fix the gate", "◑ fix the scrubber"),  # the words changed
+        ("🔔 fix the gate", "fix the gate"),  # a bell asks for attention: not a spinner
+        ("◐", "◑"),  # nothing left without the glyph
+        ("◐fix the gate", "◑fix the gate"),  # part of the word, not a prefix
+        ("fix ◐ the gate", "fix ◑ the gate"),  # not leading
+    ],
+)
+def test_other_title_changes_still_open_a_new_window(before: str, after: str) -> None:
+    m = heuristic_model()
+    m.decide(text(1, title=before, text=SAME_TEXT), T0)
+    assert m.decide(text(2, title=after, text=SAME_TEXT), T0 + 1000) == Hold()
+    assert len(m.tick(T0 + 6000)) == 2
+
+
+def test_a_glyph_in_another_apps_title_is_part_of_the_title() -> None:
+    m = heuristic_model()
+    other = {"bundle_id": "com.example.notes", "app": "Notes", "adapter": "generic"}
+    m.decide(text(1, title="◐ moon phases", **other), T0)
+    m.decide(text(2, title="◑ moon phases", **other), T0 + 1000)
+    assert len(m.tick(T0 + 6000)) == 2
 
 
 # --- drop and dedupe -----------------------------------------------------------------------

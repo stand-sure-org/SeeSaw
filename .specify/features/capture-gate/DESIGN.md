@@ -847,7 +847,7 @@ An unknown key, policy or source is an error, and so are two ids that differ onl
 - `CaptureSettings.denylist()` stays built-in plus `[denylist] extra`. The effective denylist is that `.with_extra(known.ignored)`. Attach, signal, frame, trust probe, held events and crops already check it. `Denylist` strips and casefolds both sides, so an `ignore` entry matches whatever case macOS reports.
 - **Precedence:** the denylist wins. An entry with `policy = "capture"` for a denylisted app changes nothing, and `seesaw apps` says so.
 - **Start:** no file means no entries. A file that does not parse stops capture with exit 1 and the reason, like a bad `capture.toml`. Starting without it would capture the apps the owner chose to ignore.
-- **Reload:** `DenylistWatcher` polls this file too. As for the denylist (owner decision 2026-12-10), a reload only adds: a new `ignore` applies within 2 s, and changing `ignore` to `capture` waits for a restart. A bad or missing file keeps what is in force.
+- **Reload:** `DenylistWatcher` polls this file too. As for the denylist (owner decision 2026-12-10), a reload only adds: a new `ignore` applies within 2 s through `set_denylist` on the AX worker, which detaches an app already observed. Frames still waiting are dropped by the guard, and held events at flush. Changing `ignore` to `capture` waits for a restart. A bad or missing file keeps what is in force.
 
 **New apps (FR-028).** The first time in a run that capture queues an event for an app with no entry, it logs `capture_new_app` (4047) with the bundle id, once per app. Bundle ids are already in this log and are not captured text. No new file is kept.
 
@@ -873,6 +873,9 @@ An unknown key, policy or source is an error, and so are two ids that differ onl
 9. `version = 2` stops the start with a message naming the version; a file with no version parses as 1.
 10. Two `set` runs at once for different ids leave both entries.
 11. `set com.Example.Notes` on a file holding `com.example.notes` updates it: still one entry.
+12. An app already observed, with a debounced frame, a queued frame and a held event, gets an `ignore` by reload: its observer is removed, and there are no further reader calls and no event.
+13. At start, a file with mode 0644, a symlink, a foreign owner and a FIFO each exit 1. So do an unknown key, policy or source, and two ids differing only in case. The message names the key, never the role.
+14. `seesaw.gate` never imports the known-apps module, and no `RawEvent`, memo or payload schema has a `role` field.
 
 ## 6. Window crops (degraded AX only; D5)
 

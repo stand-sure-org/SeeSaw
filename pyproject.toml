@@ -25,6 +25,7 @@ dev = [
     "ruff",
     "pip-audit",
     "jsonschema>=4.26,<5",
+    "packaging",
 ]
 
 [build-system]

@@ -1017,6 +1017,7 @@ dependencies = [
 dev = [
     { name = "hypothesis" },
     { name = "jsonschema" },
+    { name = "packaging" },
     { name = "pip-audit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
@@ -1037,6 +1038,7 @@ requires-dist = [
 dev = [
     { name = "hypothesis" },
     { name = "jsonschema", specifier = ">=4.26,<5" },
+    { name = "packaging" },
     { name = "pip-audit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },

@@ -8,6 +8,7 @@ signing hash in the environment. Nothing here builds, signs or launches an app.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -228,3 +229,99 @@ def test_the_dry_run_shows_the_pins_and_changes_nothing(rig: Rig) -> None:
     assert "--hash=sha256:" in out
     assert out.count("--require-hashes") == 3  # create, build and package
     assert " build macOS app --no-input " in out
+
+
+# fnox: answers only where a config file is, as the real one does, and says where it ran.
+FNOX = (
+    "#!/bin/sh"
+    + LOG
+    + """
+pwd -P > "$STUB_LOG.fnox-dir"
+[ -f fnox.toml ] || { echo "secret not found" >&2; exit 1; }
+cat fnox.toml
+"""
+)
+
+
+@pytest.fixture
+def fnox_rig(rig: Rig, tmp_path: Path) -> Rig:
+    """No identity in the environment: the script has to ask fnox."""
+    fnox = tmp_path / "bin" / "fnox"
+    fnox.write_text(FNOX)
+    fnox.chmod(0o755)
+    del rig.env["SEESAW_SIGN_IDENTITY"]
+    rig.env["SEESAW_FNOX"] = str(fnox)
+    return rig
+
+
+def _identity(rig: Rig) -> str:
+    package = rig.briefcase("package")
+    return package[package.index("-i") + 1]
+
+
+def _fnox_dir(rig: Rig) -> Path:
+    return Path(Path(f"{rig.log}.fnox-dir").read_text().strip())
+
+
+def _git(cwd: Path, *args: str) -> None:
+    done = subprocess.run(  # noqa: S603 - fixed arguments, a temporary repository
+        ["git", *args],  # noqa: S607
+        cwd=cwd,
+        env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_a_lower_case_identity_is_passed_on_in_upper_case(rig: Rig) -> None:
+    done = rig.run()  # the rig's hash is lower case; Briefcase lists them in upper case
+    assert done.returncode == 0, done.stderr
+    assert _identity(rig) == "A" * 40
+
+
+def test_the_identity_comes_from_the_checkouts_fnox_config(fnox_rig: Rig) -> None:
+    (fnox_rig.root / "fnox.toml").write_text("b" * 40 + "\n")
+    done = fnox_rig.run()
+    assert done.returncode == 0, done.stderr
+    assert fnox_rig.calls("fnox") == [["get", "SEESAW_SIGN_IDENTITY"]]
+    assert _fnox_dir(fnox_rig) == fnox_rig.root.resolve()
+    assert _identity(fnox_rig) == "B" * 40
+
+
+@pytest.mark.parametrize("own_config", [False, True])
+def test_a_worktree_uses_its_own_fnox_config_else_the_main_checkouts(
+    fnox_rig: Rig, tmp_path: Path, own_config: bool
+) -> None:
+    main = fnox_rig.root
+    _git(main, "init", "-q")
+    worktree = tmp_path / "work tree"
+    _git(main, "worktree", "add", "-q", "--orphan", "-b", "other", str(worktree))
+    shutil.copytree(main / "scripts", worktree / "scripts")
+    (worktree / "packaging/capture").mkdir(parents=True)
+    (main / "fnox.toml").write_text("c" * 40)  # ignored by git, so never in a worktree
+    if own_config:
+        (worktree / "fnox.toml").write_text("d" * 40)
+    fnox_rig.root = worktree
+    done = fnox_rig.run()
+    assert done.returncode == 0, done.stderr
+    assert _identity(fnox_rig) == ("D" if own_config else "C") * 40
+
+
+def test_no_identity_anywhere_stops_before_building(fnox_rig: Rig) -> None:
+    done = fnox_rig.run()
+    assert done.returncode == 1
+    assert "secret not found" in done.stderr  # fnox's own reason is not hidden
+    assert "set SEESAW_SIGN_IDENTITY or store it in fnox" in done.stderr
+    assert fnox_rig.calls("uv") == []
+    assert fnox_rig.calls("uvx") == []
+
+
+def test_a_name_is_refused_and_not_printed(rig: Rig) -> None:
+    rig.env["SEESAW_SIGN_IDENTITY"] = "Developer ID Application: Someone"
+    done = rig.run()
+    assert done.returncode == 1
+    assert "must be the 40-hex SHA-1" in done.stderr
+    assert "Someone" not in done.stdout + done.stderr
+    assert rig.calls("uvx") == []

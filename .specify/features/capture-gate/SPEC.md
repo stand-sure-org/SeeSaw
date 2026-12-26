@@ -116,7 +116,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-024** Best-effort private-window detection for Chrome/Safari (window attributes/title markers); on uncertainty prefer suppress. Safari also fails closed on its start page and on frames with no focused window (E1 row 3.4). Detection is flagged **unverified** until E1.
 - **FR-025** The password-manager clipboard types (`org.nspasteboard.ConcealedType`, `TransientType`) are recorded as a requirement for the future clipboard feature only; nothing implemented in v1.
 - **FR-026** (D9) Known-apps list: one entry per bundle id with a role, a policy (`capture` or `ignore`) and the role's source (`owner`, `builtin` or `model`), in an owner-only file on this Mac.
-- **FR-027** (D9, D7) An app with policy `ignore` is treated as denylisted by capture: no observer, no AX read, no event, no crop. No entry can lift the denylist (FR-022). An unreadable list stops capture at start, and while running keeps the last good one.
+- **FR-027** (D9, D7) An app with policy `ignore` is treated as denylisted by capture: no observer, no AX read, no event, no crop. No entry can lift the denylist (FR-022). A list that is unreadable, or was there before and is missing, stops capture at start; while running, the last good one stays in force. A new `ignore` applies to a running capture within 2 s.
 - **FR-028** (D9) An app with no entry is captured and reported as new.
 - **FR-029** (D9) Only the owner sets a policy. A model may suggest a role, from an app's metadata and never from captured text; its suggestion is marked `model` and never replaces an owner's role.
 

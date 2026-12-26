@@ -32,9 +32,10 @@ requires = [
 
 [tool.briefcase.app.capture.macOS]
 universal_build = false
-# google-re2 ships no macosx_11_0 arm64 wheel for cp313 (13.0 and later only); the owner
-# runs macOS 27, so 14.0 costs nothing.
-min_os_version = "14.0"
+# google-re2 1.1.20261208 ships arm64 cp313 wheels for macOS 15.0 and later only; the owner
+# runs macOS 27, so 15.0 costs nothing. tests/test_capture_wheels.py checks this against
+# uv.lock.
+min_os_version = "15.0"
 # No std-nslog: capture's JSON log lines go to stderr, which the LaunchAgent sends to
 # ~/Library/Logs/SeeSaw/capture.log (like the gate), not to the unified log.
 requires = []

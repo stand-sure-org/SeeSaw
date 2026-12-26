@@ -97,9 +97,19 @@ SHUTDOWN_TIMEOUT = EVENTS.define(
     "graceful shutdown took longer than {timeout_s} s; cancelled",
 )
 FAILED = EVENTS.define(4038, "capture_failed", logging.ERROR, "capture failed ({error})")
-NATS_ERROR = EVENTS.define(4039, "capture_nats_error", logging.WARNING, "NATS error ({error})")
+NATS_ERROR = EVENTS.define(
+    4039,
+    "capture_nats_error",
+    logging.WARNING,
+    "NATS error ({error}); {repeats} more since the last such line",
+)
 DISCONNECTED = EVENTS.define(4040, "capture_disconnected", logging.WARNING, "NATS disconnected")
-RECONNECTED = EVENTS.define(4041, "capture_reconnected", logging.INFO, "NATS reconnected")
+RECONNECTED = EVENTS.define(
+    4041,
+    "capture_reconnected",
+    logging.INFO,
+    "NATS reconnected after {outage_s} s, {attempts} failed attempts",
+)
 NATS_WAITING = EVENTS.define(
     4043,
     "capture_nats_waiting",
@@ -480,7 +490,7 @@ async def _close(nc: Connection) -> None:
     try:
         await asyncio.wait_for(nc.flush(), NATS_FLUSH_S)
     except Exception as exc:
-        NATS_ERROR(log, error=type(exc).__name__)
+        NATS_ERROR(log, error=type(exc).__name__, repeats=0)
     await nc.close()
 
 
@@ -581,7 +591,7 @@ def run_capture(config: CaptureSettings, deps: CaptureDeps) -> int:
             try:
                 _call(loop, nc.close(), CLOSE_ON_FAILURE_S)
             except Exception as exc:
-                NATS_ERROR(log, error=type(exc).__name__)
+                NATS_ERROR(log, error=type(exc).__name__, repeats=0)
         loop_thread.stop()
         raise
     notifier.target = live.notify

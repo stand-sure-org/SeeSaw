@@ -33,7 +33,8 @@ every 2 s for as long as the server is down (issue #59)."""
 class ConnectionEvents:
     """The caller's log events. ``error`` takes ``error`` (the exception type name only) and
     ``repeats`` (how many of the same were not logged since its last line); ``reconnected``
-    takes ``outage_s`` and ``attempts`` (failed ones); ``disconnected`` takes none."""
+    takes ``outage_s`` and ``attempts`` (failed ones, counted as the errors nats-py reports
+    while down: one per attempt); ``disconnected`` takes none."""
 
     error: LogEvent
     disconnected: LogEvent
@@ -42,7 +43,9 @@ class ConnectionEvents:
 
 @dataclass(slots=True)
 class _ConnectionLog:
-    """Logs an outage as its first error, one line a minute, and a summary (issue #59)."""
+    """Logs an outage as its first error, one line a minute, and a summary (issue #59).
+    Outside an outage there is no summary, so if an error stops repeating, the count of its
+    last held-back lines is never logged."""
 
     events: ConnectionEvents
     logger: logging.Logger

@@ -216,7 +216,10 @@ class WorkspaceWatcher:
         with contextlib.suppress(Exception):
             running = self._app(note)
             if running is not None:
-                self._runtime.app_activated(int(running.processIdentifier()))
+                # Still launching: did-launch follows and adds it, once it can answer AX calls.
+                settled = running.isFinishedLaunching() and not running.isTerminated()
+                app = app_info(running) if settled else None
+                self._runtime.app_activated(int(running.processIdentifier()), app)
 
 
 def accessory_app() -> None:

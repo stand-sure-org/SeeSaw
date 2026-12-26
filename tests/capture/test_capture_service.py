@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 from pathlib import Path
@@ -484,6 +485,71 @@ async def test_terminate_detaches_and_forgets_pending_bursts() -> None:
     assert settle(r) == 0
     assert r.reader.calls == []
     assert r.service.counters()["unknown_app"] == 1
+
+
+def _apps_out(r: Rig) -> list[str]:
+    return [json.loads(built.data)["app"]["bundle_id"] for built in r.service.take_outbox()]
+
+
+async def test_switching_to_a_running_app_capture_does_not_know_captures_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """2026-12-26: Zellij's app was running and in front, but not in capture's list (its launch
+    was missed, or a stray terminate removed it), so every switch to it was ignored."""
+    r = rig()
+    caplog.set_level(logging.INFO, logger="seesaw.capture.service")
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.on_front(TERMINAL)
+    assert settle(r) == 1
+    assert r.observers.attached == [TERMINAL.pid]
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.on_front(TERMINAL)  # known now: nothing is attached or logged again
+    settle(r)
+    assert r.observers.attached == [TERMINAL.pid]
+    assert [x.event for x in caplog.records].count("capture_app_found_late") == 1  # type: ignore[attr-defined]
+
+
+async def test_an_app_found_late_is_captured_even_if_its_activate_was_already_dropped() -> None:
+    r = rig()
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.step()  # the worker drained the signal before the hand-off reached it
+    assert r.service.counters()["unknown_app"] == 1
+    r.service.on_front(TERMINAL)
+    assert settle(r) == 1
+
+
+async def test_an_app_found_late_that_already_lost_the_front_is_not_captured() -> None:
+    r = rig()
+    other = dataclasses.replace(TERMINAL, pid=TERMINAL.pid + 1, bundle_id="com.example.other")
+    r.service.on_launch(other)
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.signal(other.pid, "activate")
+    r.service.on_front(TERMINAL)
+    settle(r)
+    assert _apps_out(r) == [other.bundle_id]
+
+
+async def test_a_denylisted_app_found_late_is_not_attached_captured_or_named(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    r = rig()
+    caplog.set_level(logging.DEBUG)
+    r.service.set_denylist(Denylist([TERMINAL.bundle_id]))
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.on_front(TERMINAL)
+    assert settle(r) == 0
+    assert r.observers.attached == []
+    assert r.reader.calls == []
+    assert TERMINAL.bundle_id not in caplog.text
+
+
+async def test_a_recycled_pid_is_captured_as_the_new_app() -> None:
+    r = rig()
+    r.service.on_launch(dataclasses.replace(TERMINAL, bundle_id="com.example.gone"))
+    r.service.signal(TERMINAL.pid, "activate")
+    r.service.on_front(TERMINAL)
+    settle(r)
+    assert _apps_out(r) == [TERMINAL.bundle_id]
 
 
 async def test_observer_attach_failure_is_counted_not_raised() -> None:

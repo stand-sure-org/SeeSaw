@@ -102,6 +102,12 @@ TRUST_CHANGED = EVENTS.define(
     logging.WARNING,
     "Accessibility trust {state}: observing {observing} apps",
 )
+APP_FOUND_LATE = EVENTS.define(
+    4050,
+    "capture_app_found_late",
+    logging.INFO,
+    "pid {pid} ({bundle_id}) came to the front but was not in the list of running apps; added",
+)
 
 PUBLISH_DEFERRED = EVENTS.define(
     4030,
@@ -316,6 +322,21 @@ class CaptureService:
         self._prepared.discard(app.pid)
         if app.bundle_id not in self._denylist and self._trusted:
             self._attach(app)
+
+    def on_front(self, app: AppInfo) -> None:
+        """A regular app came to the front. One that is not known (its launch was missed, or a
+        stray terminate removed it) is added now: before this, every switch to it was dropped
+        as ``unknown_app`` until capture restarted (Zellij's app, 2026-12-26).
+
+        Its ``activate`` may already have been drained and dropped, so it is pushed again: past
+        ``signal()``, because the front may have moved on since."""
+        known = self._apps.get(app.pid)
+        if known is not None and known.bundle_id == app.bundle_id:
+            return
+        self.on_launch(app)
+        self._signals.push(_Signal(app.pid, "activate", self._clock.monotonic_ms()))
+        if app.bundle_id not in self._denylist:
+            APP_FOUND_LATE(log, pid=app.pid, bundle_id=app.bundle_id[:128])
 
     def on_terminate(self, pid: int) -> None:
         app = self._apps.pop(pid, None)

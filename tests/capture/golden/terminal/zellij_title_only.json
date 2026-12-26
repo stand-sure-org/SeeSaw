@@ -1,0 +1,28 @@
+{
+  "description": "Zellij's own app: 208 memos in 24 h had a title and no text (2026-12-26). The tree is assumed, not recorded.",
+  "bundle_id": "dev.zellij.Zellij",
+  "window": {
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "seesaw | review notes"
+    }
+  },
+  "element": {
+    "role": "AXTextArea",
+    "attrs": {}
+  },
+  "expected": {
+    "title": "seesaw | review notes",
+    "document": null,
+    "url": null,
+    "text": null,
+    "text_source": "none",
+    "truncated": false,
+    "health": "degraded",
+    "reasons": [
+      "no_text"
+    ],
+    "nodes_visited": 2,
+    "private": false
+  }
+}

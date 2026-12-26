@@ -8,8 +8,9 @@ from typing import Any
 import pytest
 from gate_fakes import FIXTURES, event
 
+from seesaw.capture.adapters.terminal import TERMINAL_BUNDLE_IDS
 from seesaw.contracts.models import RawEvent
-from seesaw.gate.heuristic import HeuristicAnswerer, HeuristicConfig
+from seesaw.gate.heuristic import TERMINAL_BUNDLES, HeuristicAnswerer, HeuristicConfig
 from seesaw.gate.questions import QUESTIONS, GateState
 
 
@@ -95,6 +96,16 @@ def test_terminal_errors_are_error_output(text: str) -> None:
 )
 def test_other_terminal_text_is_terminal_output(text: str) -> None:
     assert label(text=text) == "terminal_output"
+
+
+def test_every_terminal_capture_routes_is_a_terminal_here() -> None:
+    assert frozenset(TERMINAL_BUNDLE_IDS) == TERMINAL_BUNDLES
+
+
+def test_zellij_is_a_terminal_even_from_the_generic_adapter() -> None:
+    """A capture app older than its route sends ``generic``, with a title and no text."""
+    zellij = {"bundle_id": "dev.zellij.Zellij", "app": "Zellij", "adapter": "generic"}
+    assert label(title="seesaw | review notes", text=None, **zellij) == "terminal_output"
 
 
 def test_fail_is_case_sensitive_but_error_is_not() -> None:

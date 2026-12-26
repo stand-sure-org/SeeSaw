@@ -1,4 +1,4 @@
-"""The terminal adapter (FR-007, SPEC US2): Ghostty, iTerm2 and Terminal.
+"""The terminal adapter (FR-007, SPEC US2): Ghostty, iTerm2, Terminal and Zellij.
 
 Title, ``AXDocument`` and the focused element are found as in the generic adapter (the
 shared ``resolve_focus``). Text is the selection when there is one (AC2.1; the buffer is
@@ -28,6 +28,7 @@ TERMINAL_BUNDLE_IDS: tuple[str, ...] = (
     "com.mitchellh.ghostty",
     "com.googlecode.iterm2",
     "com.apple.Terminal",
+    "dev.zellij.Zellij",  # its own macOS app (0.46), not Zellij inside another terminal
 )
 
 BUFFER_ATTRIBUTES = ("AXValue", "AXText")

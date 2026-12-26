@@ -138,6 +138,15 @@ def test_other_title_changes_still_open_a_new_window(before: str, after: str) ->
     assert len(m.tick(T0 + 6000)) == 2
 
 
+def test_a_leading_middle_dot_counts_as_a_spinner_frame() -> None:
+    """Accepted cost: ``·`` is one of Claude Code's frames, so a terminal title that really
+    starts with a bullet is the same window as the title without it."""
+    m = heuristic_model()
+    m.decide(text(1, title="· notes"), T0)
+    m.decide(text(2, title="notes"), T0 + 1000)
+    assert len(m.tick(T0 + 5000)) == 1
+
+
 def test_a_glyph_in_another_apps_title_is_part_of_the_title() -> None:
     m = heuristic_model()
     other = {"bundle_id": "com.example.notes", "app": "Notes", "adapter": "generic"}

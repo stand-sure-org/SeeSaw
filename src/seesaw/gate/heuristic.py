@@ -36,8 +36,14 @@ CODE_DENSITY = 0.08
 CODE_MIN_CHARS = 40
 
 TERMINAL_BUNDLES = frozenset(
-    {"com.mitchellh.ghostty", "com.googlecode.iterm2", "com.apple.Terminal"}
+    {
+        "com.mitchellh.ghostty",
+        "com.googlecode.iterm2",
+        "com.apple.Terminal",
+        "dev.zellij.Zellij",
+    }
 )
+"""The same apps as capture's ``TERMINAL_BUNDLE_IDS`` (a test compares them)."""
 CHAT_HOSTS = frozenset(
     {
         "claude.ai",

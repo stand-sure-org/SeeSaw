@@ -155,7 +155,7 @@ def _entry(bundle_id: str, table: object) -> KnownApp:
     return KnownApp(
         bundle_id,
         policy=_choice(table.get("policy"), f"{key}.policy", POLICIES),
-        role=_role(table["role"], f"{key}.role") if "role" in table else "",
+        role=check_role(table["role"], f"{key}.role") if "role" in table else "",
         source=_choice(table.get("source", OWNER), f"{key}.source", SOURCES),
     )
 
@@ -172,7 +172,7 @@ def _choice(value: object, name: str, allowed: frozenset[str]) -> str:
     return value
 
 
-def _role(value: object, name: str) -> str:
+def check_role(value: object, name: str = "role") -> str:
     if (
         not isinstance(value, str)
         or not value.strip()

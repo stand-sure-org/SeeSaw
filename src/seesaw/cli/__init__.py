@@ -220,6 +220,56 @@ def _init_config(config_path: str | None) -> int:
     return EXIT_OK
 
 
+def _apps(args: argparse.Namespace) -> int:
+    """DESIGN 5.2: the known-apps list. Exit 2 on a bad value or a bad list."""
+    from pathlib import Path
+
+    from seesaw import apps
+    from seesaw.capture.config import default_path, read_settings
+    from seesaw.privacy import known_apps
+    from seesaw.settings import ConfigError
+
+    config = Path(args.config) if args.config else default_path()
+    path = config.with_name(known_apps.FILE_NAME)
+    try:
+        denylist = read_settings(config).denylist()
+        if args.action == "set":
+            change = apps.set_app(path, args.bundle_id, role=args.role, policy=args.policy)
+            app, before = change.after, change.before
+            print(f"{'updated' if before else 'added  '} {app.bundle_id} policy={app.policy}")
+            was_ignored = before is not None and before.policy == known_apps.IGNORE
+            if app.bundle_id in denylist:
+                if app.policy == known_apps.CAPTURE:
+                    print("no effect: this app is on the denylist, so it is never captured")
+            elif app.policy == known_apps.IGNORE and not was_ignored:
+                print(
+                    "a running capture applies this within 2 s; events already published stay "
+                    "until they expire"
+                )
+            elif app.policy == known_apps.CAPTURE and was_ignored:
+                print("restart capture for this to take effect")
+            return EXIT_OK
+        known = apps.current(path)
+        if args.action == "new":
+            log = Path(args.log) if args.log else apps.default_log()
+            found = apps.new_apps(log, known or known_apps.KnownApps(), denylist)
+            print("\n".join(found) or f"no new apps in {log}")
+            return EXIT_OK
+    except ConfigError as e:
+        print(f"seesaw apps: {e}", file=sys.stderr)
+        return EXIT_CONFIG
+    if known is None:
+        print(f"no known-apps list at {path}")
+        return EXIT_OK
+    for app in known.apps:
+        note = ""
+        if app.policy == known_apps.CAPTURE and app.bundle_id in denylist:
+            note = "  (on the denylist: never captured)"
+        role = f"{app.role} ({app.source})" if app.role else "-"
+        print(f"{app.policy:<8} {app.bundle_id}  {role}{note}")
+    return EXIT_OK
+
+
 def _sidecar(action: str, llama_server: str | None) -> int:
     """julia-eval DESIGN 9.3.1. ``run`` becomes ``llama-server`` and does not return."""
     from seesaw.sidecar import fetch, model, serve
@@ -393,6 +443,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=3.0,
         help="seconds to wait first, to switch to the app to capture (default 3)",
     )
+    ap = sub.add_parser(
+        "apps", help="the known-apps list: what each app is for, and what to ignore"
+    )
+    ap.add_argument("--config", default=None, help="capture.toml path; the list is beside it")
+    does = ap.add_subparsers(dest="action", required=True)
+    does.add_parser("list", help="show the entries")
+    nw = does.add_parser("new", help="show apps capture has seen that have no entry")
+    nw.add_argument("--log", default=None, help="capture log (default: ~/Library/Logs/SeeSaw)")
+    st = does.add_parser("set", help="add or change an entry; what is not given stays")
+    st.add_argument("bundle_id")
+    st.add_argument("--role", default=None, help="what the app is for (1 to 60 characters)")
+    st.add_argument("--policy", default=None, choices=("capture", "ignore"))
     s = sub.add_parser("sidecar", help="the optional local model behind the second opinion")
     actions = s.add_subparsers(dest="action", required=True)
     actions.add_parser(
@@ -438,6 +500,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             url=getattr(args, "url", None),
             shuffle=getattr(args, "shuffle", False),
         )
+    if args.command == "apps":
+        return _apps(args)
     if args.command == "sidecar":
         return _sidecar(args.action, getattr(args, "llama_server", None))
     if args.command == "peek":

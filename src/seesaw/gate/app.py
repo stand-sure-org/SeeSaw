@@ -52,9 +52,19 @@ SHUTDOWN_TIMEOUT = EVENTS.define(
     "graceful shutdown took longer than {timeout_s} s; cancelled",
 )
 FAILED = EVENTS.define(3023, "gate_failed", logging.ERROR, "gate loop failed ({error})")
-NATS_ERROR = EVENTS.define(3024, "gate_nats_error", logging.WARNING, "NATS error ({error})")
+NATS_ERROR = EVENTS.define(
+    3024,
+    "gate_nats_error",
+    logging.WARNING,
+    "NATS error ({error}); {repeats} more since the last such line",
+)
 DISCONNECTED = EVENTS.define(3025, "gate_disconnected", logging.WARNING, "NATS disconnected")
-RECONNECTED = EVENTS.define(3026, "gate_reconnected", logging.INFO, "NATS reconnected")
+RECONNECTED = EVENTS.define(
+    3026,
+    "gate_reconnected",
+    logging.INFO,
+    "NATS reconnected after {outage_s} s, {attempts} failed attempts",
+)
 SECOND_OPINION = EVENTS.define(3027, "gate_second_opinion", logging.INFO, "second opinion {mode}")
 
 SECOND_OPINION_DIR = "second-opinion"
@@ -189,7 +199,7 @@ async def close(nc: Client) -> None:
     try:
         await asyncio.wait_for(nc.flush(), FLUSH_TIMEOUT_S)
     except Exception as exc:
-        NATS_ERROR(log, error=type(exc).__name__)
+        NATS_ERROR(log, error=type(exc).__name__, repeats=0)
     await nc.close()
 
 

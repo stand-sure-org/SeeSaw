@@ -1,5 +1,5 @@
 {
-  "description": "Zellij's own app: 208 memos in 24 h had a title and no text (2026-12-26). The tree is assumed, not recorded.",
+  "description": "Zellij's own app: a window, its buttons and its title; the focused element is the window itself, and nothing holds the terminal text (0.46.1, recorded 2026-12-26; the title is made up).",
   "bundle_id": "dev.zellij.Zellij",
   "window": {
     "role": "AXWindow",
@@ -8,8 +8,10 @@
     }
   },
   "element": {
-    "role": "AXTextArea",
-    "attrs": {}
+    "role": "AXWindow",
+    "attrs": {
+      "AXTitle": "seesaw | review notes"
+    }
   },
   "expected": {
     "title": "seesaw | review notes",

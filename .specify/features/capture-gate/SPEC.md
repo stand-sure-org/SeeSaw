@@ -1,8 +1,8 @@
 # Spec: SeeSaw capture + gate (v1)
 
-**Version:** 1.5 (second-opinion wait)
-**Date:** 2026-12-25
-**Changes:** v1.5: NFR-P8 revised from 40 ms to a 1.5 s wait within a 2.5 s-per-30 s budget (owner decision 2026-12-24: memos feed periodic summaries; julia-eval DESIGN v0.16). v1.4: AC1.3 and NFR-P2 measure memo latency from the gate's decision to publish; text events wait for their aggregation bucket (FR-032), so their raw-to-memo latency is up to the 5 s window plus 250 ms. These targets predated v1.3. v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
+**Version:** 1.6 (Zellij is a terminal)
+**Date:** 2026-12-26
+**Changes:** v1.6: FR-007 adds `dev.zellij.Zellij` (owner, 2026-12-26). v1.5: NFR-P8 revised from 40 ms to a 1.5 s wait within a 2.5 s-per-30 s budget (owner decision 2026-12-24: memos feed periodic summaries; julia-eval DESIGN v0.16). v1.4: AC1.3 and NFR-P2 measure memo latency from the gate's decision to publish; text events wait for their aggregation bucket (FR-032), so their raw-to-memo latency is up to the 5 s window plus 250 ms. These targets predated v1.3. v1.3: FR-032 aggregation window is fixed, not sliding. v1.2: signing identity is Developer ID (R4). v1.1: AC4.1 adds `crops.enabled` (default off) and private-window conditions; scrubber fails closed (FR-023/FR-034); consumer cannot read raw or delete consumers (FR-040); bundle id confirmed; Arc removed. v1.0: Initial functional specification. Implements decisions D1-D8 in `DECISION.md` (fixed; not re-litigated here).
 
 This spec says WHAT and WHY. Technology, threading, and NATS configuration live in `DESIGN.md`; sequencing in `PLAN.md`.
 Items marked **[target]** are budgets to be validated by a benchmark increment, not measurements.
@@ -99,7 +99,7 @@ ypka (or any consumer) can rely on the memo and payload formats without reading 
 - **FR-004** Resolve an adapter by `CFBundleIdentifier`; use the generic adapter when none matches.
 - **FR-005** Adapters return a normalized `Extraction` (title, document, url, text, text_source, ax_health); raw AX objects never leave the adapter layer.
 - **FR-006** Generic adapter: title, `AXDocument`, focused-element text via `AXSelectedText` then `AXValue`, bounded.
-- **FR-007** Terminal adapter (bundle ids: `com.mitchellh.ghostty`, `com.googlecode.iterm2`, optionally `com.apple.Terminal`): selected text first, else last-N-lines (AC2.2).
+- **FR-007** Terminal adapter (bundle ids: `com.mitchellh.ghostty`, `com.googlecode.iterm2`, optionally `com.apple.Terminal`, and `dev.zellij.Zellij` (owner, 2026-12-26)): selected text first, else last-N-lines (AC2.2).
 - **FR-008** Browser adapter (`com.google.Chrome`, `com.apple.Safari`; other Chromium bundle ids by config): title, URL from the web area, selected text, bounded excerpt, Chromium accessibility wake, URL sanitisation (AC3.1).
 - **FR-009** Text limits: excerpt <= 8 KiB (config), title <= 512 chars, URL <= 2048 chars.
 - **FR-010** Compute `ax_health` in {`ok`, `partial`, `degraded`, `empty`, `timeout`} with reasons.

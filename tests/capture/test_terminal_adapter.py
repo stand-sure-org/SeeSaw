@@ -365,6 +365,7 @@ def test_terminal_bundle_ids() -> None:
         "com.mitchellh.ghostty",
         "com.googlecode.iterm2",
         "com.apple.Terminal",
+        "dev.zellij.Zellij",
     )
 
 

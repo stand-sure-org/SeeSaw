@@ -76,6 +76,7 @@ CHAT_BUNDLES = frozenset(
         "com.apple.MobileSMS",
         "net.whatsapp.WhatsApp",
         "com.anthropic.claudefordesktop",
+        "com.anthropic.aibo.macOS",  # Claude Duet
     }
 )
 

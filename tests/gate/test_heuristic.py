@@ -194,6 +194,12 @@ def test_chat_host_match_is_by_domain_not_substring() -> None:
     assert got == "web_page"
 
 
+@pytest.mark.parametrize("text", ["Here is the plan we agreed on for tomorrow", None])
+def test_claude_duet_is_a_chat_app(text: str | None) -> None:
+    duet = {"bundle_id": "com.anthropic.aibo.macOS", "app": "Claude Duet", "adapter": "generic"}
+    assert label(title="Claude Duet", text=text, **duet) == "form_or_chat"
+
+
 def test_chat_app_bundles_are_form_or_chat() -> None:
     got = label(
         bundle_id="com.tinyspeck.slackmacgap",

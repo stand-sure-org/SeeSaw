@@ -1,0 +1,8 @@
+# CI and the settings of agents and git hooks: changes here need the owner's review.
+# Other paths are left out on purpose; the automated review and CI cover them.
+/.github/                 @stand-sure-org-owner
+/.githooks/               @stand-sure-org-owner
+/.pre-commit-config.yaml  @stand-sure-org-owner
+/.agents/                 @stand-sure-org-owner
+/.entire/                 @stand-sure-org-owner
+/.claude/                 @stand-sure-org-owner

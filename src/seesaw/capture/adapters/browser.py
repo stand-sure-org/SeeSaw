@@ -195,6 +195,7 @@ class BrowserAdapter:
         marker_attributes: Sequence[str] = ("AXIdentifier",),
         fail_closed_titles: frozenset[str] = frozenset(),
         no_window_is_private: bool = False,
+        title_optional: bool = False,
         limits: WalkLimits | None = None,
         excerpt_bytes: int = EXCERPT_BYTES,
     ) -> None:
@@ -206,6 +207,7 @@ class BrowserAdapter:
         self.excerpt_bytes = excerpt_bytes
         self._fail_closed_titles = fail_closed_titles
         self._no_window_is_private = no_window_is_private
+        self._title_optional = title_optional
         self._markers = _Markers(
             _words(title_markers),
             _suffix(title_suffixes),
@@ -237,7 +239,7 @@ class BrowserAdapter:
             # Safari (E1 3.4): a window it cannot see could be private; nothing to lose.
             return self._result(probe, private=self._no_window_is_private)
         probe.nodes_visited += 1
-        title = probe.text(win, "AXTitle")
+        title = probe.text(win, "AXTitle", optional=self._title_optional)
         if probe.timed_out:
             return self._result(probe)
         if self._private(win, title, probe):
@@ -257,6 +259,14 @@ class BrowserAdapter:
                 return self._result(probe, title=title)
             if web is None:
                 probe.note("no_web_area")
+
+        if title is None and self._title_optional and web is not None:
+            title = probe.text(web, "AXTitle")
+            if probe.timed_out:
+                return self._result(probe)
+            if self._marked(title, probe):
+                return self._result(probe, private=True)
+            title = (sanitize_urls_in_text(title) or None) if title else None
 
         url = self._url(win, web, probe)
         if probe.timed_out:
@@ -291,8 +301,8 @@ class BrowserAdapter:
             private=private,
         )
 
-    def _private(self, win: AxNode, title: str | None, probe: Probe) -> bool:
-        """FR-024. Called with the title in hand and nothing else read yet."""
+    def _marked(self, title: str | None, probe: Probe) -> bool:
+        """Whether a title, the window's or a Chrome app's page's, says that it is private."""
         m = self._markers
         if title is not None and title.strip().lower() in self._fail_closed_titles:
             probe.note("private_fail_closed")  # distinct from a marker hit, for E1
@@ -302,6 +312,13 @@ class BrowserAdapter:
         ):
             probe.note("private_marker")
             return True
+        return False
+
+    def _private(self, win: AxNode, title: str | None, probe: Probe) -> bool:
+        """FR-024. Called with the title in hand and nothing else read yet."""
+        if self._marked(title, probe):
+            return True
+        m = self._markers
         for name in m.attributes:
             value = probe.attr(win, name)
             if probe.timed_out:
@@ -458,6 +475,18 @@ def _before_key(text: str, probe: Probe) -> str:
 def chromium_adapter(**kw: object) -> BrowserAdapter:
     """Chrome and other Chromium browsers (overrides to ``browser``): wakes the tree."""
     return BrowserAdapter("browser", wake=True, **kw)  # type: ignore[arg-type]
+
+
+def chrome_app_adapter(**kw: object) -> BrowserAdapter:
+    """Sites installed as Chrome apps: Chrome's adapter, except that the window may refuse its
+    title, as these windows do (-25200). Then there is no title to check for a private window,
+    which the owner accepted (2026-12-30), and the page's own title is used.
+
+    The id stays ``browser``, because the crop and gate rules for browsers go by it. The version
+    tells a memo made under this looser rule from Chrome's."""
+    adapter = chromium_adapter(title_optional=True, **kw)
+    adapter.version = f"{BrowserAdapter.version}-app"
+    return adapter
 
 
 def safari_adapter(**kw: object) -> BrowserAdapter:

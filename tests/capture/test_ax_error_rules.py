@@ -406,6 +406,43 @@ async def test_a_pwa_shaped_window_with_a_title_error_is_unsupported_browser() -
     assert await published(r) == []
 
 
+CHROME_APP = "com.google.Chrome.app.iclpmlnembjacejeakihmcahmdoobmnl"
+
+
+@pytest.mark.parametrize("code", FAST)
+async def test_an_installed_chrome_app_publishes_without_its_window_title(code: int) -> None:
+    """Owner, 2026-12-30. Its window answers -25200 for ``AXTitle``; the page's own title
+    stands in for it."""
+    api, nodes = web_page_app(code=code, where="window.AXTitle")
+    nodes["web"].attrs["AXTitle"] = "The page"
+    r = k6_rig(api)
+    r.service.on_launch(AppInfo(PID, CHROME_APP, "Example"))
+    frame(r)
+    assert r.service.counters()["ax_error"] == 0
+    assert json.dumps("The page") in json.dumps(body(await published(r)))
+    assert value_reads(api, nodes["text"])
+
+
+async def test_an_installed_chrome_app_whose_page_refuses_its_title_drops() -> None:
+    """A web area's errors stay strict (issue #28), here as everywhere."""
+    api, nodes = web_page_app(code=AX_FAILURE, where="window.AXTitle")
+    nodes["web"].errors = {"AXTitle": AX_FAILURE}
+    r = k6_rig(api)
+    r.service.on_launch(AppInfo(PID, CHROME_APP, "Example"))
+    frame(r)
+    assert r.service.counters()["ax_error"] == 1
+    assert await published(r) == []
+
+
+async def test_an_installed_chrome_app_still_needs_its_marker_attribute() -> None:
+    api, _ = web_page_app(code=AX_FAILURE, where="window.AXIdentifier")
+    r = k6_rig(api)
+    r.service.on_launch(AppInfo(PID, CHROME_APP, "Example"))
+    frame(r)
+    assert r.service.counters()["private_window"] == 1
+    assert await published(r) == []
+
+
 @pytest.mark.parametrize("attribute", ["AXTitle", "AXIdentifier"])
 async def test_the_browser_adapter_still_counts_an_unreadable_window_as_private(
     attribute: str,

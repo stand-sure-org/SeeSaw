@@ -17,6 +17,7 @@ from seesaw.capture.adapters.browser import (
     CHROMIUM_TITLE_MARKERS,
     SAFARI_BUNDLE_IDS,
     SAFARI_TITLE_MARKERS,
+    chrome_app_adapter,
     chromium_adapter,
     is_chrome_app,
     safari_adapter,
@@ -48,12 +49,15 @@ class AdapterRegistry:
         routes: Mapping[str, AppAdapter] | None = None,
         overrides: Mapping[str, str] | None = None,
         extra: Sequence[AppAdapter] = (),
+        chrome_app: AppAdapter | None = None,
     ) -> None:
         """``extra`` adapters have no default route; overrides may name them. A routed or extra
         adapter may share the fallback's id (the explicitly routed ``generic``, which skips the
         unknown-browser guard, PR #24); an override naming that id then gets it, not the
-        fallback, so only unrouted apps meet the guard."""
+        fallback, so only unrouted apps meet the guard. ``chrome_app`` takes every site installed
+        as a Chrome app; their ids aren't known in advance."""
         self._fallback = fallback
+        self._chrome_app = chrome_app
         by_id: dict[str, AppAdapter] = {}
         for adapter in extra:
             if by_id.setdefault(adapter.adapter_id, adapter) is not adapter:
@@ -92,7 +96,7 @@ class AdapterRegistry:
     def __call__(self, bundle_id: str) -> AppAdapter:
         adapter = self._table.get(_key(bundle_id))
         if adapter is None and is_chrome_app(bundle_id):
-            adapter = self._table.get(_key("com.google.Chrome"))
+            adapter = self._chrome_app or self._table.get(_key("com.google.Chrome"))
         return adapter or self._fallback
 
     @property
@@ -156,10 +160,16 @@ def default_registry(
     terminal = TerminalAdapter()
     generic_web = GenericAdapter(adapter_id="generic-web", allow_web_area=True)
     routes: dict[str, AppAdapter] = dict.fromkeys(TERMINAL_BUNDLE_IDS, terminal)
-    chromium = chromium_adapter(title_markers=(*CHROMIUM_TITLE_MARKERS, *extra))
+    chromium_markers = (*CHROMIUM_TITLE_MARKERS, *extra)
+    chromium = chromium_adapter(title_markers=chromium_markers)
     safari = safari_adapter(title_markers=(*SAFARI_TITLE_MARKERS, *extra))
     routes.update(dict.fromkeys(CHROMIUM_BUNDLE_IDS, chromium))
     routes.update(dict.fromkeys(SAFARI_BUNDLE_IDS, safari))
     routes.update(dict.fromkeys(WEB_IDE_BUNDLE_IDS, generic_web))
     routes.update(dict.fromkeys(NATIVE_IDE_BUNDLE_IDS, GenericAdapter(allow_web_area=True)))
-    return AdapterRegistry(GenericAdapter(), routes=routes, overrides=overrides)
+    return AdapterRegistry(
+        GenericAdapter(),
+        routes=routes,
+        overrides=overrides,
+        chrome_app=chrome_app_adapter(title_markers=chromium_markers),
+    )

@@ -46,6 +46,7 @@ from seesaw.capture.adapters.browser import (
     CHROMIUM_BUNDLE_IDS,
     SAFARI_BUNDLE_IDS,
     BrowserAdapter,
+    chrome_app_adapter,
     chromium_adapter,
     safari_adapter,
 )
@@ -524,6 +525,14 @@ def test_a_page_that_is_only_a_menu_keeps_its_text() -> None:
     assert ex.text == "Home Docs"
 
 
+def test_a_secure_field_in_a_menu_is_not_read_when_the_menu_is() -> None:
+    """The second walk, with the menus, for a page that has no other text."""
+    secret = FakeNode(role="AXTextField", subrole="AXSecureTextField", attrs={"AXValue": "x9"})
+    ex = excerpt_of(nav(static("Home "), secret, static("Docs")))
+    assert ex.text == "Home \nDocs"
+    assert "AXValue" not in secret.reads
+
+
 def test_a_timeout_after_a_skipped_menu_does_not_start_over() -> None:
     menu = static("menu")
     ex = excerpt_of(nav(menu), FakeNode(role="AXGroup", kids=TIMED_OUT))
@@ -777,9 +786,23 @@ CHROME_APP = "com.google.Chrome.app.iclpmlnembjacejeakihmcahmdoobmnl"
 def test_an_installed_chrome_app_is_chrome() -> None:
     """Owner, 2026-12-30: a site installed as an app runs in Chrome. It fell to the generic
     adapter, whose unknown-browser guard dropped its pages."""
-    r = default_registry()
-    assert r(CHROME_APP) is r("com.google.Chrome")
-    assert r(CHROME_APP.upper()) is r("com.google.Chrome")
+    r = default_registry(browser_title_markers=("geheim",))
+    app = r(CHROME_APP)
+    assert app is r(CHROME_APP.upper())
+    assert (app.adapter_id, app.version) == ("browser", r("com.google.Chrome").version)
+    # A title it can read is still checked, the owner's own markers included.
+    for title in ("Page (Incognito)", "Geheim"):
+        win = window(title, kids=[web_area("https://x.example/")])
+        ex = app.extract(FakeAxReader(window=win), PID)
+        assert ex is not None
+        assert ex.private
+
+
+def test_only_a_chrome_app_uses_the_pages_own_title() -> None:
+    web = web_area("https://x.example/", [static("t")], AXTitle="Page")
+    reader = FakeAxReader(window=window(None, kids=[web]), element=web)
+    assert extract(reader, chrome_app_adapter()).title == "Page"
+    assert extract(reader, chromium_adapter()).title is None
 
 
 @pytest.mark.parametrize(

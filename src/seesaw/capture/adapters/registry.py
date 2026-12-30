@@ -96,7 +96,7 @@ class AdapterRegistry:
     def __call__(self, bundle_id: str) -> AppAdapter:
         adapter = self._table.get(_key(bundle_id))
         if adapter is None and is_chrome_app(bundle_id):
-            adapter = self._chrome_app
+            adapter = self._chrome_app or self._table.get(_key("com.google.Chrome"))
         return adapter or self._fallback
 
     @property

@@ -409,10 +409,11 @@ async def test_a_pwa_shaped_window_with_a_title_error_is_unsupported_browser() -
 CHROME_APP = "com.google.Chrome.app.iclpmlnembjacejeakihmcahmdoobmnl"
 
 
-async def test_an_installed_chrome_app_publishes_without_its_window_title() -> None:
+@pytest.mark.parametrize("code", FAST)
+async def test_an_installed_chrome_app_publishes_without_its_window_title(code: int) -> None:
     """Owner, 2026-12-30. Its window answers -25200 for ``AXTitle``; the page's own title
     stands in for it."""
-    api, nodes = web_page_app(code=AX_FAILURE, where="window.AXTitle")
+    api, nodes = web_page_app(code=code, where="window.AXTitle")
     nodes["web"].attrs["AXTitle"] = "The page"
     r = k6_rig(api)
     r.service.on_launch(AppInfo(PID, CHROME_APP, "Example"))

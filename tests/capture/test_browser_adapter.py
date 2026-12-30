@@ -51,7 +51,7 @@ from seesaw.capture.adapters.browser import (
     safari_adapter,
 )
 from seesaw.capture.adapters.generic import GenericAdapter
-from seesaw.capture.adapters.registry import default_registry
+from seesaw.capture.adapters.registry import AdapterRegistry, default_registry
 from seesaw.capture.ports import TIMED_OUT, AppInfo, Extraction
 from seesaw.contracts.models import Ax, RawEvent
 from seesaw.privacy.scrubber import GitleaksScrubber
@@ -789,7 +789,10 @@ def test_an_installed_chrome_app_is_chrome() -> None:
     r = default_registry(browser_title_markers=("geheim",))
     app = r(CHROME_APP)
     assert app is r(CHROME_APP.upper())
-    assert (app.adapter_id, app.version) == ("browser", r("com.google.Chrome").version)
+    # The id carries the browser rules for crops and the gate; the version tells them apart.
+    assert app.adapter_id == r("com.google.Chrome").adapter_id == "browser"
+    assert app.version == "1.0.0-app"
+    assert r("com.google.Chrome").version == "1.0.0"
     # A title it can read is still checked, the owner's own markers included.
     for title in ("Page (Incognito)", "Geheim"):
         win = window(title, kids=[web_area("https://x.example/")])
@@ -798,16 +801,30 @@ def test_an_installed_chrome_app_is_chrome() -> None:
         assert ex.private
 
 
-@pytest.mark.parametrize("title", ["Page (Incognito)", "Geheim plan"])
+@pytest.mark.parametrize("title", ["Page (Incognito)", "Geheim plan", "Doc - Private", "Start"])
 def test_a_chrome_apps_page_title_is_checked_too(title: str) -> None:
     web = web_area("https://x.example/", [static("t")], AXTitle=title)
     ex = extract(
         FakeAxReader(window=window(None, kids=[web]), element=web),
-        chrome_app_adapter(title_markers=("incognito", "geheim")),
+        chrome_app_adapter(
+            title_markers=("incognito", "geheim"), fail_closed_titles=frozenset({"start"})
+        ),
     )
     assert ex.private
     assert (ex.title, ex.url, ex.text) == (None, None, None)
     assert "AXURL" not in web.reads
+
+
+def test_a_blank_window_title_falls_back_to_the_pages_too() -> None:
+    web = web_area("https://x.example/", [static("t")], AXTitle="Page")
+    reader = FakeAxReader(window=window(" ", kids=[web]), element=web)
+    assert extract(reader, chrome_app_adapter()).title == "Page"
+
+
+def test_a_registry_without_a_chrome_app_adapter_uses_chromes() -> None:
+    chrome = chromium_adapter()
+    r = AdapterRegistry(GenericAdapter(), routes={"com.google.Chrome": chrome})
+    assert r(CHROME_APP) is chrome
 
 
 def test_only_a_chrome_app_uses_the_pages_own_title() -> None:

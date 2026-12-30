@@ -264,9 +264,7 @@ class BrowserAdapter:
             title = probe.text(web, "AXTitle")
             if probe.timed_out:
                 return self._result(probe)
-            words = self._markers.title  # the owner's own words among them
-            if title and words is not None and words.search(title):
-                probe.note("private_marker")
+            if self._marked(title, probe):
                 return self._result(probe, private=True)
             title = (sanitize_urls_in_text(title) or None) if title else None
 
@@ -303,8 +301,8 @@ class BrowserAdapter:
             private=private,
         )
 
-    def _private(self, win: AxNode, title: str | None, probe: Probe) -> bool:
-        """FR-024. Called with the title in hand and nothing else read yet."""
+    def _marked(self, title: str | None, probe: Probe) -> bool:
+        """Whether a title, the window's or a Chrome app's page's, says that it is private."""
         m = self._markers
         if title is not None and title.strip().lower() in self._fail_closed_titles:
             probe.note("private_fail_closed")  # distinct from a marker hit, for E1
@@ -314,6 +312,13 @@ class BrowserAdapter:
         ):
             probe.note("private_marker")
             return True
+        return False
+
+    def _private(self, win: AxNode, title: str | None, probe: Probe) -> bool:
+        """FR-024. Called with the title in hand and nothing else read yet."""
+        if self._marked(title, probe):
+            return True
+        m = self._markers
         for name in m.attributes:
             value = probe.attr(win, name)
             if probe.timed_out:
@@ -475,8 +480,13 @@ def chromium_adapter(**kw: object) -> BrowserAdapter:
 def chrome_app_adapter(**kw: object) -> BrowserAdapter:
     """Sites installed as Chrome apps: Chrome's adapter, except that the window may refuse its
     title, as these windows do (-25200). Then there is no title to check for a private window,
-    which the owner accepted (2026-12-30), and the page's own title is used."""
-    return chromium_adapter(title_optional=True, **kw)
+    which the owner accepted (2026-12-30), and the page's own title is used.
+
+    The id stays ``browser``, because the crop and gate rules for browsers go by it. The version
+    tells a memo made under this looser rule from Chrome's."""
+    adapter = chromium_adapter(title_optional=True, **kw)
+    adapter.version = f"{BrowserAdapter.version}-app"
+    return adapter
 
 
 def safari_adapter(**kw: object) -> BrowserAdapter:

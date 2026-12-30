@@ -284,7 +284,13 @@ def test_unquoted_dotted_bundle_id_gets_a_hint(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("adapter", ["generic", "generic-web", "terminal"])
 @pytest.mark.parametrize(
-    "bundle_id", ["com.google.Chrome", "COM.APPLE.SAFARI", "org.chromium.Chromium"]
+    "bundle_id",
+    [
+        "com.google.Chrome",
+        "COM.APPLE.SAFARI",
+        "org.chromium.Chromium",
+        "com.google.Chrome.app.iclpmlnembjacejeakihmcahmdoobmnl",
+    ],
 )
 def test_an_override_cannot_take_a_built_in_browser_off_its_private_window_check(
     tmp_path: Path, bundle_id: str, adapter: str

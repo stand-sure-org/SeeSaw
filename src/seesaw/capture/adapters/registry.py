@@ -18,6 +18,7 @@ from seesaw.capture.adapters.browser import (
     SAFARI_BUNDLE_IDS,
     SAFARI_TITLE_MARKERS,
     chromium_adapter,
+    is_chrome_app,
     safari_adapter,
 )
 from seesaw.capture.adapters.generic import GenericAdapter
@@ -89,7 +90,10 @@ class AdapterRegistry:
         )
 
     def __call__(self, bundle_id: str) -> AppAdapter:
-        return self._table.get(_key(bundle_id), self._fallback)
+        adapter = self._table.get(_key(bundle_id))
+        if adapter is None and is_chrome_app(bundle_id):
+            adapter = self._table.get(_key("com.google.Chrome"))
+        return adapter or self._fallback
 
     @property
     def routes(self) -> Mapping[str, str]:

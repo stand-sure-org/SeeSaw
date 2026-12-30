@@ -33,7 +33,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from seesaw.capture.adapters.browser import CHROMIUM_BUNDLE_IDS, SAFARI_BUNDLE_IDS
+from seesaw.capture.adapters.browser import (
+    CHROMIUM_BUNDLE_IDS,
+    SAFARI_BUNDLE_IDS,
+    is_chrome_app,
+)
 from seesaw.capture.adapters.registry import (
     ADAPTER_IDS,
     AdapterRegistry,
@@ -471,7 +475,8 @@ def _overrides(value: object) -> tuple[tuple[str, str], ...]:
         if folded in seen:
             raise ConfigError(f"{name} repeats {key} (bundle ids are case-insensitive)")
         seen.add(folded)
-        if folded in _BUILT_IN_BROWSERS:  # PR #38 review: Chrome -> safari loses its markers
+        # PR #38 review: Chrome -> safari loses its markers.
+        if folded in _BUILT_IN_BROWSERS or is_chrome_app(folded):
             raise ConfigError(
                 f"{key}: a built-in browser cannot be re-routed (its adapter holds its "
                 "private-window markers)"

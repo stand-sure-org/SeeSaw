@@ -94,6 +94,13 @@ def test_default_covers_system_auth_prompts_and_keepassxc(bundle_id: str) -> Non
     assert bundle_id in Denylist.default()
 
 
+def test_chromes_own_password_manager_app_is_denied() -> None:
+    """Chrome apps are captured as Chrome, so this one needs its own entry."""
+    bundle_id = "com.google.Chrome.app.kajebgjangihfbkjfejcanhanjmmbcfd"
+    assert bundle_id in Denylist.default()
+    assert bundle_id.lower() in Denylist.default()
+
+
 @pytest.mark.parametrize("bundle_id", UNSUPPORTED_BROWSERS)
 def test_browsers_without_an_adapter_are_denied_by_default(bundle_id: str) -> None:
     """No adapter means no private-window check: fail closed rather than fall to generic."""

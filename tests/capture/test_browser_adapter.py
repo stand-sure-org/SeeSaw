@@ -712,6 +712,34 @@ def test_chromium_release_channels_route_to_the_browser_adapter(bundle_id: str) 
     assert r(bundle_id.lower()) is r("com.google.Chrome")
 
 
+CHROME_APP = "com.google.Chrome.app.iclpmlnembjacejeakihmcahmdoobmnl"
+
+
+def test_an_installed_chrome_app_is_chrome() -> None:
+    """Owner, 2026-12-30: a site installed as an app runs in Chrome. It fell to the generic
+    adapter, whose unknown-browser guard dropped its pages."""
+    r = default_registry()
+    assert r(CHROME_APP) is r("com.google.Chrome")
+    assert r(CHROME_APP.upper()) is r("com.google.Chrome")
+
+
+@pytest.mark.parametrize(
+    "bundle_id",
+    [
+        "com.google.Chrome.app.",  # no app id
+        "com.google.Chrome.app.short",
+        CHROME_APP + "x",
+        CHROME_APP + ".helper",
+        "com.google.Chrome.app.zclpmlnembjacejeakihmcahmdoobmnl",  # ids use a to p only
+        "com.google.Chrome.helper",
+        "org.example." + CHROME_APP,
+    ],
+)
+def test_only_a_whole_chrome_app_id_is_chrome(bundle_id: str) -> None:
+    r = default_registry()
+    assert r(bundle_id) is r("com.example.unknown")
+
+
 def test_safari_technology_preview_routes_to_the_safari_adapter() -> None:
     r = default_registry()
     assert r("com.apple.SafariTechnologyPreview") is r("com.apple.Safari")

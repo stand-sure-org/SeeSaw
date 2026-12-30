@@ -120,6 +120,9 @@ STATIC_TEXT = "AXStaticText"
 FIELD_ROLES = frozenset({"AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"})
 """Editable roles: their values are what the user typed, never part of the excerpt."""
 
+NAVIGATION = "AXLandmarkNavigation"
+"""The subrole of a page's menus (``<nav>``, ``role=navigation``)."""
+
 EXCERPT_BYTES = 8192
 """AC3.2 / FR-009: the excerpt's UTF-8 limit."""
 
@@ -162,6 +165,11 @@ class _Excerpt:
     pieces: list[str] = field(default_factory=list)
     size: int = 0
     complete: bool = True
+    menus: bool = False
+    """Whether a menu was skipped."""
+
+    def has_text(self) -> bool:
+        return any(not piece.isspace() for piece in self.pieces)
 
     def add(self, text: str) -> None:
         self.pieces.append(text)
@@ -346,7 +354,9 @@ class BrowserAdapter:
     # --- the excerpt (AC3.2) -----------------------------------------------------------------
 
     def _excerpt(self, web: AxNode, probe: Probe) -> tuple[str | None, bool]:
-        collected = self._collect(web, probe)
+        collected = self._collect(web, probe, skip_menus=True)
+        if collected.menus and not probe.timed_out and not collected.has_text():
+            collected = self._collect(web, probe, skip_menus=False)  # menus are all it has
         text = "".join(collected.pieces)
         truncated = not collected.complete
         raw = text.encode("utf-8")
@@ -365,9 +375,10 @@ class BrowserAdapter:
             probe.note("text_clipped")
         return (text or None), truncated and bool(text)
 
-    def _collect(self, web: AxNode, probe: Probe) -> _Excerpt:
+    def _collect(self, web: AxNode, probe: Probe, *, skip_menus: bool) -> _Excerpt:
         """Depth-first, in document order, without recursion. Every cap ends the walk at the
-        point where the skipped nodes would have come, so what is kept is a prefix."""
+        point where the skipped nodes would have come, so what is kept is a prefix (of the
+        page without its menus, with ``skip_menus``: a long one can use up every cap)."""
         lim = self.limits
         out = _Excerpt()
         stop = object()  # pushed where a fan-out cap cut children off
@@ -389,6 +400,10 @@ class BrowserAdapter:
                 visited += 1
                 probe.nodes_visited += 1
                 if is_secure(node) or node.role in FIELD_ROLES:
+                    out.gap()
+                    continue
+                if skip_menus and node.subrole == NAVIGATION:
+                    out.menus = True
                     out.gap()
                     continue
                 if node.role == STATIC_TEXT:

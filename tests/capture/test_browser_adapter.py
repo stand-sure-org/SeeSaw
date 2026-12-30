@@ -489,6 +489,58 @@ def test_node_budget_ends_the_excerpt_and_drops_the_partial_word() -> None:
     assert ex.truncated
 
 
+def nav(*kids: FakeNode) -> FakeNode:
+    return FakeNode(role="AXGroup", subrole="AXLandmarkNavigation", kids=list(kids))
+
+
+def excerpt_of(*kids: FakeNode, limits: WalkLimits | None = None) -> Extraction:
+    web = web_area("https://x.example/", list(kids))
+    adapter = BrowserAdapter("browser", wake=True, limits=limits or WalkLimits())
+    return extract(FakeAxReader(window=window("t", kids=[web]), element=web), adapter)
+
+
+def test_a_long_menu_does_not_use_up_the_excerpt() -> None:
+    """Gemini, 2026-12-30: its chat list came first and used the whole node budget."""
+    items = [FakeNode(role="AXGroup", kids=[static(f"chat {i} ")]) for i in range(50)]
+    menus = [nav(*items) for _ in range(6)]
+    main = FakeNode(
+        role="AXGroup", subrole="AXLandmarkMain", kids=[*menus, static("the agent's answer")]
+    )
+    ex = excerpt_of(main)
+    assert ex.text == "the agent's answer"
+    assert not ex.truncated
+    assert ex.reasons == ()
+    assert all(not item.reads for item in items)
+
+
+def test_a_skipped_menu_leaves_a_line_break() -> None:
+    assert excerpt_of(static("before"), nav(static("menu")), static("after")).text == (
+        "before\nafter"
+    )
+
+
+def test_a_page_that_is_only_a_menu_keeps_its_text() -> None:
+    ex = excerpt_of(nav(static("Home "), static("Docs")), FakeNode(role="AXTextField"))
+    assert ex.text == "Home Docs"
+
+
+def test_a_timeout_after_a_skipped_menu_does_not_start_over() -> None:
+    menu = static("menu")
+    ex = excerpt_of(nav(menu), FakeNode(role="AXGroup", kids=TIMED_OUT))
+    assert ex.text is None
+    assert "children_timeout" in ex.reasons
+    assert not menu.reads
+
+
+def test_the_menu_fallback_is_bounded_too() -> None:
+    menu = nav(*[static(f"m{i} ") for i in range(30)])
+    ex = excerpt_of(menu, limits=WalkLimits(max_nodes=8))
+    assert ex.text is not None
+    assert ex.text.startswith("m0 m1")
+    assert ex.truncated
+    assert ex.nodes_visited <= 2 * 8 + 2  # the window and the focused element are extra
+
+
 def test_excerpt_child_timeout_is_partial_and_stops() -> None:
     late = FakeNode(role="AXGroup", kids=TIMED_OUT)
     web = web_area("https://x.example/", [static("kept words "), late, static("never")])
@@ -586,11 +638,17 @@ def _doc(rng_seed: int, depth: int = 0) -> FakeNode:
     if roll < 0.5:
         return FakeNode(role="AXTextField", attrs={"AXValue": "typed"})
     n = rng.choice([0, 1, 2, 5, 9])
-    return FakeNode(role="AXGroup", kids=[_doc(rng.getrandbits(32), depth + 1) for _ in range(n)])
+    subrole = "AXLandmarkNavigation" if roll > 0.9 else None
+    return FakeNode(
+        role="AXGroup",
+        subrole=subrole,
+        kids=[_doc(rng.getrandbits(32), depth + 1) for _ in range(n)],
+    )
 
 
-def _full_text(node: FakeNode) -> str:
-    """Document-order text without caps, with editable subtrees as a line break."""
+def _full_text(node: FakeNode, *, menus: bool) -> str:
+    """Document-order text without caps, with editable subtrees (and menus, unless asked
+    for) as a line break."""
     out: list[str] = []
 
     def visit(n: FakeNode) -> None:
@@ -598,7 +656,7 @@ def _full_text(node: FakeNode) -> str:
             assert isinstance(kid, FakeNode)
             if kid.role == "AXStaticText":
                 out.append(str(kid.attrs["AXValue"]))
-            elif kid.role == "AXTextField":
+            elif kid.role == "AXTextField" or (kid.subrole == "AXLandmarkNavigation" and not menus):
                 out.append("\n")
             else:
                 visit(kid)
@@ -621,11 +679,12 @@ def test_excerpt_is_a_whole_word_prefix_of_the_page_in_document_order(
     limits = WalkLimits(max_nodes=nodes, max_children=children, max_depth=depth)
     adapter = BrowserAdapter("browser", wake=True, limits=limits)
     ex = extract(FakeAxReader(window=window("t", kids=[web]), element=web), adapter)
-    full = "\n".join(line for line in _full_text(web).split("\n"))
     if ex.text is None:
         return
     assert ex.text == ex.text.strip()
-    norm = _normalise(full)
+    norm = _normalise(_full_text(web, menus=False))
+    if not norm.startswith(ex.text):  # no text before a cap without the menus: read with them
+        norm = _normalise(_full_text(web, menus=True))
     assert norm.startswith(ex.text)
     rest = norm[len(ex.text) :]
     assert rest == "" or rest[0].isspace()

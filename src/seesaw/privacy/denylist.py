@@ -26,6 +26,8 @@ DEFAULT_BUNDLE_IDS: frozenset[str] = frozenset(
         "com.apple.CoreAuthenticationUI",
         "com.apple.LocalAuthentication.UIAgent",
         "org.keepassxc.keepassxc",
+        # Google Password Manager installed as an app: other Chrome apps are captured as Chrome.
+        "com.google.Chrome.app.kajebgjangihfbkjfejcanhanjmmbcfd",
         # Browsers with no adapter, so no private-window check: denied rather than left to
         # the generic adapter (fail closed). Lifting one needs a code change: the owner's
         # file can only add (DESIGN 4, "Browser adapter as built").

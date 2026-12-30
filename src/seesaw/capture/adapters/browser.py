@@ -86,6 +86,16 @@ CHROMIUM_BUNDLE_IDS: tuple[str, ...] = (
 """Routed to ``browser`` by default (PR #23 review): without a route these fall to the generic
 adapter, which has no private-window check. Arc stays out (DECISION D6) and, like the browsers
 with no adapter (Firefox, Zen, Orion), is on the default denylist instead."""
+_CHROME_APP_ID = re.compile(r"com\.google\.chrome\.app\.[a-p]{32}")
+
+
+def is_chrome_app(bundle_id: str) -> bool:
+    """Whether this is a site installed as an app from Chrome (``~/Applications/Chrome Apps``).
+    It runs in Chrome, so it is treated as Chrome (owner, 2026-12-30). An app id is 32 letters
+    from a to p."""
+    return _CHROME_APP_ID.fullmatch(bundle_id.strip().casefold()) is not None
+
+
 CHROMIUM_TITLE_MARKERS: tuple[str, ...] = (
     "incognito",  # Chrome
     "inprivate",  # Edge

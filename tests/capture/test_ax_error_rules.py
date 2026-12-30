@@ -422,6 +422,17 @@ async def test_an_installed_chrome_app_publishes_without_its_window_title() -> N
     assert value_reads(api, nodes["text"])
 
 
+async def test_an_installed_chrome_app_whose_page_refuses_its_title_drops() -> None:
+    """A web area's errors stay strict (issue #28), here as everywhere."""
+    api, nodes = web_page_app(code=AX_FAILURE, where="window.AXTitle")
+    nodes["web"].errors = {"AXTitle": AX_FAILURE}
+    r = k6_rig(api)
+    r.service.on_launch(AppInfo(PID, CHROME_APP, "Example"))
+    frame(r)
+    assert r.service.counters()["ax_error"] == 1
+    assert await published(r) == []
+
+
 async def test_an_installed_chrome_app_still_needs_its_marker_attribute() -> None:
     api, _ = web_page_app(code=AX_FAILURE, where="window.AXIdentifier")
     r = k6_rig(api)

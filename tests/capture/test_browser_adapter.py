@@ -798,6 +798,18 @@ def test_an_installed_chrome_app_is_chrome() -> None:
         assert ex.private
 
 
+@pytest.mark.parametrize("title", ["Page (Incognito)", "Geheim plan"])
+def test_a_chrome_apps_page_title_is_checked_too(title: str) -> None:
+    web = web_area("https://x.example/", [static("t")], AXTitle=title)
+    ex = extract(
+        FakeAxReader(window=window(None, kids=[web]), element=web),
+        chrome_app_adapter(title_markers=("incognito", "geheim")),
+    )
+    assert ex.private
+    assert (ex.title, ex.url, ex.text) == (None, None, None)
+    assert "AXURL" not in web.reads
+
+
 def test_only_a_chrome_app_uses_the_pages_own_title() -> None:
     web = web_area("https://x.example/", [static("t")], AXTitle="Page")
     reader = FakeAxReader(window=window(None, kids=[web]), element=web)

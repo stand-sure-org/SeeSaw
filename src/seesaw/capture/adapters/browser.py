@@ -264,6 +264,10 @@ class BrowserAdapter:
             title = probe.text(web, "AXTitle")
             if probe.timed_out:
                 return self._result(probe)
+            words = self._markers.title  # the owner's own words among them
+            if title and words is not None and words.search(title):
+                probe.note("private_marker")
+                return self._result(probe, private=True)
             title = (sanitize_urls_in_text(title) or None) if title else None
 
         url = self._url(win, web, probe)

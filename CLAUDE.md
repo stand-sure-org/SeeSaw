@@ -14,6 +14,8 @@ implementation follows PLAN increments (S0 scaffold first). Runtime: **Python 3.
 check sees only shipped dependencies), then `uv run pytest`, `uv run ruff check .`.
 Structured logging: declare events once in `seesaw.log.EVENTS` (id, name, level, template),
 never ad-hoc `logger.info(f"...")`.
+`README.md` opens for newcomers and `docs/observability.md` lists every heartbeat field and counter: update them in
+the same PR when a command, a heartbeat field or a counter changes.
 
 ## Planned Pipeline
 
